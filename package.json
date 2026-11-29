@@ -1,12 +1,10 @@
 {
   "name": "frameforge",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview",
     "tauri": "tauri",
     "test:engine": "node scripts/python-runner.mjs -m pytest engine/tests",
     "build:engine": "node scripts/python-runner.mjs scripts/package_engine.py",
