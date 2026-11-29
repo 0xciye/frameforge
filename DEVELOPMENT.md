@@ -45,6 +45,24 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
 
 Đây là một lượt chạy khoảng 8,7 phút với nội dung tổng hợp lặp lại và một codec. Kết quả xác nhận batch dài theo thời lượng nguồn; chưa xác nhận soak nhiều giờ theo thời gian thực, video người dùng, nội dung đa dạng hoặc codec khác. Đây là media extraction benchmark, không phải model deployment benchmark.
 
+## Nhật ký cải thiện hiệu năng (2026-11-29)
+
+### T0 — Công cụ đo hiệu năng bằng Rust (`engine-rs/examples/bench.rs`)
+
+- **Thay đổi:** Thêm `engine-rs/examples/bench.rs` chạy `frameforge-engine.exe` bản release trên một tiến trình JSON-lines giống `EnginePool` của Tauri; tự chép `.ffproj` vào thư mục tạm và đặt `FRAMEFORGE_APP_DATA` tạm để không ghi vào thư mục ảnh người dùng.
+- **Số đo gốc** (i3-12100F, RAM 15,9 GB, RX 6600, Windows 11; dự án 4.215 ảnh PNG 640×640, model YOLO26n `best_320.onnx`):
+  - Khởi động tiến trình + `health`: 15,0 ms (riêng `health` 0,1 ms)
+  - `load_project` (4.215 ảnh): 81,6 ms (2,84 MB JSON)
+  - `preview_frame` `lossless: true`: 11,5 ms (614,0 KB)
+  - `image_thumbnails` ×64: 136,9 ms (lần 1) / 131,7 ms (lần 2)
+  - `save_session` (light): 43,1 ms
+  - `validate_dataset`: 702,9 ms (lần 1) / 523,9 ms (lần 2)
+  - `find_similar_images` (4.215 ảnh): 6.633,7 ms (86 events, event đầu tiên tại 6.624 ms; groups=229, blurry=2)
+  - `import_yolo_checkpoint`: 422,7 ms
+  - `predict_crops` ×20: 519,4 ms (26,0 ms/ảnh, DirectML)
+  - `predict_crops` ×200: 2.931,0 ms (14,7 ms/ảnh, `results_sha256=a89777897740`)
+  - `review_images` (10.000 đường dẫn giả trên dự án tạm): 24,2 ms
+
 ## Công cụ và cài đặt
 
 - Node.js, pnpm, Rust stable và toolchain MSVC của Windows. Không cần Python.
