@@ -251,3 +251,78 @@ fn full_project_extract_label_sidecar_dataset_pipeline() {
     assert_eq!(caps["ok"], true, "{caps}");
     assert!(caps["data"]["providers"].is_array());
 }
+
+#[test]
+fn validate_dataset_cache_refreshes_when_image_changes() {
+    let dir = TempDir::new().unwrap();
+    let img_path = dir.path().join("sample.png");
+    write_test_png(&img_path, 320, 320, 7);
+    let img_str = dunce::canonicalize(&img_path)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    let proj_path = dir.path().join("cache_test.ffproj");
+    let proj_str = proj_path.to_string_lossy().into_owned();
+    assert_eq!(
+        req(
+            "create_project",
+            json!({ "path": proj_str, "name": "CacheTest" })
+        )["ok"],
+        true
+    );
+    assert_eq!(
+        req(
+            "set_project_classes",
+            json!({ "path": proj_str, "class_names": ["head"] })
+        )["ok"],
+        true
+    );
+    let mut project = req("load_project", json!({ "path": proj_str }))["data"].clone();
+    project["images"] = json!([{
+        "path": img_str,
+        "source_path": img_str,
+        "source_id": "s1",
+        "frame_index": 0,
+        "width": 320,
+        "height": 320,
+        "status": "reviewed",
+        "annotations": [{
+            "class_id": 0,
+            "x_min": 20.0,
+            "y_min": 20.0,
+            "x_max": 100.0,
+            "y_max": 100.0,
+            "source": "manual",
+            "review_status": "reviewed"
+        }],
+        "negative_candidates": []
+    }]);
+    assert_eq!(
+        req(
+            "save_project",
+            json!({ "path": proj_str, "project": project })
+        )["ok"],
+        true
+    );
+
+    let first = req("validate_dataset", json!({ "path": proj_str }));
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["data"]["valid"], true);
+
+    let second = req("validate_dataset", json!({ "path": proj_str }));
+    assert_eq!(second["ok"], true, "{second}");
+    assert_eq!(second["data"], first["data"]);
+
+    // Overwrite the image with different dimensions -> cache must invalidate and report mismatch.
+    write_test_png(&img_path, 256, 256, 42);
+    let after_change = req("validate_dataset", json!({ "path": proj_str }));
+    assert_eq!(after_change["ok"], true, "{after_change}");
+    assert_eq!(after_change["data"]["valid"], false);
+    let errs = after_change["data"]["errors"].as_array().unwrap();
+    assert!(
+        errs.iter()
+            .any(|e| e.as_str().unwrap_or("").contains("Kích thước ảnh đã đổi")),
+        "Expected dimension change error, got: {errs:?}"
+    );
+}

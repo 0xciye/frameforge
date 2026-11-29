@@ -47,6 +47,21 @@ pub fn ensure_inference_attempts(conn: &Connection) -> EngineResult<()> {
     Ok(())
 }
 
+pub fn ensure_image_digest_cache(conn: &Connection) -> EngineResult<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS image_digest_cache (
+            path TEXT PRIMARY KEY,
+            size INTEGER NOT NULL,
+            mtime_ns INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            width INTEGER NOT NULL,
+            height INTEGER NOT NULL,
+            dhash INTEGER
+        );",
+    )?;
+    Ok(())
+}
+
 pub fn record_inference_attempt(
     conn: &Connection,
     image_path: &str,
@@ -181,6 +196,7 @@ pub fn initialize(conn: &Connection) -> EngineResult<()> {
         ",
     )?;
     ensure_inference_attempts(conn)?;
+    ensure_image_digest_cache(conn)?;
     ensure_indexes(conn)?;
     conn.execute(
         "INSERT OR REPLACE INTO project_meta(key, value) VALUES('schema_version', ?1)",
@@ -258,6 +274,7 @@ pub fn migrate(conn: &Connection) -> EngineResult<()> {
         );",
     )?;
     ensure_inference_attempts(conn)?;
+    ensure_image_digest_cache(conn)?;
     ensure_indexes(conn)?;
     conn.execute(
         "INSERT OR REPLACE INTO project_meta(key, value) VALUES('schema_version', ?1)",

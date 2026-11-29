@@ -1,17 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::UNIX_EPOCH;
 
 use chrono::Local;
 use rayon::prelude::*;
 use regex::Regex;
+use rusqlite::params;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::error::{EngineError, EngineResult};
 use crate::media::{RecentHashes, dhash, is_image_ext, read_rgb_image};
+use crate::project_schema::{connect, ensure_image_digest_cache, migrate};
 use crate::project_store::load_project;
 use crate::util::{
     is_valid_sha256, norm_case, resolve_existing, sha256_bytes, sha256_file, utc_now_iso,
@@ -137,6 +140,7 @@ struct Sample {
     status: String,
     annotations: Vec<CleanAnn>,
     sha256: String,
+    dhash: Option<u64>,
     group_key: String,
     crop_rect: Option<Value>,
     extraction_settings: Option<Value>,
@@ -328,6 +332,7 @@ fn split_groups(
 fn sample_negative_images(
     samples: Vec<Sample>,
     config: &SplitConfig,
+    dhash_updates: &mut Vec<(String, u64)>,
 ) -> EngineResult<(Vec<Sample>, Vec<String>, Map<String, Value>)> {
     let positives = samples.iter().filter(|s| !s.annotations.is_empty()).count();
     let negatives_indices: Vec<usize> = samples
@@ -367,14 +372,20 @@ fn sample_negative_images(
             if selected.len() >= target {
                 break;
             }
-            let p = Path::new(&samples[idx].path);
-            let img = read_rgb_image(p).ok_or_else(|| {
-                EngineError::msg(format!(
-                    "Không đọc được ảnh negative để kiểm tra ảnh gần giống: {}",
-                    samples[idx].path
-                ))
-            })?;
-            let h = dhash(&img);
+            let h = if let Some(cached_h) = samples[idx].dhash {
+                cached_h
+            } else {
+                let p = Path::new(&samples[idx].path);
+                let img = read_rgb_image(p).ok_or_else(|| {
+                    EngineError::msg(format!(
+                        "Không đọc được ảnh negative để kiểm tra ảnh gần giống: {}",
+                        samples[idx].path
+                    ))
+                })?;
+                let computed = dhash(&img);
+                dhash_updates.push((samples[idx].path.clone(), computed));
+                computed
+            };
             if recent.contains_near(h) {
                 continue;
             }
@@ -524,18 +535,104 @@ fn analyze(
     let mut pending_negative_candidate_count = 0usize;
     let mut missing_source_metadata = 0usize;
 
-    // Pre-read each image file ONCE in parallel (SHA-256 + dimension/integrity check).
+    // Load persistent image digest/dimension/dHash cache from .ffproj and stat each unique folder once.
+    #[derive(Clone)]
+    struct CachedDigest {
+        size: i64,
+        mtime_ns: i64,
+        sha256: String,
+        width: u32,
+        height: u32,
+        dhash: Option<u64>,
+    }
+
+    let proj_file = resolve_existing(path_value).ok();
+    let digest_cache: HashMap<String, CachedDigest> = proj_file
+        .as_ref()
+        .and_then(|p| connect(p).ok())
+        .and_then(|conn| {
+            let _ = migrate(&conn);
+            let _ = ensure_image_digest_cache(&conn);
+            let mut stmt = conn
+                .prepare(
+                    "SELECT path, size, mtime_ns, sha256, width, height, dhash FROM image_digest_cache",
+                )
+                .ok()?;
+            let map = stmt
+                .query_map([], |r| {
+                    let dh: Option<i64> = r.get(6)?;
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        CachedDigest {
+                            size: r.get(1)?,
+                            mtime_ns: r.get(2)?,
+                            sha256: r.get(3)?,
+                            width: r.get::<_, i64>(4)? as u32,
+                            height: r.get::<_, i64>(5)? as u32,
+                            dhash: dh.map(|v| v as u64),
+                        },
+                    ))
+                })
+                .ok()?
+                .filter_map(Result::ok)
+                .collect();
+            Some(map)
+        })
+        .unwrap_or_default();
+
+    // One directory listing per unique parent folder avoids 4,000+ individual stat/canonicalize syscalls.
+    let mut folder_stats: HashMap<String, HashMap<String, (i64, i64)>> = HashMap::new();
+    for img_val in &images {
+        let Some(raw_path) = img_val
+            .as_object()
+            .and_then(|o| o.get("path"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let parent = Path::new(raw_path)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        folder_stats.entry(parent).or_insert_with(|| {
+            let mut map = HashMap::new();
+            if let Ok(entries) = fs::read_dir(Path::new(raw_path).parent().unwrap_or(Path::new("")))
+            {
+                for entry in entries.flatten() {
+                    if let Ok(meta) = entry.metadata() {
+                        if meta.is_file() {
+                            let mtime_ns = meta
+                                .modified()
+                                .ok()
+                                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                .map(|d| d.as_nanos() as i64)
+                                .unwrap_or(0);
+                            let name = entry.file_name().to_string_lossy().to_lowercase();
+                            map.insert(name, (meta.len() as i64, mtime_ns));
+                        }
+                    }
+                }
+            }
+            map
+        });
+    }
+
     enum Precheck {
         MissingPath,
         NotFound(String),
         Unsupported(String),
         Corrupt(String),
         Ok {
-            path: std::path::PathBuf,
+            path: PathBuf,
             path_str: String,
             width: u32,
             height: u32,
             sha256: String,
+            dhash: Option<u64>,
+            size: i64,
+            mtime_ns: i64,
+            from_cache: bool,
         },
     }
     let prechecked: Vec<Precheck> = images
@@ -549,12 +646,71 @@ fn analyze(
             else {
                 return Precheck::MissingPath;
             };
+
+            // Fast path: check folder listing + cache before calling canonicalize/fs::read.
+            let raw_p = Path::new(raw_path);
+            let parent_key = raw_p
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let file_key = raw_p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if let Some(&(size, mtime_ns)) =
+                folder_stats.get(&parent_key).and_then(|m| m.get(&file_key))
+            {
+                if !is_image_ext(raw_p) {
+                    return Precheck::Unsupported(raw_path.to_string());
+                }
+                if let Some(cached) = digest_cache.get(raw_path) {
+                    if cached.size == size && cached.mtime_ns == mtime_ns {
+                        return Precheck::Ok {
+                            path: raw_p.to_path_buf(),
+                            path_str: raw_path.to_string(),
+                            width: cached.width,
+                            height: cached.height,
+                            sha256: cached.sha256.clone(),
+                            dhash: cached.dhash,
+                            size,
+                            mtime_ns,
+                            from_cache: true,
+                        };
+                    }
+                }
+            }
+
             let Ok(image_path) = resolve_existing(raw_path) else {
                 return Precheck::NotFound(raw_path.to_string());
             };
             let ip_str = image_path.to_string_lossy().into_owned();
             if !image_path.is_file() || !is_image_ext(&image_path) {
                 return Precheck::Unsupported(ip_str);
+            }
+            let Ok(meta) = fs::metadata(&image_path) else {
+                return Precheck::Corrupt(ip_str);
+            };
+            let size = meta.len() as i64;
+            let mtime_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as i64)
+                .unwrap_or(0);
+            if let Some(cached) = digest_cache.get(&ip_str) {
+                if cached.size == size && cached.mtime_ns == mtime_ns {
+                    return Precheck::Ok {
+                        path: image_path,
+                        path_str: ip_str,
+                        width: cached.width,
+                        height: cached.height,
+                        sha256: cached.sha256.clone(),
+                        dhash: cached.dhash,
+                        size,
+                        mtime_ns,
+                        from_cache: true,
+                    };
+                }
             }
             let Ok(bytes) = fs::read(&image_path) else {
                 return Precheck::Corrupt(ip_str);
@@ -574,14 +730,19 @@ fn analyze(
                     width: w,
                     height: h,
                     sha256: digest,
+                    dhash: None,
+                    size,
+                    mtime_ns,
+                    from_cache: false,
                 },
                 _ => Precheck::Corrupt(ip_str),
             }
         })
         .collect();
 
+    let mut cache_updates: Vec<(String, i64, i64, String, u32, u32)> = Vec::new();
     for (img_val, pre) in images.iter().zip(prechecked.into_iter()) {
-        let (image_path, ip_str, actual_width, actual_height, digest) = match pre {
+        let (image_path, ip_str, actual_width, actual_height, digest, cached_dhash) = match pre {
             Precheck::MissingPath => {
                 errors.push("Dự án có bản ghi ảnh thiếu đường dẫn.".to_string());
                 continue;
@@ -606,7 +767,23 @@ fn analyze(
                 width,
                 height,
                 sha256,
-            } => (path, path_str, width, height, sha256),
+                dhash,
+                size,
+                mtime_ns,
+                from_cache,
+            } => {
+                if !from_cache {
+                    cache_updates.push((
+                        path_str.clone(),
+                        size,
+                        mtime_ns,
+                        sha256.clone(),
+                        width,
+                        height,
+                    ));
+                }
+                (path, path_str, width, height, sha256, dhash)
+            }
         };
         let img_obj = img_val.as_object().unwrap();
 
@@ -911,6 +1088,7 @@ fn analyze(
             status: status.to_string(),
             annotations: cleaned_annotations,
             sha256: digest,
+            dhash: cached_dhash,
             group_key,
             crop_rect: img_obj.get("crop_rect").cloned(),
             extraction_settings: img_obj.get("extraction_settings").cloned(),
@@ -975,8 +1153,44 @@ fn analyze(
             .unwrap_or_else(|| "train".to_string());
     }
 
-    let (samples, neg_warnings, neg_summary) = sample_negative_images(samples, &config)?;
+    let mut dhash_updates: Vec<(String, u64)> = Vec::new();
+    let (samples, neg_warnings, neg_summary) =
+        sample_negative_images(samples, &config, &mut dhash_updates)?;
     warnings.extend(neg_warnings);
+
+    // Persist any newly computed digests/dimensions/dHashes in one transaction.
+    if !cache_updates.is_empty() || !dhash_updates.is_empty() {
+        if let Some(p) = &proj_file {
+            if let Ok(mut conn) = connect(p) {
+                let _ = ensure_image_digest_cache(&conn);
+                if let Ok(tx) = conn.transaction() {
+                    if let Ok(mut stmt) = tx.prepare(
+                        "INSERT OR REPLACE INTO image_digest_cache(path, size, mtime_ns, sha256, width, height, dhash)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+                    ) {
+                        for (path_str, size, mtime_ns, sha, w, h) in &cache_updates {
+                            let _ = stmt.execute(params![
+                                path_str,
+                                size,
+                                mtime_ns,
+                                sha,
+                                *w as i64,
+                                *h as i64
+                            ]);
+                        }
+                    }
+                    if let Ok(mut stmt) =
+                        tx.prepare("UPDATE image_digest_cache SET dhash = ?1 WHERE path = ?2")
+                    {
+                        for (path_str, dh) in &dhash_updates {
+                            let _ = stmt.execute(params![*dh as i64, path_str]);
+                        }
+                    }
+                    let _ = tx.commit();
+                }
+            }
+        }
+    }
 
     let mut split_counts: BTreeMap<&str, usize> = SPLITS.iter().map(|&s| (s, 0)).collect();
     let mut split_group_keys: HashMap<&str, HashSet<String>> =

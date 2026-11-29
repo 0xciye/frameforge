@@ -156,6 +156,7 @@ pub fn relocate_images(project_value: &str, root: Option<&str>) -> EngineResult<
     let mut conn = connect(&project)?;
     migrate(&conn)?;
     ensure_state(&conn)?;
+    crate::project_schema::ensure_image_digest_cache(&conn)?;
 
     let paths: Vec<String> = {
         let mut stmt = conn.prepare("SELECT path FROM images")?;
@@ -217,6 +218,12 @@ pub fn relocate_images(project_value: &str, root: Option<&str>) -> EngineResult<
             let mut stmt = tx.prepare(&format!(
                 "UPDATE {table} SET image_path = ?1 WHERE image_path = ?2"
             ))?;
+            for (new_p, old_p) in &moves {
+                stmt.execute(params![new_p, old_p])?;
+            }
+        }
+        {
+            let mut stmt = tx.prepare("UPDATE image_digest_cache SET path = ?1 WHERE path = ?2")?;
             for (new_p, old_p) in &moves {
                 stmt.execute(params![new_p, old_p])?;
             }

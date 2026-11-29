@@ -63,6 +63,13 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
   - `predict_crops` ×200: 2.931,0 ms (14,7 ms/ảnh, `results_sha256=a89777897740`)
   - `review_images` (10.000 đường dẫn giả trên dự án tạm): 24,2 ms
 
+### T1 — Cache digest, kích thước và dHash cho `validate_dataset`
+
+- **Thay đổi:** Thêm bảng `image_digest_cache(path, size, mtime_ns, sha256, width, height, dhash)` trong `.ffproj` (`project_schema.rs`, `dataset.rs`, dọn/cập nhật trong `deletion.rs` và `relocate.rs`). `validate_dataset` duyệt từng thư mục cha một lần (`fs::read_dir`) và bỏ qua đọc/băm/giải mã ảnh khi `(size, mtime_ns)` không đổi; negative sampling tái sử dụng `dhash` đã cache. `export_yolo_dataset` vẫn kiểm SHA-256 sau khi chép file như cũ.
+- **Số đo trước → sau** (i3-12100F, 4.215 ảnh PNG 640×640, tổng 2,8 GB):
+  - `validate_dataset` (lần 2): **523,9 ms** (gốc audit 745 ms) → **73,0 ms** (nhanh hơn **7,2×**; lần 1 ghi cache: 1.124,8 ms).
+- **Kết quả nghiệp vụ:** Giống hệt; thêm test `validate_dataset_cache_refreshes_when_image_changes` xác nhận sửa ảnh trên đĩa làm mới cache.
+
 ## Công cụ và cài đặt
 
 - Node.js, pnpm, Rust stable và toolchain MSVC của Windows. Không cần Python.

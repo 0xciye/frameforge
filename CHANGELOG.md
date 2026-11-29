@@ -3,6 +3,7 @@
 ## Chưa phát hành — Engine Rust
 
 - Thêm công cụ đo hiệu năng Rust (`engine-rs/examples/bench.rs`) chạy trực tiếp giao thức JSON-lines trên bản sao tạm của dự án và App Data tạm (T0).
+- Cache SHA-256, kích thước và dHash của ảnh trong `.ffproj` (`image_digest_cache`), giúp `validate_dataset` trên 4.215 ảnh giảm từ 523,9 ms xuống 73,0 ms ở lần gọi lặp lại mà không đọc lại 2,8 GB ảnh (T1).
 - Engine xử lý chuyển từ Python sang Rust; app không còn cần Python. Đã xóa engine Python cùng bộ test và script đóng gói của nó.
 - App portable nhẹ hơn nhiều: 51 MB thay vì 239 MB.
 - Trích một đoạn ở giữa video không còn phải giải mã từ đầu (ví dụ 3 giây ở phút 2:30 của video 4K: 69 s → 2 s); giải mã video trên GPU, cả video nhanh hơn khoảng 20%.

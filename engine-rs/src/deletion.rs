@@ -90,6 +90,7 @@ pub fn delete_images(project_value: &str, image_paths_val: &Value) -> EngineResu
     let mut conn = connect(&project)?;
     migrate(&conn)?;
     ensure_state(&conn)?;
+    crate::project_schema::ensure_image_digest_cache(&conn)?;
 
     let known: HashSet<String> = if image_paths.len() <= 500 {
         let marks = vec!["?"; image_paths.len()].join(",");
@@ -134,6 +135,7 @@ pub fn delete_images(project_value: &str, image_paths_val: &Value) -> EngineResu
             "DELETE FROM sidecar_state WHERE image_path = ?1",
             params![p],
         )?;
+        tx.execute("DELETE FROM image_digest_cache WHERE path = ?1", params![p])?;
     }
     tx.commit()?;
 
