@@ -334,7 +334,7 @@ function App() {
         <div className="brand-lockup">
           <div className="brand-mark" aria-hidden="true"><span /><span /><span /></div>
           <span className="brand-name">FrameForge</span>
-          <span className="brand-version">1.0</span>
+          <span className="brand-version">{__APP_VERSION__}</span>
         </div>
         <div className="project-name-block">
           <span className="project-name">{project.name}{dirty ? <i aria-label="Chưa lưu"> •</i> : null}</span>
@@ -392,7 +392,7 @@ function App() {
             <Download size={15} /><span>Xuất YOLO</span>
           </button>
         </div>
-        <div className={`engine-badge engine-${engineStatus}`} title={engineStatus === "error" ? "Không kết nối được Python engine" : "Trạng thái Python engine"}>
+        <div className={`engine-badge engine-${engineStatus}`} title={engineStatus === "error" ? "Không kết nối được engine" : "Trạng thái engine"}>
           <span className="engine-dot" />
           <span>{engineStatus === "ready" ? "Engine sẵn sàng" : engineStatus === "checking" ? "Đang kết nối" : "Engine lỗi"}</span>
         </div>

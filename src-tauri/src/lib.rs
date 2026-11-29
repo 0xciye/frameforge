@@ -121,8 +121,8 @@ fn record_allowed_roots_from_request(
     }
 }
 
-/// Engines kept running between short requests: starting the packaged Python engine costs about
-/// 0.7 s, which every image switch, autosave and thumbnail batch otherwise paid. Cancellable jobs
+/// Engines kept running between short requests: starting a fresh engine process (and loading
+/// onnxruntime) is a cost every image switch, autosave and thumbnail batch would otherwise pay. Cancellable jobs
 /// (extraction, inference) still get their own process so cancelling can stop it.
 #[derive(Clone, Default)]
 struct EnginePool(Arc<Mutex<Vec<PooledEngine>>>);
@@ -282,9 +282,9 @@ fn run_pooled_request(
                 engine.kill();
                 return Err(if error == "engine-exited" {
                     if detail.is_empty() {
-                        "Python engine dừng trước khi trả dữ liệu.".to_string()
+                        "Engine dừng trước khi trả dữ liệu.".to_string()
                     } else {
-                        format!("Python engine gặp lỗi: {detail}")
+                        format!("Engine gặp lỗi: {detail}")
                     }
                 } else {
                     error
@@ -296,7 +296,7 @@ fn run_pooled_request(
         return Err(response
             .pointer("/error/message")
             .and_then(Value::as_str)
-            .unwrap_or("Python engine từ chối yêu cầu.")
+            .unwrap_or("Engine từ chối yêu cầu.")
             .to_string());
     }
     response
@@ -562,24 +562,24 @@ fn run_engine_request(
         if !status.success() {
             let detail = diagnostics.trim();
             return Err(if detail.is_empty() {
-                format!("Python engine thoát với mã {:?}.", status.code())
+                format!("Engine thoát với mã {:?}.", status.code())
             } else {
-                format!("Python engine gặp lỗi: {detail}")
+                format!("Engine gặp lỗi: {detail}")
             });
         }
 
         let response = final_response.ok_or_else(|| {
             if diagnostics.trim().is_empty() {
-                "Python engine không trả dữ liệu.".to_string()
+                "Engine không trả dữ liệu.".to_string()
             } else {
-                format!("Python engine không trả dữ liệu: {}", diagnostics.trim())
+                format!("Engine không trả dữ liệu: {}", diagnostics.trim())
             }
         })?;
         if response.get("ok").and_then(Value::as_bool) != Some(true) {
             return Err(response
                 .pointer("/error/message")
                 .and_then(Value::as_str)
-                .unwrap_or("Python engine từ chối yêu cầu.")
+                .unwrap_or("Engine từ chối yêu cầu.")
                 .to_string());
         }
         response
@@ -1303,11 +1303,22 @@ fn engine_invocation(app: &AppHandle) -> Result<(PathBuf, Option<PathBuf>), Stri
         return Err("Không tìm thấy engine tích hợp trong app bundle.".to_string());
     }
 
-    let script = project_root().join("engine").join("frameforge_engine.py");
-    if !script.is_file() {
-        return Err("Không tìm thấy engine Python trong workspace phát triển.".to_string());
+    let root = project_root();
+    for profile in ["release", "debug"] {
+        let rust_engine = root
+            .join("engine-rs")
+            .join("target")
+            .join(profile)
+            .join("frameforge-engine.exe");
+        if rust_engine.is_file() {
+            return Ok((rust_engine, None));
+        }
     }
-    Ok((engine_program(), Some(script)))
+
+    Err(
+        "Không tìm thấy engine Rust (`engine-rs/target/{release,debug}/frameforge-engine.exe`). Hãy chạy `pnpm build:engine` trước."
+            .to_string(),
+    )
 }
 
 fn configure_engine_command(command: &mut Command) {
@@ -1321,18 +1332,6 @@ fn project_root() -> PathBuf {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf()
-}
-
-fn engine_program() -> PathBuf {
-    if let Some(program) = std::env::var_os("FRAMEFORGE_PYTHON") {
-        return PathBuf::from(program);
-    }
-    let root = project_root();
-    let venv = root.join(".venv").join("Scripts").join("python.exe");
-    if venv.is_file() {
-        return venv;
-    }
-    PathBuf::from("python")
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

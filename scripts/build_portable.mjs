@@ -20,4 +20,4 @@ if (process.platform !== "win32") {
   process.exit(1);
 }
 run(pnpm, ["tauri", "build", "--no-bundle"]);
-run(process.execPath, ["scripts/python-runner.mjs", "scripts/stage_windows_portable.py"], false);
+run(process.execPath, ["scripts/stage_windows_portable.mjs"], false);

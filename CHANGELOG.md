@@ -1,5 +1,14 @@
 # Nhật ký thay đổi
 
+## Chưa phát hành — Engine Rust
+
+- Engine xử lý chuyển từ Python sang Rust; app không còn cần Python. Đã xóa engine Python cùng bộ test và script đóng gói của nó.
+- App portable nhẹ hơn nhiều: 51 MB thay vì 239 MB.
+- Trích một đoạn ở giữa video không còn phải giải mã từ đầu (ví dụ 3 giây ở phút 2:30 của video 4K: 69 s → 2 s); giải mã video trên GPU, cả video nhanh hơn khoảng 20%.
+- Preview frame giờ đúng frame đã chọn (trước đây có thể hiện keyframe gần đó).
+- Màu ở viền đậm (ví dụ viền vàng địch) mịn hơn khi trích từ video.
+- Thanh tiêu đề hiện đúng phiên bản thay cho chữ “1.0”.
+
 ## 2.0.0 — 2026-11-29
 
 Gồm các mục bên dưới tới bản 1.0.0.

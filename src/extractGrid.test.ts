@@ -7,7 +7,7 @@ describe("axisStarts and gridCropRects", () => {
     expect(axisStarts(640, 640, 0.2)).toEqual([0]);
   });
 
-  it("matches Python _axis_starts stride and final tile alignment", () => {
+  it("matches the engine axis_starts stride and final tile alignment", () => {
     // 1920px with 640px tile and 0.2 overlap => stride = int(640 * 0.8) = 512 => starts [0, 512, 1024, 1280]
     expect(axisStarts(1920, 640, 0.2)).toEqual([0, 512, 1024, 1280]);
     // 1080px with 640px tile and 0.2 overlap => stride = 512 => range(0, 441, 512) = [0], append 440

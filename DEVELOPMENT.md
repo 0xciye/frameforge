@@ -47,10 +47,8 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
 
 ## Công cụ và cài đặt
 
-- Node.js, pnpm, Rust stable và toolchain native của hệ điều hành.
-- Python 3.10 trở lên.
-- Từ root: `py -3.12 -m venv .venv`, `.venv\Scripts\python.exe -m pip install -e "engine[dev]"`, cài thêm `.venv\Scripts\python.exe -m pip install -e "engine[inference]"` để chạy gợi ý AI, rồi `pnpm install`.
-- Đặt `FRAMEFORGE_PYTHON` nếu cần chọn interpreter khác.
+- Node.js, pnpm, Rust stable và toolchain MSVC của Windows. Không cần Python.
+- Từ root: `pnpm install --frozen-lockfile`, rồi `pnpm build:engine` để build engine Rust (`engine-rs`).
 
 ## Lệnh thường dùng
 
@@ -62,18 +60,16 @@ pnpm build
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 pnpm check:rust
 pnpm test:rust
-pnpm tauri build
+pnpm build:portable
 ```
 
-`pnpm check:rust` và `pnpm test:rust` chạy qua `scripts/rust-check.mjs`: tạo thư mục rỗng `engine/dist` (nếu chưa có, tương tự bước chuẩn bị trên CI) để `cargo check`/`cargo test` chạy cục bộ mà không cần đóng gói PyInstaller trước; bản build thật (`pnpm tauri build`, `pnpm build:portable`) vẫn build và kiểm tra engine đóng gói đầy đủ.
+`pnpm test:engine` chạy `cargo test` của `engine-rs`. `pnpm check:rust` và `pnpm test:rust` chạy qua `scripts/rust-check.mjs` (tạo thư mục rỗng `engine/dist` để Tauri check/test được), rồi check/test cả `engine-rs`.
 
-App chỉ chạy dạng cửa sổ desktop, không có web server phát triển: `pnpm tauri dev` build frontend vào `dist` (`pnpm build`) rồi nạp qua Tauri custom protocol; sửa UI thì chạy lại lệnh này. `pnpm test:engine` sử dụng `.venv` khi có, nếu không sẽ dùng `FRAMEFORGE_PYTHON` hoặc Python trên `PATH`.
+App chỉ chạy dạng cửa sổ desktop, không có web server phát triển: `pnpm tauri dev` build frontend vào `dist` (`pnpm build`) rồi nạp qua Tauri custom protocol; khi dev, `lib.rs` chạy `engine-rs/target/{release,debug}/frameforge-engine.exe`.
 
 ## Engine và IPC
 
-Rust mở trực tiếp `engine/frameforge_engine.py`, gửi một request JSON trên mỗi dòng UTF-8 qua stdin và đọc response/progress từ stdout. Chẩn đoán phải ghi ra stderr. Tiến trình chạy qua `spawn_blocking`; extraction phát `engine-progress` và có thể hủy qua `cancel_engine_request`.
-
-Các command được allowlist gồm health, inspect_sources, preview_frame, preview_center_crop, image_thumbnails, extract_frames, find_similar_images, create_project, save_project, save_annotations, save_ai_suggestions, set_project_classes, delete_images, relocate_images, review_images, import_images, import_labelme_folder, review_ai_negative_candidate, load_project, save_session, load_session, inference_capabilities, list_models, delete_model, import_yolo_checkpoint, predict_crops, auto_label_project, validate_dataset và export_yolo_dataset (được kiểm tra đối chiếu tự động giữa `validate_request` của Rust và `COMMAND_HANDLERS` của Python trong `engine/tests/test_commands.py`). Rust kiểm tra command, phần mở rộng, kích thước và đường dẫn trước khi gọi Python. Import `.pt` cần `trust_source=true`; Python (`frameforge/models.py`) giới hạn file 2 GiB, xác minh SHA-256 trước/sau khi nạp và sao chép, rồi chỉ đăng ký checkpoint detection YOLOv8, YOLO11 hoặc YOLO26 có class hợp lệ. Extraction, tìm ảnh trùng/mờ và inference ảnh đơn/batch hủy theo lô.
+Tauri chạy trực tiếp `frameforge-engine.exe` (engine Rust), gửi một request JSON trên mỗi dòng UTF-8 qua stdin và đọc response/progress từ stdout. Chẩn đoán ghi ra stderr. Tác vụ dài phát `engine-progress` và hủy được qua `cancel_engine_request`. Rust (`src-tauri/src/lib.rs`) kiểm tra command, phần mở rộng, kích thước và đường dẫn trước khi gọi engine.
 
 Ví dụ:
 
@@ -152,6 +148,25 @@ Các mục dưới đây được ghi khi app còn chạy trên macOS; macOS đ�
 - **Bước tiếp:** Làm dataset validation/split và YOLO export.
 
 ## Nhật ký công việc
+
+### 2026-11-29 — Engine Rust: tua chính xác, giải mã GPU, xóa hết Python
+
+- **Python:** xóa nốt `.gitignore` Python, chuỗi “Python engine” trong `lib.rs`/`App.tsx`, khóa `python_version` (thay bằng `engine_version`), `engine/.pytest_cache`. Repo không còn tệp hay script Python.
+- **Lỗi tua:** trích một đoạn giữa video giải mã từ đầu (đoạn 3 s ở giây 150 mất 69 s); preview dùng `SetCurrentPosition` rồi lấy luôn frame đầu nên hiện keyframe thay vì frame chọn. Sửa bằng `seek_before` + giải mã tiếp tới timestamp; số frame theo timestamp.
+- **Hiệu năng:** giải mã vào D3D11 và chỉ chép vùng crop về CPU (fallback bộ nhớ hệ thống); `probe_media` không đổi cả frame sang RGB; ghi PNG song song theo lô.
+- **Chất lượng màu:** nội suy chroma song tuyến khi đổi NV12 sang RGB, bỏ khối màu 2×2 ở viền màu đậm.
+- **UI:** header hiện phiên bản từ `package.json` thay cho chữ `1.0` viết cứng.
+- **Kiểm chứng (video VP9 3840×2160 59,94 fps, 3,7 phút):** đoạn 3 s ở giây 150: 69 s → 1,9 s; cả video 1 crop/giây: đường GPU 88 s, đường bộ nhớ hệ thống 111 s; crop hai đường giống hệt 6/6; crop và preview (frame 4500, 9100) khớp nhất với frame FFmpeg cùng số thứ tự (lệch trung bình ~1,2/255 do làm tròn màu). Model YOLO26 thật qua engine đóng gói: YOLO26n 39/40, YOLO26s 35/40, bản end2end bị từ chối. Bản portable 51,2 MB mở được, đóng sạch. `cargo test` engine 5 test, `pnpm test:ui` 21, `pnpm test:rust`, `pnpm build`, `cargo fmt --check` (đã chạy `cargo fmt` cho `engine-rs`) đều pass.
+- **Audit ảnh mờ:** video `blondes_have_more_fun.mp4` (YouTube) gắn nhãn 4K nhưng chỉ chứa chi tiết 1080p (round-trip 4K → 1080p → 4K lệch trung bình 0,67/255) và bitrate khoảng 21 Mbit/s; crop 320 trên frame 4K là 160 px gốc phóng 2 lần. Ảnh chụp màn hình bằng `autocrop` có độ nét trung vị 381, crop từ video này 13–176.
+- **Chưa làm:** test Rust cho các luật nghiệp vụ; click-through UI với engine Rust; lỗi danh sách ảnh trống và vùng ảnh đen trong tab Gán nhãn (ảnh chụp người dùng) chưa tái hiện được.
+
+### 2026-11-29 — Xóa engine Python, chỉ còn engine Rust
+
+- **Bối cảnh:** người dùng đã chuyển toàn bộ engine sang Rust (`engine-rs/`, `scripts/build_engine.mjs`, `scripts/stage_windows_portable.mjs`, `lib.rs` chạy engine Rust) và yêu cầu xóa engine Python.
+- **Đã xóa:** `engine/frameforge/`, `engine/frameforge_engine.py`, `engine/tests/` (120 test pytest), `engine/pyproject.toml`, `scripts/package_engine.py`, `scripts/python-runner.mjs`, `scripts/stage_windows_portable.py`, script `test:engine:py` và `.venv`. Mã cũ còn trong commit `863c409`.
+- **CI:** bỏ cài Python, pytest và smoke-check Python; thêm `cargo test` của `engine-rs` và `pnpm test:rust`; `pnpm build:portable` build engine Rust qua `build_engine.mjs`.
+- **Kiểm chứng:** `cargo test --manifest-path engine-rs/Cargo.toml`: 2 test tích hợp pass. `cargo fmt --check` của `engine-rs` chưa sạch. Chưa build portable và chưa click-through app với engine Rust.
+- **Rủi ro:** engine Rust có 2 test so với 120 test Python trước đó; các luật đã được test bằng Python (sidecar JSON, export dataset, negative sampling, migrate schema, inference GPU-only…) chưa có test Rust tương ứng.
 
 ### 2026-11-29 — Phiên bản 2.0.0: auto label chỉ chạy GPU
 

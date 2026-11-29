@@ -2,7 +2,7 @@
 
 <div align="center">
   <p><strong>Tạo dataset object detection từ video và ảnh — chạy cục bộ trên máy.</strong></p>
-  <p>Tauri 2 · React · TypeScript · Python · OpenCV · YOLO</p>
+  <p>Tauri 2 · React · TypeScript · Rust · ONNX Runtime · YOLO</p>
 </div>
 
 FrameForge tạo dataset object detection bằng một pipeline duy nhất: **nhập model → nhập ảnh/video → model gắn nhãn → người dùng duyệt/gán lại → lưu dataset**. FrameForge không huấn luyện hay đánh giá model. Bản portable mở trực tiếp cửa sổ FrameForge với giao diện được đóng gói bên trong app; không cần mở trình duyệt hoặc chạy server localhost.
@@ -35,18 +35,17 @@ FrameForge chỉ gán box: thủ công, hoặc bằng model YOLO nhập qua “N
 
 ## Bắt đầu
 
-Cần Node.js, pnpm, Rust stable/toolchain desktop và Python 3.10+ (khuyến nghị 3.12). Từ thư mục repository:
+Cần Node.js, pnpm và Rust stable/toolchain desktop; không cần Python (engine viết bằng Rust trong `engine-rs/`). Từ thư mục repository:
 
 Windows (PowerShell):
 
 ```powershell
-py -3.12 -m venv .venv
-.venv\Scripts\python.exe -m pip install -e "engine[dev]"
 pnpm install --frozen-lockfile
+pnpm build:engine
 pnpm tauri dev
 ```
 
-Để chạy inference, cài thêm `.venv\Scripts\python.exe -m pip install -e "engine[inference]"` để có onnxruntime DirectML (không cần PyTorch). Có thể đặt `FRAMEFORGE_PYTHON` để chọn interpreter khác. DirectML đã chạy thật trên RX 6600 của máy này; GPU khác chưa kiểm chứng.
+Engine Rust dùng onnxruntime DirectML qua crate `ort` (tự tải khi build) và giải mã video bằng Media Foundation trên GPU. DirectML đã chạy thật trên RX 6600 của máy này; GPU khác chưa kiểm chứng.
 
 ## Phát triển
 
@@ -60,7 +59,7 @@ pnpm test:rust
 pnpm tauri build
 ```
 
-UI dùng React/TypeScript được đóng gói vào `dist` và nạp trực tiếp qua Tauri custom protocol (kể cả khi chạy `pnpm tauri dev`, không có Vite dev server hay localhost). Tauri gọi Python engine qua JSON-lines. Bản Windows portable nằm tại `src-tauri/target/release/FrameForge/`; mở `frameforge.exe` trong thư mục đó. Xem trạng thái và giới hạn xác minh trong [DEVELOPMENT.md](DEVELOPMENT.md).
+UI dùng React/TypeScript được đóng gói vào `dist` và nạp trực tiếp qua Tauri custom protocol (kể cả khi chạy `pnpm tauri dev`, không có Vite dev server hay localhost). Tauri gọi engine Rust (`engine-rs`) qua JSON-lines. Bản Windows portable nằm tại `src-tauri/target/release/FrameForge/`; mở `frameforge.exe` trong thư mục đó. Xem trạng thái và giới hạn xác minh trong [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Trạng thái
 
@@ -68,7 +67,7 @@ Pipeline nhập model, trích xuất media, gợi ý AI, duyệt nhãn và xuấ
 
 ## Tình trạng phát hành v1.0
 
-FrameForge phiên bản `2.0.0`, chỉ hỗ trợ Windows (user request 2026-11-29: đã gỡ macOS). Bản portable Windows bundle Python và onnxruntime: cả thư mục 239 MB (engine 234 MB, không còn PyTorch); đã từng build và mở được thành cửa sổ `FrameForge` trên máy phát triển này mà không cần server localhost; inference DirectML đã chạy trên RX 6600. Kiểm tra máy sạch, click-through inference với model/dataset thật và soak video thực vẫn là cổng phát hành. Xem [DEVELOPMENT.md](DEVELOPMENT.md).
+FrameForge phiên bản `2.0.0`, chỉ hỗ trợ Windows (user request 2026-11-29: đã gỡ macOS). Engine viết bằng Rust, không cần Python: thư mục portable 51,2 MB (bản 2.0.0 cũ dùng Python là 239 MB). Bản portable mới đã build, mở được và đóng sạch; inference DirectML trên RX 6600 cho kết quả giống bản Python. Kiểm tra máy sạch, click-through inference với model/dataset thật và soak video thực vẫn là cổng phát hành. Xem [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Giấy phép
 

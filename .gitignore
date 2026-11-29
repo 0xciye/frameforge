@@ -8,20 +8,15 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
-.venv/
-engine/build/
 engine/dist/*
 !engine/dist/.gitkeep
 dist
 dist-ssr
 *.local
 src-tauri/target
-__pycache__/
-*.py[cod]
-*.egg-info/
+engine-rs/target
 *.ffproj-shm
 *.ffproj-wal
-.pytest_cache/
 
 # Editor directories and files
 .vscode/*
@@ -33,5 +28,4 @@ __pycache__/
 *.njsproj
 *.sln
 *.sw?
-.venv-train/
 weights/
