@@ -15,7 +15,6 @@ from typing import Any, Dict
 
 SCHEMA_VERSION = 4
 SETTINGS_VERSION = 1
-DEFAULT_CLASS_NAMES = ("head", "body")
 
 
 def _connect(path: Path) -> sqlite3.Connection:
@@ -325,7 +324,7 @@ def create_project(path_value: str, name: str) -> Dict[str, Any]:
             "settings": {},
             "settings_version": SETTINGS_VERSION,
             "images": [],
-            "class_names": list(DEFAULT_CLASS_NAMES),
+            "class_names": [],
         }
         return _save(connection, project)
     except BaseException:
@@ -616,13 +615,13 @@ def save_ai_suggestions(
     ):
         raise ValueError("Fingerprint ảnh không hợp lệ.")
     if not isinstance(checkpoint_value, str) or not checkpoint_value:
-        raise ValueError("Inference chỉ nhận checkpoint YOLO11n nội bộ đã xác minh.")
+        raise ValueError("Inference chỉ nhận checkpoint YOLO nội bộ đã xác minh.")
     try:
         checkpoint = Path(checkpoint_value).expanduser().resolve(strict=True)
     except (OSError, ValueError) as error:
         raise ValueError("Checkpoint không còn được xác minh hoặc checksum đã thay đổi.") from error
     if not checkpoint.is_file() or checkpoint.suffix.casefold() != ".pt":
-        raise ValueError("Inference chỉ nhận checkpoint YOLO11n nội bộ đã xác minh.")
+        raise ValueError("Inference chỉ nhận checkpoint YOLO nội bộ đã xác minh.")
     from frameforge.models import verified_checkpoint_record
 
     record = verified_checkpoint_record(checkpoint)
@@ -1222,7 +1221,7 @@ def load_project(path_value: str) -> Dict[str, Any]:
 
 
 def set_project_classes(path_value: str, class_names: Any) -> Dict[str, Any]:
-    """Replace the class schema of a saved project that has no labels or AI candidates yet."""
+    """Replace an empty project's schema or append classes while preserving existing IDs."""
     normalized = _validate_class_names(class_names)
     path = Path(path_value).expanduser().resolve(strict=True)
     if path.suffix.lower() != ".ffproj" or not path.is_file() or not _is_frameforge_project(path):
@@ -1230,22 +1229,34 @@ def set_project_classes(path_value: str, class_names: Any) -> Dict[str, Any]:
     connection = _connect(path)
     try:
         _migrate(connection)
-        if connection.execute("SELECT 1 FROM annotations LIMIT 1").fetchone() or connection.execute(
-            "SELECT 1 FROM ai_negative_candidates LIMIT 1"
-        ).fetchone():
-            raise ValueError("Dự án đã có nhãn hoặc candidate AI; không thể đổi class mà không làm sai class ID.")
         now = datetime.now(timezone.utc).isoformat()
         with connection:
-            connection.execute("DELETE FROM classes")
+            connection.execute("BEGIN IMMEDIATE")
+            previous = [row[0] for row in connection.execute("SELECT name FROM classes ORDER BY class_id")]
+            if normalized == previous:
+                return {"class_names": normalized, "preserved_class_ids": True, "added_class_names": []}
+            append_only = normalized[:len(previous)] == previous
+            if not append_only:
+                if connection.execute("SELECT 1 FROM annotations LIMIT 1").fetchone() or connection.execute(
+                    "SELECT 1 FROM ai_negative_candidates LIMIT 1"
+                ).fetchone():
+                    raise ValueError("Dự án đã có nhãn hoặc candidate AI. Chỉ có thể thêm lớp vào cuối danh sách.")
+                connection.execute("DELETE FROM classes")
+                connection.execute("DELETE FROM ai_inference_attempts")
+                connection.execute("UPDATE images SET status = 'ready' WHERE status = 'reviewed'")
+            start = len(previous) if append_only else 0
             connection.executemany(
-                "INSERT INTO classes(class_id, name) VALUES(?, ?)", list(enumerate(normalized))
+                "INSERT INTO classes(class_id, name) VALUES(?, ?)", enumerate(normalized[start:], start)
             )
-            connection.execute("DELETE FROM ai_inference_attempts")
-            connection.execute("UPDATE images SET status = 'ready' WHERE status = 'reviewed'")
             connection.execute(
                 "INSERT OR REPLACE INTO project_meta(key, value) VALUES('modified_at', ?)", (now,)
             )
-        return {"class_names": normalized}
+        old_names = {name.casefold() for name in previous}
+        return {
+            "class_names": normalized,
+            "preserved_class_ids": append_only,
+            "added_class_names": [name for name in normalized if name.casefold() not in old_names],
+        }
     except sqlite3.DatabaseError as error:
         raise ValueError("Không đổi được class của dự án: {0}".format(error)) from error
     finally:

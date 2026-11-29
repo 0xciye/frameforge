@@ -8,6 +8,7 @@ import platform
 import sys
 from typing import Any, Callable, Dict, Optional
 
+from frameforge.cleanup import find_similar_images
 from frameforge.dataset import export_yolo_dataset, validate_dataset
 from frameforge.deletion import delete_images
 from frameforge.inference import auto_label_project, predict_crops
@@ -29,9 +30,9 @@ from frameforge.session import load_session, save_session
 from frameforge.sidecar import sync_project as sync_sidecars, write_project as write_sidecars
 
 
-READS_SIDECARS = {"load_project", "validate_dataset", "export_yolo_dataset", "auto_label_project", "review_images"}
+READS_SIDECARS = {"find_similar_images", "load_project", "validate_dataset", "export_yolo_dataset", "auto_label_project", "review_images", "set_project_classes"}
 WRITES_ONE_SIDECAR = {"save_annotations", "save_ai_suggestions", "review_ai_negative_candidate"}
-WRITES_ALL_SIDECARS = {"save_project", "set_project_classes", "review_images"}
+WRITES_ALL_SIDECARS = {"save_project", "review_images"}
 
 
 def handle_request(request: Any, progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
@@ -60,6 +61,7 @@ def handle_request(request: Any, progress: Optional[Callable[[Dict[str, Any]], N
                     "preview_center_crop",
                     "image_thumbnails",
                     "extract_frames",
+                    "find_similar_images",
                     "save_annotations",
                     "ai_annotation_review",
                     "dataset_validation",
@@ -109,6 +111,15 @@ def handle_request(request: Any, progress: Optional[Callable[[Dict[str, Any]], N
                 arguments.get("options", {}),
                 progress,
             )
+        elif command == "find_similar_images":
+            result = find_similar_images(
+                arguments["path"],
+                arguments.get("filter_duplicates", True),
+                arguments.get("similarity_threshold", 5),
+                arguments.get("filter_blurry", True),
+                arguments.get("blur_threshold", 60),
+                progress,
+            )
         elif command == "create_project":
             result = create_project(arguments["path"], arguments.get("name", "Dự án mới"))
         elif command == "save_project":
@@ -133,6 +144,11 @@ def handle_request(request: Any, progress: Optional[Callable[[Dict[str, Any]], N
             )
         elif command == "set_project_classes":
             result = set_project_classes(arguments["path"], arguments["class_names"])
+            added = result.pop("added_class_names")
+            if added:
+                synced = sync_sidecars(arguments["path"], added_class_names=added)
+                if synced["read_images"]:
+                    result["images"] = load_project(arguments["path"])["images"]
         elif command == "delete_images":
             result = delete_images(arguments["path"], arguments["image_paths"])
         elif command == "relocate_images":
@@ -228,12 +244,12 @@ def handle_request(request: Any, progress: Optional[Callable[[Dict[str, Any]], N
                 "ok": False,
                 "error": {
                     "code": "unknown_command",
-                    "message": "Supported commands: health, inspect_sources, preview_frame, preview_center_crop, image_thumbnails, extract_frames, create_project, save_project, save_annotations, save_ai_suggestions, set_project_classes, review_images, relocate_images, import_images, import_labelme_folder, review_ai_negative_candidate, load_project, save_session, load_session, inference_capabilities, list_models, delete_model, import_yolo_checkpoint, predict_crops, auto_label_project, validate_dataset, export_yolo_dataset.",
+                    "message": "Supported commands: health, inspect_sources, preview_frame, preview_center_crop, image_thumbnails, extract_frames, find_similar_images, create_project, save_project, save_annotations, save_ai_suggestions, set_project_classes, review_images, relocate_images, import_images, import_labelme_folder, review_ai_negative_candidate, load_project, save_session, load_session, inference_capabilities, list_models, delete_model, import_yolo_checkpoint, predict_crops, auto_label_project, validate_dataset, export_yolo_dataset.",
                 },
             }
         if command in WRITES_ONE_SIDECAR:
             written = write_sidecars(arguments["path"], [result.get("image_path") or arguments["image_path"]])
-        elif command in WRITES_ALL_SIDECARS:
+        elif command in WRITES_ALL_SIDECARS or (command == "set_project_classes" and not result["preserved_class_ids"]):
             written = write_sidecars(arguments["path"])
         else:
             written = None
@@ -250,6 +266,12 @@ def handle_request(request: Any, progress: Optional[Callable[[Dict[str, Any]], N
 
 def serve() -> int:
     """Read requests from stdin and write one JSON response per line."""
+    # The protocol is UTF-8 JSON lines; on Windows the pipes otherwise use the ANSI code page (cp1252),
+    # which turns Vietnamese names and paths sent by the app into mojibake or lone surrogates.
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="strict" if stream is sys.stdin else "backslashreplace")
     protocol_stdout = sys.stdout
     for line in sys.stdin:
         if not line.strip():

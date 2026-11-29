@@ -11,7 +11,6 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
-  CircleHelp,
   Database,
   Download,
   FileImage,
@@ -19,6 +18,7 @@ import {
   FileVideo2,
   FolderOpen,
   FolderPlus,
+  Layers,
   ImagePlus,
   LoaderCircle,
   Pause,
@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import "./App.css";
 import DatasetManager from "./DatasetManager";
+import { ImageCleanup } from "./ImageCleanup";
 import ProjectGallery, { type GalleryImage } from "./ProjectGallery";
 import ManualLabeling, { type Annotation, type InferenceAttempt, type NegativeCandidate } from "./ManualLabeling";
 
@@ -71,7 +72,7 @@ type ExtractionOptions = {
   end_seconds: number | null;
   max_frames: number;
   filter_duplicates: boolean;
-  duplicate_threshold: number;
+  similarity_threshold: number;
   filter_blurry: boolean;
   blur_threshold: number;
   crop_mode: "center" | "letterbox" | "grid";
@@ -96,7 +97,7 @@ type ProjectState = {
   class_names: string[];
 };
 
-type WorkspaceTab = "extract" | "label" | "dataset";
+type WorkspaceTab = "extract" | "clean" | "label" | "dataset";
 
 type ImageImportResult = {
   found_images: number;
@@ -173,8 +174,8 @@ type PanelLayout = { sourceWidth: number; settingsWidth: number; galleryHeight: 
 type ResizeKind = "source" | "settings" | "gallery";
 type ResizeDrag = { kind: ResizeKind; startX: number; startY: number; initialValue: number };
 
-const FHD_WIDTH = 1920;
-const FHD_HEIGHT = 1080;
+const UHD_WIDTH = 3840;
+const UHD_HEIGHT = 2160;
 const PROJECT_SETTINGS_VERSION = 1;
 
 const DEFAULT_OPTIONS: ExtractionOptions = {
@@ -184,7 +185,7 @@ const DEFAULT_OPTIONS: ExtractionOptions = {
   end_seconds: null,
   max_frames: 0,
   filter_duplicates: true,
-  duplicate_threshold: 1,
+  similarity_threshold: 5,
   filter_blurry: true,
   blur_threshold: 60,
   crop_mode: "center",
@@ -193,7 +194,7 @@ const DEFAULT_OPTIONS: ExtractionOptions = {
   overlap_x: 0.2,
   overlap_y: 0.2,
   padding_color: "#000000",
-  image_format: "jpg",
+  image_format: "png",
   jpeg_quality: 92,
   existing_file_behavior: "skip",
 };
@@ -261,7 +262,7 @@ function App() {
     sources: [],
     settings: DEFAULT_OPTIONS,
     images: [],
-    class_names: ["head", "body"],
+    class_names: [],
   });
   const [projectPath, setProjectPath] = useState<string | null>(null);
   const projectPathRef = useRef(projectPath);
@@ -287,6 +288,7 @@ function App() {
   const [importingLabels, setImportingLabels] = useState(false);
   const [panelLayout, setPanelLayout] = useState(readPanelLayout);
   const projectWriteQueue = useRef<Promise<void>>(Promise.resolve());
+  const classUpdatePending = useRef(false);
   const annotationSaveFailed = useRef(false);
   const sessionSaveErrorShown = useRef(false);
   const previewSequence = useRef(0);
@@ -318,8 +320,8 @@ function App() {
   const duration = selectedSource?.duration_seconds ?? null;
   const minimumOutputSize = options.crop_mode === "center" ? 1 : 16;
   const cropSizeValid = Number.isInteger(options.output_width) && Number.isInteger(options.output_height)
-    && options.output_width >= minimumOutputSize && options.output_width <= FHD_WIDTH
-    && options.output_height >= minimumOutputSize && options.output_height <= FHD_HEIGHT;
+    && options.output_width >= minimumOutputSize && options.output_width <= UHD_WIDTH
+    && options.output_height >= minimumOutputSize && options.output_height <= UHD_HEIGHT;
   const cropFitsPreview = Boolean(cropSizeValid && preview && options.output_width <= preview.width && options.output_height <= preview.height);
   const cropRect = preview
     ? {
@@ -487,32 +489,44 @@ function App() {
     }));
   }, [projectPath]);
 
-  const applyModelClasses = useCallback(async (classNames: string[]) => {
-    const labeled = project.images.some((image) => (
-      (image.annotations?.length ?? 0) > 0 || (image.negative_candidates?.length ?? 0) > 0
-    ));
-    if (labeled) throw new Error("Dự án đã có nhãn hoặc candidate AI; không thể đổi class mà không làm sai class ID.");
+  const applyProjectClasses = useCallback(async (classNames: string[]) => {
     const path = projectPath;
     let applied = classNames;
+    let updatedImages: ProjectImage[] | undefined;
+    let preservedIds = project.class_names.every((name, index) => classNames[index] === name);
     if (path) {
-      const saved = await serializeProjectWrite(() => callEngine<{ class_names: string[] }>("set_project_classes", {
-        path,
-        class_names: classNames,
-      }));
-      applied = saved.class_names;
+      classUpdatePending.current = true;
+      try {
+        const saved = await serializeProjectWrite(() => callEngine<{
+          class_names: string[];
+          preserved_class_ids: boolean;
+          images?: ProjectImage[];
+          json_errors?: { path: string; message: string }[];
+        }>("set_project_classes", {
+          path,
+          class_names: classNames,
+        }));
+        if (projectPathRef.current !== path) return;
+        applied = saved.class_names;
+        updatedImages = saved.images;
+        preservedIds = saved.preserved_class_ids;
+        if (saved.json_errors?.length) setError(`${saved.json_errors[0].message} (${saved.json_errors[0].path})`);
+      } finally {
+        classUpdatePending.current = false;
+      }
     } else {
       setDirty(true);
     }
     setProject((current) => ({
       ...current,
       class_names: applied,
-      images: current.images.map((image) => ({
+      images: updatedImages ?? (preservedIds ? current.images : current.images.map((image) => ({
         ...image,
         status: image.status === "reviewed" ? "ready" : image.status,
         inference_attempts: [],
-      })),
+      }))),
     }));
-  }, [project.images, projectPath]);
+  }, [project.class_names, projectPath]);
 
   /** Accepts the pending AI boxes of these images and marks every image that has boxes reviewed. */
   const reviewLabelImages = useCallback(async (imagePaths: string[]): Promise<string | null> => {
@@ -661,7 +675,7 @@ function App() {
           && typeof requestedProjectPath === "string";
 
         setProject(restoredProject);
-        setOptions(restoredProject.settings);
+        setOptions({ ...DEFAULT_OPTIONS, ...restoredProject.settings });
         setProjectPath(originalIsSafeToResume ? requestedProjectPath : null);
         setDirty(snapshot.session.dirty === true || !originalIsSafeToResume || settingsMigrated);
         setSelectedPaths(restoredSelectedPaths);
@@ -1017,7 +1031,7 @@ function App() {
         sources: [],
         settings: DEFAULT_OPTIONS,
         images: [],
-        class_names: ["head", "body"],
+        class_names: [],
       };
       setProject(empty);
       setProjectPath(path);
@@ -1102,6 +1116,10 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
   }
 
   async function saveProject(): Promise<string | null> {
+    if (classUpdatePending.current) {
+      setError("Đang lưu danh sách lớp. Hãy thử lưu dự án khi thao tác hoàn tất.");
+      return null;
+    }
     if (annotationSaveFailed.current) {
       setError("Một số nhãn chưa được tự lưu. Quay lại Gán nhãn, tải lại ảnh và thử lưu nhãn trước.");
       return null;
@@ -1202,6 +1220,14 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     setActiveTab("label");
   }
 
+  async function openCleanupWorkspace() {
+    setError(null);
+    if (project.images.length > 0 && (!projectPath || dirty)) {
+      if (!(await saveProject())) return;
+    }
+    setActiveTab("clean");
+  }
+
   async function openDatasetWorkspace() {
     setError(null);
     if (project.images.length > 0 && (!projectPath || dirty)) {
@@ -1230,9 +1256,9 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     }
     const minimumOutputSize = options.crop_mode === "center" ? 1 : 16;
     if (!Number.isInteger(options.output_width) || !Number.isInteger(options.output_height)
-      || options.output_width < minimumOutputSize || options.output_width > FHD_WIDTH
-      || options.output_height < minimumOutputSize || options.output_height > FHD_HEIGHT) {
-      setError(`Kích thước tối đa là ${FHD_WIDTH} × ${FHD_HEIGHT} px (FHD).`);
+      || options.output_width < minimumOutputSize || options.output_width > UHD_WIDTH
+      || options.output_height < minimumOutputSize || options.output_height > UHD_HEIGHT) {
+      setError(`Kích thước tối đa là ${UHD_WIDTH} × ${UHD_HEIGHT} px (4K UHD).`);
       return;
     }
     let destination = outputDirectory;
@@ -1352,6 +1378,11 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
       .then((result) => result.thumbnails)
   ), []);
 
+  const removeImagesFromState = useCallback((paths: string[]) => {
+    const removed = new Set(paths);
+    setProject((current) => ({ ...current, images: current.images.filter((image) => !removed.has(image.path)) }));
+  }, []);
+
   const extractionPercent = progress?.source_total
     ? Math.min(100, Math.round((progress.source_index / progress.source_total) * 100))
     : 0;
@@ -1362,7 +1393,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
         <div className="brand-lockup">
           <div className="brand-mark" aria-hidden="true"><span /><span /><span /></div>
           <span className="brand-name">FrameForge</span>
-          <span className="brand-version">0.1</span>
+          <span className="brand-version">1.0</span>
         </div>
         <div className="project-name-block">
           <span className="project-name">{project.name}{dirty ? <i aria-label="Chưa lưu"> •</i> : null}</span>
@@ -1379,13 +1410,13 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
             <SaveIcon size={15} /><span>Lưu</span>
           </button>
           <span className="toolbar-divider" />
-          <button className="tool-button" type="button" onClick={() => void importImages()} disabled={engineStatus !== "ready" || importingLabels} title="Thêm thư mục ảnh có sẵn vào dự án; nhãn lưu file JSON cạnh từng ảnh (đọc được JSON LabelMe/X-AnyLabeling)">
+          <button className="tool-button" type="button" onClick={() => void importImages()} disabled={engineStatus !== "ready" || importingLabels} title="Nhập thư mục ảnh">
             {importingLabels ? <LoaderCircle size={15} className="spin" /> : <FileJson size={15} />}<span>Nhập ảnh</span>
           </button>
-          <button className="tool-button" type="button" onClick={() => void openLabelWorkspace()} title="Mở Gán nhãn để chọn checkpoint và chạy gợi ý AI">
+          <button className="tool-button" type="button" onClick={() => void openLabelWorkspace()} title="Auto label">
             <Sparkles size={15} /><span>Auto label</span>
           </button>
-          <button className="tool-button" type="button" onClick={() => void openDatasetWorkspace()} disabled={engineStatus !== "ready"} title="Kiểm tra và xuất dataset YOLO">
+          <button className="tool-button" type="button" onClick={() => void openDatasetWorkspace()} disabled={engineStatus !== "ready"} title="Xuất dataset YOLO">
             <Download size={15} /><span>Xuất YOLO</span>
           </button>
         </div>
@@ -1397,16 +1428,22 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
 
       <nav className="workflow-tabs" aria-label="Các giai đoạn">
         <button className={activeTab === "extract" ? "workflow-tab active" : "workflow-tab"} onClick={() => setActiveTab("extract")} type="button">
-          <Scissors size={15} /><span>Trích xuất</span>
+          <b className="step-index" aria-hidden="true">1</b><Scissors size={15} /><span>Trích xuất</span>
         </button>
+        <span className="step-separator" aria-hidden="true" />
+        <button className={activeTab === "clean" ? "workflow-tab active" : "workflow-tab"} type="button" onClick={() => void openCleanupWorkspace()}>
+          <b className="step-index" aria-hidden="true">2</b><Layers size={15} /><span>Lọc ảnh</span>
+        </button>
+        <span className="step-separator" aria-hidden="true" />
         <button className={activeTab === "label" ? "workflow-tab active" : "workflow-tab"} type="button" onClick={() => void openLabelWorkspace()}>
-          <Settings2 size={15} /><span>Gán nhãn</span>
+          <b className="step-index" aria-hidden="true">3</b><Settings2 size={15} /><span>Gán nhãn</span>
         </button>
+        <span className="step-separator" aria-hidden="true" />
         <button className={activeTab === "dataset" ? "workflow-tab active" : "workflow-tab"} type="button" onClick={() => void openDatasetWorkspace()}>
-          <Database size={15} /><span>Dataset</span>
+          <b className="step-index" aria-hidden="true">4</b><Database size={15} /><span>Dataset</span>
         </button>
         <div className="tab-spacer" />
-        <span className="workflow-hint"><CircleHelp size={13} /> Dữ liệu xử lý trên máy này</span>
+        
       </nav>
 
       {error ? (
@@ -1418,6 +1455,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
 
       {activeTab === "label" ? (
         <ManualLabeling
+          key={projectPath}
           projectKey={projectPath}
           deleteImage={deleteLabelImage}
           reviewImages={reviewLabelImages}
@@ -1428,7 +1466,14 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
           saveSuggestions={saveLabelSuggestions}
           reviewNegativeCandidate={reviewLabelNegativeCandidate}
           runBatchInference={runProjectInference}
-          applyModelClasses={applyModelClasses}
+          applyProjectClasses={applyProjectClasses}
+        />
+      ) : activeTab === "clean" ? (
+        <ImageCleanup
+          projectPath={projectPath}
+          imageCount={project.images.length}
+          loadThumbnails={loadGalleryThumbnails}
+          onRemoved={removeImagesFromState}
         />
       ) : activeTab === "dataset" ? (
         <DatasetManager projectPath={projectPath} imageCount={project.images.length} classNames={project.class_names} />
@@ -1486,9 +1531,6 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
               </div>
             ) : null}
           </div>
-          <div className="source-footnote">
-            <span className="key-hint">⌘</span> chọn nguồn cần xử lý
-          </div>
         </aside>
 
         {dropActive && <div className="drop-overlay" aria-live="polite"><FolderPlus size={25} /><strong>Thả video hoặc ảnh để thêm vào dự án</strong><span>FrameForge chỉ đọc tệp trên máy này</span></div>}
@@ -1536,8 +1578,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
             ) : (
               <div className="preview-empty">
                 {selectedSource ? <LoaderCircle className="spin" size={25} /> : <FilmGlyph />}
-                <p>{selectedSource ? "Đang đọc frame nguồn…" : "Chọn hoặc thêm video / ảnh"}</p>
-                <small>{selectedSource?.kind === "video" ? "Chỉ nhận video tối đa FHD (1920 × 1080); video lớn hơn sẽ bị từ chối." : selectedSource ? "Đang tải ảnh nguồn thật, không có dữ liệu minh họa." : "Preview hiển thị nội dung media thật, không có dữ liệu minh họa."}</small>
+                <p>{selectedSource ? "Đang đọc frame…" : "Thêm video hoặc ảnh"}</p>
                 {!selectedSource && <button type="button" className="primary-button" onClick={() => void chooseMedia(false)}><Plus size={15} /> Thêm media</button>}
               </div>
             )}
@@ -1573,7 +1614,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
           <div className="settings-header"><h2>Cài đặt trích xuất</h2><Settings2 size={16} /></div>
           <div className="settings-scroll">
             <section className="settings-section">
-              <div className="section-title-row"><h3>Lấy frame</h3><span className="section-caption">Sampling</span></div>
+              <div className="section-title-row"><h3>Lấy frame</h3></div>
               <div className="form-row compact-row">
                 <label htmlFor="sample-interval">Mỗi</label>
                 <input id="sample-interval" type="number" min="1" step="1" value={options.interval} onChange={(event) => updateOptions({ interval: Number(event.target.value) })} />
@@ -1582,72 +1623,74 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
                 </select>
               </div>
               <div className="form-grid two-col time-range-row">
-                <label className="field-label">Bắt đầu (s)<input type="number" min="0" step="0.1" value={options.start_seconds} onChange={(event) => updateOptions({ start_seconds: Number(event.target.value) })} /></label>
-                <label className="field-label">Kết thúc (s)<input type="number" min="0" step="0.1" placeholder="Cuối video" value={options.end_seconds ?? ""} onChange={(event) => updateOptions({ end_seconds: event.target.value ? Number(event.target.value) : null })} /></label>
+                <label className="field-label">Từ giây<input type="number" min="0" step="0.1" value={options.start_seconds} onChange={(event) => updateOptions({ start_seconds: Number(event.target.value) })} /></label>
+                <label className="field-label">Đến giây<input type="number" min="0" step="0.1" placeholder="Cuối video" value={options.end_seconds ?? ""} onChange={(event) => updateOptions({ end_seconds: event.target.value ? Number(event.target.value) : null })} /></label>
               </div>
-              <label className="field-label max-frames-field">Giới hạn tổng frame <span>0 = không giới hạn</span><input type="number" min="0" step="1" value={options.max_frames} onChange={(event) => updateOptions({ max_frames: Number(event.target.value) })} /></label>
-              <SettingToggle label="Lọc frame gần giống" checked={options.filter_duplicates} onChange={(checked) => updateOptions({ filter_duplicates: checked })} />
-              {options.filter_duplicates && <>
-                <ThresholdControl label="Ngưỡng dHash" value={options.duplicate_threshold} min={0} max={24} suffix="bit" onChange={(value) => updateOptions({ duplicate_threshold: value })} />
-                <p className="setting-note">dHash là dấu vân tay cảm nhận 64-bit. Mặc định 1 bit chỉ lọc crop gần như trùng; ngưỡng {options.duplicate_threshold} bit sẽ bỏ crop lệch ≤ {options.duplicate_threshold} bit so với một trong tối đa 4.096 crop đã giữ. Ngưỡng cao hơn lọc mạnh hơn.</p>
-              </>}
-              <SettingToggle label="Lọc ảnh mờ" checked={options.filter_blurry} onChange={(checked) => updateOptions({ filter_blurry: checked })} />
-              {options.filter_blurry && <ThresholdControl label="Độ nét Laplacian" value={options.blur_threshold} min={0} max={250} suffix="" onChange={(value) => updateOptions({ blur_threshold: value })} />}
-              <p className="setting-note">Ngưỡng độ nét phụ thuộc độ phân giải và nội dung video.</p>
+              <label className="field-label max-frames-field">Tối đa frame<input type="number" min="0" step="1" placeholder="Không giới hạn" value={options.max_frames || ""} onChange={(event) => updateOptions({ max_frames: event.target.value ? Number(event.target.value) : 0 })} /></label>
+            </section>
+
+            <section className="settings-section">
+              <div className="section-title-row"><h3>Lọc ảnh</h3></div>
+              <SettingToggle label="Gộp ảnh gần giống" checked={options.filter_duplicates} onChange={(checked) => updateOptions({ filter_duplicates: checked })} />
+              {options.filter_duplicates && <ThresholdControl label="Độ khác biệt" value={options.similarity_threshold} min={1} max={30} suffix="%" onChange={(value) => updateOptions({ similarity_threshold: value })} />}
+              <SettingToggle label="Bỏ ảnh mờ" checked={options.filter_blurry} onChange={(checked) => updateOptions({ filter_blurry: checked })} />
+              {options.filter_blurry && <ThresholdControl label="Độ nét" value={options.blur_threshold} min={0} max={250} suffix="" onChange={(value) => updateOptions({ blur_threshold: value })} />}
             </section>
 
             <section className="settings-section">
               <div className="section-title-row"><h3>Chế độ crop</h3></div>
               <label className={`radio-option ${options.crop_mode === "center" ? "checked" : ""}`}>
                 <input type="radio" name="crop-mode" value="center" checked={options.crop_mode === "center"} onChange={() => updateOptions({ crop_mode: "center" })} />
-                <span><strong>Exact Center Crop</strong><small>Cắt đúng pixel tại tâm frame đã xử lý</small></span>
+                <span><strong>Cắt giữa</strong></span>
               </label>
               <label className={`radio-option ${options.crop_mode === "letterbox" ? "checked" : ""}`}>
                 <input type="radio" name="crop-mode" value="letterbox" checked={options.crop_mode === "letterbox"} onChange={() => updateOptions({ crop_mode: "letterbox" })} />
-                <span><strong>Full frame</strong><small>Giữ tỷ lệ, thêm viền</small></span>
+                <span><strong>Cả khung</strong></span>
               </label>
               <label className={`radio-option ${options.crop_mode === "grid" ? "checked" : ""}`}>
                 <input type="radio" name="crop-mode" value="grid" checked={options.crop_mode === "grid"} onChange={() => updateOptions({ crop_mode: "grid" })} />
-                <span><strong>Grid / sliding window</strong><small>Crop lưới chồng lấp</small></span>
+                <span><strong>Lưới</strong></span>
               </label>
               {options.crop_mode === "grid" && <div className="form-grid two-col overlap-controls">
                 <label className="field-label">Chồng ngang<input type="number" min="0" max="0.9" step="0.05" value={options.overlap_x} onChange={(event) => updateOptions({ overlap_x: Number(event.target.value) })} /></label>
                 <label className="field-label">Chồng dọc<input type="number" min="0" max="0.9" step="0.05" value={options.overlap_y} onChange={(event) => updateOptions({ overlap_y: Number(event.target.value) })} /></label>
               </div>}
-              <div className="unavailable-crops">
-                <span title="Cần bộ phát hiện object hoạt động">Object-centered <small>Cần inference</small></span>
-                <span title="Công cụ chọn crop chưa được triển khai">Thủ công <small>Sắp có</small></span>
-              </div>
             </section>
 
             <section className="settings-section">
-              <div className="section-title-row"><h3>Kích thước</h3><span className="section-caption">{options.crop_mode === "center" ? "crop · px" : "output · px"}</span></div>
+              <div className="section-title-row"><h3>Kích thước</h3><span className="section-caption">px</span></div>
               <div className="preset-row" role="group" aria-label="Preset kích thước crop vuông">
                 {[192, 256, 320, 416, 512, 640].map((size) => <button key={size} type="button" className={options.output_width === size && options.output_height === size ? "size-preset active" : "size-preset"} aria-pressed={options.output_width === size && options.output_height === size} onClick={() => updateOptions({ output_width: size, output_height: size })}>{size}</button>)}
               </div>
               <div className="form-grid two-col dimension-row">
-                <label className="field-label">Rộng<input type="number" min={minimumOutputSize} max={FHD_WIDTH} step="1" value={options.output_width} onChange={(event) => updateOptions({ output_width: Number(event.target.value) })} /></label>
-                <label className="field-label">Cao<input type="number" min={minimumOutputSize} max={FHD_HEIGHT} step="1" value={options.output_height} onChange={(event) => updateOptions({ output_height: Number(event.target.value) })} /></label>
+                <label className="field-label">Rộng<input type="number" min={minimumOutputSize} max={UHD_WIDTH} step="1" value={options.output_width} onChange={(event) => updateOptions({ output_width: Number(event.target.value) })} /></label>
+                <label className="field-label">Cao<input type="number" min={minimumOutputSize} max={UHD_HEIGHT} step="1" value={options.output_height} onChange={(event) => updateOptions({ output_height: Number(event.target.value) })} /></label>
               </div>
+              {preview && preview.width <= UHD_WIDTH && preview.height <= UHD_HEIGHT
+                && preview.width >= minimumOutputSize && preview.height >= minimumOutputSize && (
+                  <button type="button" className="subtle-button" onClick={() => updateOptions({ output_width: preview.width, output_height: preview.height })}>
+                    Bằng nguồn · {preview.width} × {preview.height}
+                  </button>
+                )}
               <div className="form-grid two-col output-options">
-                <label className="field-label">Định dạng<select value={options.image_format} onChange={(event) => updateOptions({ image_format: event.target.value as ExtractionOptions["image_format"] })}><option value="jpg">JPG</option><option value="png">PNG</option></select></label>
+                <label className="field-label">Định dạng<select value={options.image_format} onChange={(event) => updateOptions({ image_format: event.target.value as ExtractionOptions["image_format"] })}><option value="png">PNG</option><option value="jpg">JPG</option></select></label>
                 {options.crop_mode !== "center" && <label className="field-label">Viền<input type="color" value={options.padding_color} onChange={(event) => updateOptions({ padding_color: event.target.value })} /></label>}
               </div>
               {options.crop_mode === "center" && !cropSizeValid
-                ? <p className="crop-validation" role="alert">Kích thước tối đa là 1920 × 1080 px (FHD).</p>
+                ? <p className="crop-validation" role="alert">Tối đa 3840 × 2160 px</p>
                 : options.crop_mode === "center" && preview && !cropFitsPreview
-                  ? <p className="crop-validation" role="alert">Crop {options.output_width} × {options.output_height} vượt khung nguồn {preview.width} × {preview.height}. Hãy giảm kích thước crop.</p>
-                  : options.crop_mode === "center" && <p className="crop-helper">Chỉ nhận video tối đa FHD; tâm crop dùng floor((khung − kích thước) / 2) và không resize vùng crop.</p>}
+                  ? <p className="crop-validation" role="alert">Lớn hơn khung nguồn {preview.width} × {preview.height}</p>
+                  : null}
               {options.image_format === "jpg" && <label className="quality-row">JPEG quality <input type="range" min="50" max="100" value={options.jpeg_quality} onChange={(event) => updateOptions({ jpeg_quality: Number(event.target.value) })} /><strong>{options.jpeg_quality}</strong></label>}
             </section>
 
             <section className="settings-section output-section">
-              <div className="section-title-row"><h3>Đầu ra</h3><span className="section-caption">Output</span></div>
+              <div className="section-title-row"><h3>Lưu vào</h3></div>
               <button className="output-path-button" type="button" onClick={() => void chooseOutputDirectory()}>
-                <FolderOpen size={14} /><span title={outputDirectory || "Chọn thư mục lưu frame"}>{outputDirectory || (projectPath ? `Mặc định: ${projectNameFromPath(projectPath)}_frames cạnh dự án` : "Chọn thư mục lưu frame")}</span><ChevronDown size={14} />
+                <FolderOpen size={14} /><span title={outputDirectory || "Chọn thư mục lưu frame"}>{outputDirectory || (projectPath ? `${projectNameFromPath(projectPath)}_frames` : "Chọn thư mục")}</span><ChevronDown size={14} />
               </button>
               <label className="field-label collision-field">Tệp đã tồn tại<select value={options.existing_file_behavior} onChange={(event) => updateOptions({ existing_file_behavior: event.target.value as ExtractionOptions["existing_file_behavior"] })}>
-                <option value="skip">Bỏ qua, giữ tệp cũ</option><option value="rename">Đổi tên tệp mới</option><option value="overwrite">Ghi đè</option>
+                <option value="skip">Giữ tệp cũ</option><option value="rename">Đổi tên</option><option value="overwrite">Ghi đè</option>
               </select></label>
             </section>
           </div>
@@ -1667,10 +1710,10 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
 
         <section className="gallery-panel panel" aria-label="Frame vừa trích" ref={galleryPanelRef}>
           <div className="gallery-heading">
-            <div><h2>Ảnh trong dự án</h2><span>{project.images.length} ảnh · cuộn ngang để xem toàn bộ</span></div>
+            <div><h2>Ảnh trong dự án</h2><span>{project.images.length} ảnh</span></div>
             <div className="gallery-summary">
               {progress && <span><Check size={13} /> {progress.exported_images} ảnh xuất</span>}
-              {progress && progress.duplicate_crops > 0 && <span>{progress.duplicate_crops} crop gần giống đã lọc</span>}
+              {progress && progress.duplicate_crops > 0 && <span>{progress.duplicate_crops} crop gần giống đã gộp (giữ ảnh nét nhất)</span>}
               {progress && progress.blurry_crops > 0 && <span>{progress.blurry_crops} crop mờ</span>}
               {progress && <span>{progress.elapsed_seconds}s</span>}
             </div>
@@ -1695,7 +1738,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
         <div className="status-right">
           <span>{outputDirectory || (projectPath ? `${projectNameFromPath(projectPath)}_frames cạnh dự án` : "Đầu ra chưa chọn")}</span>
           <span className="status-separator">/</span>
-          <span>FrameForge · {activeTab === "label" ? "Gán nhãn" : activeTab === "dataset" ? "Dataset" : "Trích xuất"}</span>
+          <span>FrameForge · {activeTab === "label" ? "Gán nhãn" : activeTab === "dataset" ? "Dataset" : activeTab === "clean" ? "Lọc ảnh" : "Trích xuất"}</span>
         </div>
       </footer>
     </main>

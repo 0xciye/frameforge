@@ -161,7 +161,7 @@ def test_health_response_contains_engine_capabilities():
     assert "health" in response["data"]["capabilities"]
 
 
-def test_fhd_video_is_accepted_and_higher_resolution_video_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_4k_video_keeps_native_crop_pixels_and_rejects_oversized_video(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     class FakeCapture:
         def __init__(self, frame: np.ndarray):
             self.frame = frame
@@ -185,22 +185,51 @@ def test_fhd_video_is_accepted_and_higher_resolution_video_is_rejected(tmp_path:
         def release(self) -> None:
             pass
 
-    fhd_path = tmp_path / "fhd.mp4"
+    video_path = tmp_path / "4k.mp4"
     oversized_path = tmp_path / "oversized.mp4"
-    fhd_path.touch()
+    video_path.touch()
     oversized_path.touch()
-    current_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    current_frame = np.zeros((2160, 3840, 3), dtype=np.uint8)
+    expected = np.random.default_rng(8).integers(0, 256, (257, 321, 3), dtype=np.uint8)
+    x, y = (3840 - 321) // 2, (2160 - 257) // 2
+    current_frame[y:y + 257, x:x + 321] = expected
     monkeypatch.setattr(cv2, "VideoCapture", lambda _path: FakeCapture(current_frame))
 
-    assert (probe_media(str(fhd_path))["width"], probe_media(str(fhd_path))["height"]) == (1920, 1080)
+    source = probe_media(str(video_path))
+    preview = preview_frame(str(video_path))
+    assert (source["width"], source["height"]) == (preview["width"], preview["height"]) == (3840, 2160)
+    extraction = extract_frames(
+        [str(video_path)], str(tmp_path / "crop"),
+        {"crop_mode": "center", "output_width": 321, "output_height": 257, "max_frames": 1},
+    )
+    assert extraction["exported_images"] == 1
+    image = extraction["images"][0]
+    assert image["crop_rect"] == {"x": x, "y": y, "width": 321, "height": 257}
+    assert Path(image["path"]).suffix == ".png"
+    written = cv2.imdecode(np.fromfile(image["path"], dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert np.array_equal(written, expected)
 
-    for height, width in [(1081, 1920), (1080, 1921), (2160, 3840)]:
+    # A 4K-width grid tile keeps fine detail and pads only the short axis.
+    current_frame = np.broadcast_to(
+        ((np.arange(3840) % 2) * 255).astype(np.uint8)[None, :, None], (16, 3840, 3),
+    ).copy()
+    grid = extract_frames(
+        [str(video_path)], str(tmp_path / "grid"),
+        {"crop_mode": "grid", "output_width": 3840, "output_height": 32, "max_frames": 1, "filter_blurry": True},
+    )
+    assert grid["exported_images"] == 1
+    written = cv2.imdecode(np.fromfile(grid["images"][0]["path"], dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert (written.shape[1], written.shape[0]) == (3840, 32)
+    assert np.array_equal(written[8:24], current_frame)
+    assert not written[:8].any() and not written[24:].any()
+
+    for height, width in [(2161, 3840), (2160, 3841)]:
         current_frame = np.zeros((height, width, 3), dtype=np.uint8)
         inspection = inspect_sources([str(oversized_path)])
         assert inspection["sources"] == []
-        assert "tối đa FHD" in inspection["errors"][0]["message"]
+        assert "tối đa 4K UHD" in inspection["errors"][0]["message"]
 
-    with pytest.raises(ValueError, match="tối đa FHD"):
+    with pytest.raises(ValueError, match="tối đa 4K UHD"):
         preview_frame(str(oversized_path))
     extraction = extract_frames(
         [str(oversized_path)],
@@ -208,7 +237,7 @@ def test_fhd_video_is_accepted_and_higher_resolution_video_is_rejected(tmp_path:
         {"crop_mode": "center", "output_width": 320, "output_height": 320},
     )
     assert extraction["failed_sources"] == 1
-    assert "tối đa FHD" in extraction["errors"][0]["message"]
+    assert "tối đa 4K UHD" in extraction["errors"][0]["message"]
 
 
 def test_unknown_command_returns_structured_error():
@@ -370,12 +399,12 @@ def test_blur_and_duplicate_filters_measure_extracted_crops(tmp_path: Path, monk
         measured_shapes.append(crop.shape[:2])
         return 1.0
 
-    def perceptual_hash(crop: np.ndarray) -> int:
+    def scene_signature(crop: np.ndarray) -> np.ndarray:
         measured_shapes.append(crop.shape[:2])
-        return 0
+        return np.zeros((32, 32), dtype=np.float32)
 
     monkeypatch.setattr("frameforge.media._blur_score", sharpness)
-    monkeypatch.setattr("frameforge.media._dhash", perceptual_hash)
+    monkeypatch.setattr("frameforge.media.signature", scene_signature)
 
     result = extract_frames(
         [str(video_path)],
@@ -384,7 +413,7 @@ def test_blur_and_duplicate_filters_measure_extracted_crops(tmp_path: Path, monk
             "interval": 1,
             "interval_unit": "frames",
             "filter_duplicates": True,
-            "duplicate_threshold": 0,
+            "similarity_threshold": 5,
             "filter_blurry": True,
             "blur_threshold": 0,
             "crop_mode": "center",
@@ -414,7 +443,7 @@ def test_duplicate_and_blur_filters_reject_unusable_frames(tmp_path: Path):
             "interval": 1,
             "interval_unit": "frames",
             "filter_duplicates": True,
-            "duplicate_threshold": 0,
+            "similarity_threshold": 5,
             "filter_blurry": True,
             "blur_threshold": 10,
             "crop_mode": "letterbox",
@@ -603,12 +632,12 @@ def _register_annotation_checkpoint(tmp_path: Path) -> Path:
     return checkpoint
 
 
-def test_new_project_starts_with_stable_head_and_body_classes(tmp_path: Path):
+def test_new_project_starts_without_predefined_classes(tmp_path: Path):
     project_path = tmp_path / "defaults.ffproj"
 
     create_project(str(project_path), "Defaults")
 
-    assert load_project(str(project_path))["class_names"] == ["head", "body"]
+    assert load_project(str(project_path))["class_names"] == []
 
 
 def test_save_annotations_command_persists_pixel_boxes_and_review_state(tmp_path: Path):

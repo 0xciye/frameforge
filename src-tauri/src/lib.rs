@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use tauri::{AppHandle, Emitter, Manager};
 
-const FHD_WIDTH: u64 = 1920;
-const FHD_HEIGHT: u64 = 1080;
+const UHD_WIDTH: u64 = 3840;
+const UHD_HEIGHT: u64 = 2160;
 const MAX_ENGINE_DIAGNOSTIC_BYTES: usize = 256 * 1024;
 
 fn read_engine_diagnostics<R: Read>(mut reader: R) -> String {
@@ -329,7 +329,7 @@ fn run_engine_request(
     }
     let cancellable = matches!(
         command.as_str(),
-        "extract_frames" | "predict_crops" | "auto_label_project"
+        "extract_frames" | "predict_crops" | "auto_label_project" | "find_similar_images"
     );
     if !cancellable {
         return run_pooled_request(&app, &pool, &app_data_dir, &request_id, &request_bytes);
@@ -480,10 +480,8 @@ fn run_engine_request(
             .ok_or_else(|| "Phản hồi thành công thiếu trường data.".to_string())
     })();
 
-    if cancellable {
-        if let Ok(mut running) = jobs.0.lock() {
-            running.remove(&request_id);
-        }
+    if cancellable && let Ok(mut running) = jobs.0.lock() {
+        running.remove(&request_id);
     }
     if let Some(marker) = cancellation_marker {
         let _ = std::fs::remove_file(marker);
@@ -616,7 +614,10 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
                     );
                 }
             }
-            if arguments.get("replace").is_some_and(|value| !value.is_boolean()) {
+            if arguments
+                .get("replace")
+                .is_some_and(|value| !value.is_boolean())
+            {
                 return Err("Tùy chọn gợi ý lại không hợp lệ.".to_string());
             }
             Ok(())
@@ -700,14 +701,14 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
                     .and_then(Value::as_u64)
                     .ok_or_else(|| format!("Thiếu kích thước crop {key}."))?;
                 let maximum = if key == "width" {
-                    FHD_WIDTH
+                    UHD_WIDTH
                 } else {
-                    FHD_HEIGHT
+                    UHD_HEIGHT
                 };
                 if !(1..=maximum).contains(&size) {
                     return Err(format!(
-                        "Kích thước crop tối đa là {} × {} px (FHD).",
-                        FHD_WIDTH, FHD_HEIGHT
+                        "Kích thước crop tối đa là {} × {} px (4K UHD).",
+                        UHD_WIDTH, UHD_HEIGHT
                     ));
                 }
             }
@@ -718,7 +719,7 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
                 arguments
                     .get("path")
                     .and_then(Value::as_str)
-                    .ok_or("Thiếu đường dẫn checkpoint YOLO11n.")?,
+                    .ok_or("Thiếu đường dẫn checkpoint YOLO.")?,
             )?;
             if !path.is_file()
                 || !path
@@ -785,9 +786,9 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
                     .and_then(Value::as_u64)
                     .ok_or_else(|| format!("Thiếu kích thước đầu ra {key}."))?;
                 let maximum = if key == "output_width" {
-                    FHD_WIDTH
+                    UHD_WIDTH
                 } else {
-                    FHD_HEIGHT
+                    UHD_HEIGHT
                 };
                 if !(minimum_size..=maximum).contains(&size) {
                     return Err(format!(
@@ -901,13 +902,42 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             {
                 return Err("Fingerprint ảnh không hợp lệ.".to_string());
             }
-            if let Some(value) = arguments.get("skipped_large_objects") {
-                if value.as_u64().is_none_or(|count| count > 300) {
-                    return Err("Số box bị bỏ qua do chạm biên crop không hợp lệ.".to_string());
+            if let Some(value) = arguments.get("skipped_large_objects")
+                && value.as_u64().is_none_or(|count| count > 300)
+            {
+                return Err("Số box bị bỏ qua do chạm biên crop không hợp lệ.".to_string());
+            }
+            if arguments
+                .get("replace")
+                .is_some_and(|value| !value.is_boolean())
+            {
+                return Err("Tùy chọn gợi ý lại không hợp lệ.".to_string());
+            }
+            Ok(())
+        }
+        "find_similar_images" => {
+            let path = arguments
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or("Thiếu đường dẫn dự án.")?;
+            validate_existing_project_path(path)?;
+            for key in ["filter_duplicates", "filter_blurry"] {
+                if arguments.get(key).is_some_and(|value| !value.is_boolean()) {
+                    return Err("Tùy chọn bộ lọc không hợp lệ.".to_string());
                 }
             }
-            if arguments.get("replace").is_some_and(|value| !value.is_boolean()) {
-                return Err("Tùy chọn gợi ý lại không hợp lệ.".to_string());
+            for (key, maximum) in [
+                ("similarity_threshold", 100.0),
+                ("blur_threshold", 100000.0),
+            ] {
+                let valid = arguments.get(key).is_none_or(|value| {
+                    value
+                        .as_f64()
+                        .is_some_and(|value| value.is_finite() && (0.0..=maximum).contains(&value))
+                });
+                if !valid {
+                    return Err("Ngưỡng lọc ảnh không hợp lệ.".to_string());
+                }
             }
             Ok(())
         }
@@ -1394,7 +1424,10 @@ mod tests {
         let project = project.to_string_lossy().into_owned();
         let image = root.join("a.png").to_string_lossy().into_owned();
         let request = |images: Value| {
-            validate_request("review_images", &json!({"path": project, "image_paths": images}))
+            validate_request(
+                "review_images",
+                &json!({"path": project, "image_paths": images}),
+            )
         };
         assert!(request(json!([image])).is_ok());
         assert!(request(json!([])).is_err());
@@ -1412,9 +1445,23 @@ mod tests {
         let project = project.to_string_lossy().into_owned();
         let folder = root.to_string_lossy().into_owned();
         assert!(validate_request("relocate_images", &json!({"path": project})).is_ok());
-        assert!(validate_request("relocate_images", &json!({"path": project, "root": folder})).is_ok());
-        assert!(validate_request("relocate_images", &json!({"path": project, "root": "relative"})).is_err());
-        assert!(validate_request("relocate_images", &json!({"path": project, "root": project})).is_err());
+        assert!(
+            validate_request("relocate_images", &json!({"path": project, "root": folder})).is_ok()
+        );
+        assert!(
+            validate_request(
+                "relocate_images",
+                &json!({"path": project, "root": "relative"})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_request(
+                "relocate_images",
+                &json!({"path": project, "root": project})
+            )
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

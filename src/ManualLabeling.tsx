@@ -81,6 +81,8 @@ type RegisteredModel = {
   run_id: string;
   source?: string;
   display_name?: string;
+  model?: string;
+  architecture?: string;
   checkpoint_path?: string | null;
   checkpoint_usable?: boolean;
   checkpoint_sha256?: string | null;
@@ -105,7 +107,7 @@ type SaveSuggestionsResult = { annotations: Annotation[]; negative_candidate?: N
 type SaveSuggestions = (path: string, predictions: Prediction[], checkpoint: string, fingerprint: string, skippedLargeObjects: number, replace: boolean) => Promise<SaveSuggestionsResult>;
 type ReviewNegativeCandidate = (candidateId: string, action: "confirmed_negative" | "rejected", fingerprint?: string) => Promise<void>;
 type RunBatchInference = (checkpoint: string, requestId: string, confidence: number, replace: boolean) => Promise<BatchInferenceResult>;
-type ApplyModelClasses = (classNames: string[]) => Promise<void>;
+type ApplyProjectClasses = (classNames: string[]) => Promise<void>;
 type Point = { x: number; y: number };
 type ResizeHandle = "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "nw";
 type Tool = { kind: "draw"; classId: number } | { kind: "select" } | { kind: "pan" };
@@ -126,7 +128,7 @@ type Props = {
   saveSuggestions: SaveSuggestions;
   reviewNegativeCandidate: ReviewNegativeCandidate;
   runBatchInference: RunBatchInference;
-  applyModelClasses: ApplyModelClasses;
+  applyProjectClasses: ApplyProjectClasses;
   /** Saved project path; the last image opened is remembered per project. */
   projectKey?: string | null;
   /** Asks and deletes an image with its JSON; resolves false when the user cancels. */
@@ -154,7 +156,11 @@ function imageName(path: string) {
 
 function classNameFor(classNames: string[], classId: number) {
   const name = classNames[classId] ?? `Lớp ${classId}`;
-  return `${name.charAt(0).toLocaleUpperCase("vi-VN")}${name.slice(1)} (${classId})`;
+  return `${name.charAt(0).toLocaleUpperCase("vi-VN")}${name.slice(1)}`;
+}
+
+function classColor(classId: number) {
+  return `hsl(${(213 + 137.5 * classId) % 360} 75% 70%)`;
 }
 
 function copyAnnotations(annotations: Annotation[]): Annotation[] {
@@ -245,8 +251,8 @@ function readLastImage(projectKey?: string | null) {
   try { return key ? localStorage.getItem(key) : null; } catch { return null; }
 }
 
-export default function ManualLabeling({ projectKey, deleteImage, reviewImages, images, classNames, loadPreview, saveImage, saveSuggestions, reviewNegativeCandidate, runBatchInference, applyModelClasses }: Props) {
-  const classes = useMemo(() => classNames.length ? classNames : ["head", "body"], [classNames]);
+export default function ManualLabeling({ projectKey, deleteImage, reviewImages, images, classNames, loadPreview, saveImage, saveSuggestions, reviewNegativeCandidate, runBatchInference, applyProjectClasses }: Props) {
+  const classes = classNames;
   const shortcuts = useMemo(() => classShortcuts(classes), [classes]);
   const shortcutLabel = (classId: number) => [...shortcuts].filter(([, id]) => id === classId).map(([key]) => key.toLocaleUpperCase("vi-VN")).join(" / ");
   const [activePath, setActivePath] = useState(() => {
@@ -279,6 +285,8 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
   const [selectedModelId, setSelectedModelId] = useState("");
   const [confidencePercent, setConfidencePercent] = useState(Math.round(DEFAULT_CONFIDENCE * 100));
   const [applyingClasses, setApplyingClasses] = useState(false);
+  const [classDraft, setClassDraft] = useState<string | null>(null);
+  const [classError, setClassError] = useState<string | null>(null);
   const [inferenceBusy, setInferenceBusy] = useState(false);
   const [inferenceCancelling, setInferenceCancelling] = useState(false);
   const [inferenceProgress, setInferenceProgress] = useState<InferenceProgress | null>(null);
@@ -327,7 +335,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
   const selectedAnnotation = activeAnnotations.find((item) => item.id === selectedAnnotationId) ?? null;
   const saveState = image ? saveStates[image.path] ?? { status: "saved" as const } : { status: "saved" as const };
   const sizeMismatch = Boolean(preview && image && (preview.width !== image.width || preview.height !== image.height));
-  const canEdit = Boolean(image && preview && preview.image_fingerprint && !sizeMismatch && !inferenceBusy);
+  const canEdit = Boolean(image && preview && preview.image_fingerprint && !sizeMismatch && !inferenceBusy && !applyingClasses);
   const fitSize = useMemo(() => {
     if (!preview || !stageSize.width || !stageSize.height) return null;
     const scale = Math.min(stageSize.width / preview.width, stageSize.height / preview.height);
@@ -353,7 +361,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
     const model = selectedEntry;
     if (!model || modelBusy) return;
     const approved = await confirm(
-      `Xóa model "${model.display_name ?? "YOLO11n"} · ${model.run_id.slice(0, 8)}" khỏi FrameForge?\n\nBox đã gán bằng model này vẫn giữ nguyên. File .pt gốc của bạn không bị xóa.`,
+      `Xóa model "${model.model ?? "YOLO"} · ${model.display_name ?? model.run_id.slice(0, 8)}" khỏi FrameForge?\n\nBox đã gán bằng model này vẫn giữ nguyên. File .pt gốc của bạn không bị xóa.`,
       { title: "Xóa model", kind: "warning", okLabel: "Xóa model", cancelLabel: "Hủy" },
     );
     if (!approved) return;
@@ -372,13 +380,13 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
     setModelImportBusy(true);
     try {
       const selected = await open({
-        title: "Chọn checkpoint YOLO11n",
+        title: "Chọn checkpoint YOLO",
         multiple: false,
         filters: [{ name: "YOLO checkpoint", extensions: ["pt"] }],
       });
       if (typeof selected !== "string") return;
       const trusted = await confirm(
-        "Checkpoint .pt có thể chứa dữ liệu thực thi mã khi được nạp. Chỉ tiếp tục nếu bạn tự tạo tệp hoặc tin tưởng nguồn của nó. FrameForge sẽ kiểm tra task, kiến trúc YOLO11n và class, rồi sao chép checkpoint vào thư mục quản lý riêng.",
+        "Tệp .pt có thể chạy mã khi nạp. Chỉ nạp tệp bạn tin cậy.",
         { title: "Xác nhận tin cậy checkpoint", kind: "warning", okLabel: "Tin cậy và nạp", cancelLabel: "Hủy" },
       );
       if (!trusted) return;
@@ -389,6 +397,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
         checkpoint_path: string;
         class_names: string[];
         architecture: string;
+        model?: string;
         display_name: string;
       }>("import_yolo_checkpoint", { path: selected, trust_source: true });
       await refreshModels();
@@ -396,15 +405,15 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
       const matchesProject = imported.class_names.length === classes.length
         && imported.class_names.every((name, index) => name === classes[index]);
       if (matchesProject) {
-        setInferenceMessage(`Đã nhập ${imported.architecture} với class ${imported.class_names.join(", ")}. Model sẵn sàng để gợi ý box.`);
+        setInferenceMessage(`Đã nhập ${imported.model ?? imported.architecture} với class ${imported.class_names.join(", ")}. Model sẵn sàng để gợi ý box.`);
       } else if (!projectHasLabels && await confirm(
         `Model dùng class: ${imported.class_names.join(", ")}.\nDự án đang dùng: ${classes.join(", ")}.\n\nDự án chưa có nhãn nào. Đổi class của dự án theo model để dùng model này?`,
         { title: "Dùng class của model", kind: "info", okLabel: "Dùng class của model", cancelLabel: "Giữ class hiện tại" },
       )) {
-        await applyModelClasses(imported.class_names);
-        setInferenceMessage(`Đã nhập ${imported.architecture}; dự án dùng class ${imported.class_names.join(", ")}. Model sẵn sàng để gợi ý box.`);
+        await applyProjectClasses(imported.class_names);
+        setInferenceMessage(`Đã nhập ${imported.model ?? imported.architecture}; dự án dùng class ${imported.class_names.join(", ")}. Model sẵn sàng để gợi ý box.`);
       } else {
-        setInferenceMessage(`Đã nhập ${imported.architecture} (${imported.class_names.join(", ")}), nhưng class chưa khớp dự án nên chưa thể dùng inference.`);
+        setInferenceMessage(`Đã nhập ${imported.model ?? imported.architecture} · lớp không khớp dự án`);
       }
     } catch (reason) {
       setModelError(String(reason));
@@ -426,11 +435,40 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
     setApplyingClasses(true);
     setModelError(null);
     try {
-      await applyModelClasses(names);
+      await applyProjectClasses(names);
       setSelectedModelId(model.run_id);
       setInferenceMessage(`Dự án dùng class của model: ${names.join(", ")}. Model sẵn sàng để gợi ý box.`);
     } catch (reason) {
       setModelError(String(reason));
+    } finally {
+      setApplyingClasses(false);
+    }
+  }
+
+  async function saveClasses() {
+    if (classDraft === null || applyingClasses || inferenceBusy || modelImportBusy) return;
+    const names = classDraft.split(/\r?\n/).map((name) => name.trim()).filter(Boolean);
+    if (!names.length) {
+      setClassError("Hãy nhập ít nhất một tên lớp.");
+      return;
+    }
+    const next = projectHasLabels ? [...classes, ...names] : names;
+    if (next.length > 1000 || next.some((name) => [...name].length > 200)) {
+      setClassError("Tối đa 1000 lớp, mỗi tên tối đa 200 ký tự.");
+      return;
+    }
+    if (new Set(next.map((name) => name.toLowerCase())).size !== next.length) {
+      setClassError("Tên lớp bị trùng nhau.");
+      return;
+    }
+    setApplyingClasses(true);
+    setClassError(null);
+    try {
+      await applyProjectClasses(next);
+      setTool({ kind: "select" });
+      setClassDraft(null);
+    } catch (reason) {
+      setClassError(String(reason));
     } finally {
       setApplyingClasses(false);
     }
@@ -900,7 +938,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
       // Dragging inside the selected box moves the whole box, in any tool; a plain click selects the next
       // box under the pointer.
       setCurrentGesture({ kind: "move", pointerId: event.pointerId, start: point, current: point, box: selectedHit, startScreen, cycleId });
-    } else if (tool.kind === "draw") {
+    } else if (tool.kind === "draw" && classes[tool.classId] !== undefined) {
       // A drag draws a new box, even inside another box (a head inside a body box); a plain click on a
       // box selects it so its handles can resize it right away.
       setSelectedAnnotationId(null);
@@ -1115,6 +1153,28 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
   } : null;
 
   const modelBusy = modelsLoading || inferenceBusy || modelImportBusy || applyingClasses;
+  const classControls = (
+    <>
+      {classDraft === null ? (
+        <button type="button" className="subtle-button label-class-action" disabled={inferenceBusy || modelImportBusy || applyingClasses}
+          onClick={() => { setClassError(null); setClassDraft(projectHasLabels ? "" : classes.join("\n")); }}>
+          {projectHasLabels ? "Thêm lớp" : classes.length ? "Chỉnh sửa lớp" : "Khai báo lớp"}
+        </button>
+      ) : (
+        <form className="label-class-editor" onSubmit={(event) => { event.preventDefault(); void saveClasses(); }}>
+          <label className="label-ai-model">
+            {projectHasLabels ? "Lớp mới, mỗi dòng một lớp" : "Mỗi dòng một lớp"}
+            <textarea rows={4} value={classDraft} onChange={(event) => setClassDraft(event.target.value)} disabled={applyingClasses} />
+          </label>
+          <div className="label-edit-tools">
+            <button type="submit" className="subtle-button" disabled={inferenceBusy || modelImportBusy || applyingClasses}>Lưu danh sách</button>
+            <button type="button" className="subtle-button" disabled={applyingClasses} onClick={() => setClassDraft(null)}>Hủy</button>
+          </div>
+          {classError && <small className="label-ai-error" role="alert">{classError}</small>}
+        </form>
+      )}
+    </>
+  );
   const selectedMismatch = selectedEntry && !selectedModel ? selectedEntry : null;
   const modelControls = (
     <>
@@ -1122,30 +1182,30 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
         <Upload size={13} /> Nhập model .pt
       </button>
       <label className="label-ai-model">
-        <span>Checkpoint YOLO11n</span>
+        <span>Model</span>
         <div className="label-ai-model-row">
           <select aria-label="Checkpoint inference" value={selectedModelId} disabled={modelBusy || availableModels.length === 0} onChange={(event) => setSelectedModelId(event.target.value)}>
             <option value="">{modelsLoading ? "Đang tải checkpoint…" : "Chọn checkpoint"}</option>
             {availableModels.map((model) => <option key={model.run_id} value={model.run_id}>
-              {model.display_name ?? "YOLO11n"} · {model.effective_imgsz ?? model.requested_imgsz ?? "—"} px · {model.run_id.slice(0, 8)}{usableModels.includes(model) ? "" : " · class khác dự án"}
+              {model.model ?? "YOLO"} · {model.display_name ?? model.run_id.slice(0, 8)} · {model.effective_imgsz ?? model.requested_imgsz ?? "—"} px{usableModels.includes(model) ? "" : " · class khác dự án"}
             </option>)}
           </select>
           <button type="button" className="label-icon-button" aria-label="Xóa model đang chọn" title="Xóa model đang chọn" disabled={modelBusy || !selectedEntry} onClick={() => void deleteSelectedModel()}><Trash2 size={12} /></button>
         </div>
       </label>
       <label className="label-ai-model">
-        <span>Ngưỡng confidence (%)</span>
+        <span>Ngưỡng tin cậy %</span>
         <input type="number" min="1" max="99" step="1" value={confidencePercent} disabled={inferenceBusy} aria-invalid={!confidenceValid} onChange={(event) => setConfidencePercent(Number(event.target.value))} />
       </label>
-      {!confidenceValid && <small className="label-ai-error" role="alert">Nhập ngưỡng từ 1 đến 99%.</small>}
+      {!confidenceValid && <small className="label-ai-error" role="alert">Từ 1 đến 99</small>}
       {selectedMismatch && <div className="label-ai-class-mismatch">
-        <small>Model: {(selectedMismatch.class_names ?? []).join(", ")}<br />Dự án: {classes.join(", ")}</small>
+        <small>Model: {(selectedMismatch.class_names ?? []).join(", ")}<br />Dự án: {classes.join(", ") || "Chưa khai báo lớp"}</small>
         {projectHasLabels
-          ? <small className="label-ai-note">Dự án đã có nhãn nên không thể đổi class. Tạo dự án mới để dùng model này.</small>
-          : <button type="button" className="subtle-button label-ai-run-button" disabled={modelBusy} onClick={() => void adoptModelClasses(selectedMismatch)}>Dùng class của model cho dự án</button>}
+          ? <small className="label-ai-note">Lớp không khớp dự án</small>
+          : <button type="button" className="subtle-button label-ai-run-button" disabled={modelBusy} onClick={() => void adoptModelClasses(selectedMismatch)}>Dùng lớp của model</button>}
       </div>}
       {modelImportBusy && <small className="label-ai-note">Đang xác minh checkpoint…</small>}
-      {modelError && <small className="label-ai-error" role="alert">Không thể xử lý checkpoint: {modelError}</small>}
+      {modelError && <small className="label-ai-error" role="alert">{modelError}</small>}
     </>
   );
 
@@ -1159,6 +1219,10 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
         <aside className="panel label-inspector-panel">
           <div className="settings-header"><h2>Model</h2><span>{availableModels.length} checkpoint</span></div>
           <div className="label-inspector-scroll">
+            <section className="label-tool-section" aria-label="Danh sách lớp của dự án">
+              <h3>Lớp{classes.length ? ` · ${classes.length}` : ""}</h3>
+              {classControls}
+            </section>
             <section className="label-tool-section label-ai-section" aria-label="Nhập và chọn model">
               {modelControls}
               {inferenceMessage && <small className="label-ai-note" aria-live="polite">{inferenceMessage}</small>}
@@ -1178,7 +1242,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
         <div className="label-image-filter">
           <select aria-label="Lọc danh sách ảnh" value={imageFilter} onChange={(event) => setImageFilter(event.target.value as ImageFilter)}>
             <option value="all">Tất cả ảnh</option>
-            <option value="todo">Chưa xong (chưa review)</option>
+            <option value="todo">Chưa xong</option>
             <option value="reviewed">Đã review</option>
             <option value="pending">Có gợi ý AI chờ duyệt</option>
             {classes.map((name, classId) => <option key={`${classId}-${name}`} value={`class:${classId}`}>Có box {name}</option>)}
@@ -1186,9 +1250,9 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
           <small>{visibleImages.length} ảnh</small>
         </div>
         {reviewImages && <div className="label-bulk-review">
-          <button type="button" disabled={bulkReviewing || visibleImages.length === 0} onClick={() => void reviewVisibleImages()} title="Duyệt mọi box AI chờ duyệt và đánh dấu đã review cho các ảnh có box trong danh sách đang lọc">
+          <button type="button" disabled={bulkReviewing || visibleImages.length === 0} onClick={() => void reviewVisibleImages()} title="Duyệt toàn bộ ảnh">
             {bulkReviewing ? <LoaderCircle className="spin" size={12} /> : <CheckCheck size={12} />}
-            {bulkReviewing ? "Đang duyệt…" : `Duyệt toàn bộ ảnh (${visibleImages.length})`}
+            {bulkReviewing ? "Đang duyệt…" : `Duyệt ${visibleImages.length} ảnh`}
           </button>
           {bulkReviewMessage && <small role="status">{bulkReviewMessage}</small>}
         </div>}
@@ -1257,7 +1321,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
                 onKeyDown={onCanvasKeyDown}
               >
                 {visibleAnnotations.map((annotation, index) => {
-                  const color = annotation.class_id === 0 ? "#68a9ff" : annotation.class_id === 1 ? "#54c9a8" : "#d8b46a";
+                  const color = classColor(annotation.class_id);
                   const selected = annotation.id === selectedAnnotationId;
                   const labelHeight = 22 / (fitSize.scale || 1);
                   const labelWidth = Math.max(54, classNameFor(classes, annotation.class_id).length * 8) / (fitSize.scale || 1);
@@ -1276,7 +1340,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
                   );
                 })}
                 {visibleAnnotations.filter((annotation) => annotation.id === selectedAnnotationId).map((annotation) => {
-                  const color = annotation.class_id === 0 ? "#68a9ff" : annotation.class_id === 1 ? "#54c9a8" : "#d8b46a";
+                  const color = classColor(annotation.class_id);
                   const x = annotation.x_min;
                   const y = annotation.y_min;
                   const w = annotation.x_max - annotation.x_min;
@@ -1344,7 +1408,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
                 <button type="button" className="label-ai-run-button label-ai-batch-button" disabled={!selectedModel || batchCount === 0 || !confidenceValid} onClick={() => void startBatchInference()}>
                   <Sparkles size={13} /> {resuggestLabeled ? `Gợi ý lại ${batchCount} ảnh` : `Gợi ý ${batchCount} ảnh chưa xử lý`}
                 </button>
-                <label className="label-ai-replace"><input type="checkbox" checked={resuggestLabeled} onChange={(event) => setResuggestLabeled(event.target.checked)} /> Gợi ý lại cả ảnh đã có box (xóa box cũ)</label>
+                <label className="label-ai-replace"><input type="checkbox" checked={resuggestLabeled} onChange={(event) => setResuggestLabeled(event.target.checked)} /> Gợi ý lại cả ảnh đã có box</label>
               </>
             )}
             {inferenceBusy && <small className="label-ai-progress" aria-live="polite"><LoaderCircle className="spin" size={12} /> {inferenceCancelling
@@ -1358,6 +1422,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
 
           <section className="label-tool-section" aria-label="Chọn class để vẽ box">
             <h3>Lớp cần vẽ</h3>
+            {classControls}
             <div className="label-class-tools">
               {classes.map((name, classId) => <button
                 key={`${classId}-${name}`}
@@ -1367,7 +1432,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
                 disabled={!canEdit}
                 onClick={() => { setSelectedAnnotationId(null); setTool({ kind: "draw", classId }); }}
               >
-                <span className={`label-class-swatch class-${classId}`} />
+                <span className="label-class-swatch" style={{ backgroundColor: classColor(classId) }} />
                 <span><strong>{classNameFor(classes, classId)}</strong>{shortcutLabel(classId) && <small>Phím {shortcutLabel(classId)}</small>}</span>
               </button>)}
             </div>
@@ -1396,7 +1461,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
               {activeAnnotations.map((annotation, index) => (
                 <div className={`label-box-row${annotation.id === selectedAnnotationId ? " selected" : ""}`} role="listitem" key={annotation.id}>
                   <button type="button" className="label-box-select" aria-pressed={annotation.id === selectedAnnotationId} onClick={() => { setSelectedAnnotationId(annotation.id); setTool({ kind: "select" }); }}>
-                    <span className={`label-class-swatch class-${annotation.class_id}`} />
+                    <span className="label-class-swatch" style={{ backgroundColor: classColor(annotation.class_id) }} />
                     <span><strong>{index + 1}. {classNameFor(classes, annotation.class_id)}</strong><small>{Math.round(annotation.x_max - annotation.x_min)} × {Math.round(annotation.y_max - annotation.y_min)} px</small></span>
                   </button>
                   <select aria-label={`Đổi class cho box ${index + 1}`} value={annotation.class_id} disabled={!canEdit} onChange={(event) => changeClass(annotation, Number(event.target.value))}>
@@ -1419,26 +1484,26 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
                   </div>}
                 </div>
               ))}
-              {activeAnnotations.length === 0 && <p className="label-box-empty">Chưa có box. Chọn lớp để vẽ hoặc chạy gợi ý AI cho ảnh này.</p>}
+              {activeAnnotations.length === 0 && <p className="label-box-empty">Chưa có box</p>}
             </div>
           </section>
 
           {pendingNegativeCandidates.length > 0 && <section className="label-tool-section" aria-label="Review candidate âm tính">
-            <h3>Candidate âm tính cần review</h3>
+            <h3>Ảnh trống?</h3>
             {pendingNegativeCandidates.map((candidate) => {
               const stale = preview?.image_fingerprint !== candidate.image_fingerprint;
               const canConfirmNegative = canEdit && !stale && activeAnnotations.length === 0 && pendingNegativeCandidates.length === 1;
               return <div className="label-negative-candidate" key={candidate.id}>
-                <small>Model {candidate.source_model_id.slice(0, 8)} không phát hiện box. Ảnh chưa vào dataset.</small>
-                {stale && <small className="label-negative-stale">Ảnh đã đổi kể từ inference; hãy loại candidate này rồi chạy lại.</small>}
-                {pendingNegativeCandidates.length > 1 && <small className="label-negative-stale">Review các candidate khác của ảnh trước khi xác nhận âm tính.</small>}
-                {activeAnnotations.length > 0 && <small className="label-negative-stale">Ảnh đang có box; không thể xác nhận là ảnh âm tính.</small>}
+                <small>Model không thấy box nào</small>
+                {stale && <small className="label-negative-stale">Ảnh đã đổi, chạy lại gợi ý</small>}
+                {pendingNegativeCandidates.length > 1 && <small className="label-negative-stale">Xử lý các gợi ý khác trước</small>}
+                {activeAnnotations.length > 0 && <small className="label-negative-stale">Ảnh đang có box</small>}
                 <div className="label-ai-review-actions">
                   <button type="button" className="label-ai-accept" disabled={!canConfirmNegative || reviewingCandidateId !== null} onClick={() => void reviewCandidate(candidate, "confirmed_negative")}>
                     <Check size={11} /> Xác nhận ảnh trống
                   </button>
                   <button type="button" className="label-ai-reject" disabled={!canEdit || reviewingCandidateId !== null} onClick={() => void reviewCandidate(candidate, "rejected")}>
-                    <Ban size={11} /> {stale ? "Loại candidate cũ" : "Loại candidate"}
+                    <Ban size={11} /> Bỏ qua
                   </button>
                 </div>
               </div>;

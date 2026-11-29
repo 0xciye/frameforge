@@ -469,7 +469,8 @@ def _replace(connection: sqlite3.Connection, image_path: str, status: str, annot
 
 
 def sync(
-    connection: sqlite3.Connection, image_paths: Optional[Iterable[str]] = None, default_reviewed: bool = False
+    connection: sqlite3.Connection, image_paths: Optional[Iterable[str]] = None, default_reviewed: bool = False,
+    *, added_class_names: Iterable[str] = (),
 ) -> Dict[str, Any]:
     """Bring the database and the JSON files in line.
 
@@ -480,6 +481,7 @@ def sync(
     """
     _ensure_state(connection)
     class_names = _class_names(connection)
+    added_labels = {name.casefold() for name in added_class_names}
     counts = {"unsupported_shapes": 0, "unknown_labels": 0, "degenerate_boxes": 0, "clipped_boxes": 0}
     read_images, to_write, errors = [], [], []
     states = _states(connection)
@@ -494,7 +496,7 @@ def sync(
                 if _has_labels(image):
                     to_write.append(image_path)
                 continue
-            if state is not None and (state["mtime_ns"], state["size"]) == stat:
+            if not added_labels and state is not None and (state["mtime_ns"], state["size"]) == stat:
                 continue
             try:
                 data = _read(path)
@@ -504,7 +506,8 @@ def sync(
             if data is None:
                 continue
             digest = _sha(data)
-            if state is not None and state["sha256"] == digest:
+            unchanged = state is not None and state["sha256"] == digest
+            if unchanged and not added_labels:
                 # Same bytes, new timestamp (copied or touched): remember the new stat only.
                 connection.execute(
                     "UPDATE sidecar_state SET mtime_ns = ?, size = ? WHERE image_path = ?", (stat[0], stat[1], image_path)
@@ -514,12 +517,33 @@ def sync(
                 to_write.append(image_path)
                 continue
             try:
+                document = _decode(data)
+                if unchanged:
+                    # The schema gained new labels. Import just those shapes and retain the cached labels and review state.
+                    document = {
+                        **document,
+                        "checked": image["status"] == "reviewed",
+                        "frameforge": None,
+                        "shapes": [
+                            shape for shape in document.get("shapes") or []
+                            if isinstance(shape, dict) and str(shape.get("label", "")).strip().casefold() in added_labels
+                        ],
+                    }
                 status, annotations, candidates = parse(
-                    _decode(data), int(image["width"]), int(image["height"]), class_names, default_reviewed, counts
+                    document, int(image["width"]), int(image["height"]), class_names, default_reviewed, counts,
                 )
             except (UnicodeDecodeError, ValueError) as error:
                 errors.append({"path": str(path), "message": "JSON không hợp lệ, giữ nhãn hiện tại: {0}".format(error)})
                 continue
+            if unchanged:
+                if not annotations:
+                    continue
+                for item in annotations:
+                    if connection.execute("SELECT 1 FROM annotations WHERE annotation_id = ?", (item["id"],)).fetchone():
+                        item["id"] = str(uuid.uuid4())
+                annotations = image["annotations"] + annotations
+                candidates = image["negative_candidates"]
+                status = image["status"]
             _replace(connection, image_path, status, annotations, candidates)
             stored = {**image, "status": status, "annotations": annotations, "negative_candidates": candidates}
             refreshed = _load_images(connection, [image_path])
@@ -545,10 +569,12 @@ def _open(project_value: str) -> sqlite3.Connection:
     return connection
 
 
-def sync_project(project_value: str, image_paths: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+def sync_project(
+    project_value: str, image_paths: Optional[Iterable[str]] = None, *, added_class_names: Iterable[str] = ()
+) -> Dict[str, Any]:
     connection = _open(project_value)
     try:
-        return sync(connection, image_paths)
+        return sync(connection, image_paths, added_class_names=added_class_names)
     finally:
         connection.close()
 

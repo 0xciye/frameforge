@@ -13,12 +13,14 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 import cv2
 import numpy as np
 
+from frameforge.similarity import DEFAULT_SIMILARITY_THRESHOLD, difference_percent, gray_sharpness, signature, similarity_threshold
+
 
 IMAGE_EXTENSIONS = {".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
 VIDEO_EXTENSIONS = {".avi", ".mkv", ".mov", ".mp4", ".webm"}
 MEDIA_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
-FHD_WIDTH = 1920
-FHD_HEIGHT = 1080
+UHD_WIDTH = 3840
+UHD_HEIGHT = 2160
 
 
 # Thumbnails returned for the gallery; the full image list is always returned separately.
@@ -28,11 +30,11 @@ def _finite(value: float) -> Optional[float]:
     return float(value) if math.isfinite(value) and value > 0 else None
 
 
-def _require_fhd_video(frame: np.ndarray) -> None:
+def _require_uhd_video(frame: np.ndarray) -> None:
     height, width = frame.shape[:2]
-    if width > FHD_WIDTH or height > FHD_HEIGHT:
+    if width > UHD_WIDTH or height > UHD_HEIGHT:
         raise ValueError(
-            "Video {0}×{1} vượt giới hạn FHD 1920 × 1080 px; chỉ nhận video tối đa FHD.".format(width, height)
+            "Video {0}×{1} vượt giới hạn 4K UHD 3840 × 2160 px; chỉ nhận video tối đa 4K UHD.".format(width, height)
         )
 
 
@@ -121,7 +123,7 @@ def probe_media(path_value: str) -> Dict[str, Any]:
         ok, first_frame = capture.read()
         if not ok or first_frame is None:
             raise ValueError("Video không có frame đọc được.")
-        _require_fhd_video(first_frame)
+        _require_uhd_video(first_frame)
         height, width = first_frame.shape[:2]
         duration = frame_count / fps if frame_count and fps else None
         if frame_count is None:
@@ -169,7 +171,7 @@ def _read_frame(path: Path, frame_index: int) -> np.ndarray:
         ok, frame = capture.read()
         if not ok or frame is None:
             raise ValueError("Không đọc được frame {0} trong video.".format(frame_index))
-        _require_fhd_video(frame)
+        _require_uhd_video(frame)
         return frame
     finally:
         capture.release()
@@ -210,7 +212,7 @@ def preview_frame(path_value: str, frame_index: int = 0, max_edge: int = 1600, l
     else:
         scale = min(1.0, max_edge / max(width, height))
         if scale < 1:
-            frame = cv2.resize(frame, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
+            frame = cv2.resize(frame, (max(1, round(width * scale)), max(1, round(height * scale))), interpolation=cv2.INTER_AREA)
         ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 82])
         mime = "image/jpeg"
     if not ok:
@@ -238,8 +240,8 @@ def preview_center_crop(
 ) -> Dict[str, Any]:
     width = int(width)
     height = int(height)
-    if not 1 <= width <= FHD_WIDTH or not 1 <= height <= FHD_HEIGHT:
-        raise ValueError("Kích thước crop tối đa là 1920 × 1080 px (FHD).")
+    if not 1 <= width <= UHD_WIDTH or not 1 <= height <= UHD_HEIGHT:
+        raise ValueError("Kích thước crop tối đa là 3840 × 2160 px (4K UHD).")
     source_path = Path(path_value).expanduser().resolve(strict=True)
     frame = _read_frame(source_path, frame_index)
     source_height, source_width = frame.shape[:2]
@@ -247,7 +249,7 @@ def preview_center_crop(
     cropped, crop_rect = _center_crop(frame, width, height)
     scale = min(1.0, max_edge / max(width, height))
     if scale < 1:
-        cropped = cv2.resize(cropped, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
+        cropped = cv2.resize(cropped, (max(1, round(width * scale)), max(1, round(height * scale))), interpolation=cv2.INTER_AREA)
     ok, encoded = cv2.imencode(".jpg", cropped, [cv2.IMWRITE_JPEG_QUALITY, 82])
     if not ok:
         raise ValueError("Không tạo được preview crop.")
@@ -323,12 +325,7 @@ class _RecentHashes:
 
 
 def _blur_score(frame: np.ndarray) -> float:
-    height, width = frame.shape[:2]
-    scale = min(1.0, 640 / max(width, height))
-    if scale < 1:
-        frame = cv2.resize(frame, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    return gray_sharpness(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
 
 
 def _padding_bgr(options: Dict[str, Any]) -> Tuple[int, int, int]:
@@ -342,12 +339,18 @@ def _padding_bgr(options: Dict[str, Any]) -> Tuple[int, int, int]:
     return blue, green, red
 
 
-def _letterbox(frame: np.ndarray, width: int, height: int, padding: Tuple[int, int, int]) -> np.ndarray:
+def _letterbox(frame: np.ndarray, width: int, height: int, padding: Tuple[int, int, int], *, upscale: bool = True) -> np.ndarray:
     source_height, source_width = frame.shape[:2]
     scale = min(width / source_width, height / source_height)
+    if not upscale:
+        scale = min(1.0, scale)
+    if (width, height) == (source_width, source_height):
+        return frame
     resized_width = max(1, round(source_width * scale))
     resized_height = max(1, round(source_height * scale))
-    resized = cv2.resize(frame, (resized_width, resized_height), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+    resized = frame if scale == 1 else cv2.resize(
+        frame, (resized_width, resized_height), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
+    )
     left = (width - resized_width) // 2
     top = (height - resized_height) // 2
     return cv2.copyMakeBorder(
@@ -392,7 +395,7 @@ def _center_crop(frame: np.ndarray, width: int, height: int) -> Tuple[np.ndarray
     return crop, {"x": x0, "y": y0, "width": width, "height": height}
 
 
-def _crop_frames(frame: np.ndarray, options: Dict[str, Any]) -> List[Tuple[np.ndarray, str, Dict[str, int], np.ndarray]]:
+def _crop_frames(frame: np.ndarray, options: Dict[str, Any]) -> Iterable[Tuple[np.ndarray, str, Dict[str, int], np.ndarray]]:
     width = int(options.get("output_width", 416))
     height = int(options.get("output_height", 416))
     mode = options.get("crop_mode", "letterbox")
@@ -401,9 +404,11 @@ def _crop_frames(frame: np.ndarray, options: Dict[str, Any]) -> List[Tuple[np.nd
     full_frame = {"x": 0, "y": 0, "width": source_width, "height": source_height}
     if mode == "center":
         crop, crop_rect = _center_crop(frame, width, height)
-        return [(crop, "center", crop_rect, crop)]
+        yield crop, "center", crop_rect, crop
+        return
     if mode == "letterbox":
-        return [(_letterbox(frame, width, height, padding), "full", full_frame, frame)]
+        yield _letterbox(frame, width, height, padding), "full", full_frame, frame
+        return
     if mode == "grid":
         overlap_x = float(options.get("overlap_x", 0.2))
         overlap_y = float(options.get("overlap_y", 0.2))
@@ -411,20 +416,19 @@ def _crop_frames(frame: np.ndarray, options: Dict[str, Any]) -> List[Tuple[np.nd
             raise ValueError("Overlap phải nằm trong khoảng từ 0 đến dưới 1.")
         xs = _axis_starts(source_width, width, overlap_x)
         ys = _axis_starts(source_height, height, overlap_y)
-        tiles = []
         for row, top in enumerate(ys):
             for column, left in enumerate(xs):
                 right = min(source_width, left + width)
                 bottom = min(source_height, top + height)
                 crop_rect = {"x": left, "y": top, "width": right - left, "height": bottom - top}
                 source_crop = frame[top:bottom, left:right]
-                tiles.append((
-                    _letterbox(source_crop, width, height, padding),
+                yield (
+                    _letterbox(source_crop, width, height, padding, upscale=False),
                     "r{0:02d}_c{1:02d}".format(row + 1, column + 1),
                     crop_rect,
                     source_crop,
-                ))
-        return tiles
+                )
+        return
     if mode == "object_centered":
         raise ValueError("Crop quanh object cần model ONNX đã nạp; thao tác chưa khả dụng trong phiên này.")
     if mode == "manual":
@@ -457,7 +461,7 @@ def _sample_capture(capture: cv2.VideoCapture, info: Dict[str, Any], options: Di
         ok, frame = capture.read()
         if not ok or frame is None:
             break
-        _require_fhd_video(frame)
+        _require_uhd_video(frame)
         reported = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
         fallback = frame_index / fps if fps else float(frame_index)
         timestamp = reported if math.isfinite(reported) and reported > last_timestamp else fallback
@@ -532,9 +536,9 @@ def extract_frames(
     if mode not in {"center", "letterbox", "grid"}:
         raise ValueError("Chế độ crop chưa khả dụng.")
     minimum_size = 1 if mode == "center" else 16
-    if not minimum_size <= width <= FHD_WIDTH or not minimum_size <= height <= FHD_HEIGHT:
-        raise ValueError("Kích thước ảnh đầu ra tối đa là 1920 × 1080 px (FHD).")
-    image_format = options.get("image_format", "jpg")
+    if not minimum_size <= width <= UHD_WIDTH or not minimum_size <= height <= UHD_HEIGHT:
+        raise ValueError("Kích thước ảnh đầu ra tối đa là 3840 × 2160 px (4K UHD).")
+    image_format = options.get("image_format", "png")
     if image_format not in {"jpg", "png"}:
         raise ValueError("Định dạng đầu ra chỉ hỗ trợ JPG hoặc PNG.")
     quality = int(options.get("jpeg_quality", 92))
@@ -560,8 +564,10 @@ def extract_frames(
     # only the gallery list is capped.
     written_images: List[Dict[str, Any]] = []
     errors: List[Dict[str, str]] = []
-    duplicate_threshold = max(0, min(64, int(options.get("duplicate_threshold", 1))))
-    recent_hashes = _RecentHashes(duplicate_threshold)
+    duplicate_threshold = similarity_threshold(options.get("similarity_threshold", DEFAULT_SIMILARITY_THRESHOLD))
+    # Consecutive crops of the same cell that barely change form a group; only its sharpest crop is written.
+    # Each group: [anchor signature, best crop, best sharpness, frame metadata of the best crop].
+    groups: Dict[str, List[Any]] = {}
     started = time.monotonic()
     selected_paths, _ = _candidate_paths(source_paths)
     total_sources = len(selected_paths)
@@ -579,6 +585,48 @@ def extract_frames(
                 **totals,
             })
 
+    def write_crop(crop: np.ndarray, sharpness: float, frame_info: Dict[str, Any]) -> None:
+        source = frame_info["source"]
+        base = "{0}_frame_{1:06d}_{2}".format(source.stem, frame_info["frame_index"], frame_info["suffix"])
+        target = (output / base).with_suffix(".png" if image_format == "png" else ".jpg")
+        if target.exists() and file_behavior == "skip":
+            totals["skipped_files"] += 1
+            return
+        if target.exists() and file_behavior == "rename":
+            version = 1
+            while target.exists():
+                target = output / "{0}_{1}{2}".format(base, version, ".png" if image_format == "png" else ".jpg")
+                version += 1
+        overwritten = target.exists()
+        if not _write_image(crop, target, image_format, quality):
+            raise OSError("Không ghi được ảnh đầu ra: {0}".format(target))
+        totals["exported_images"] += 1
+        metadata = {
+            "path": str(target),
+            "source_path": str(source),
+            "source_id": frame_info["source_id"],
+            "frame_index": frame_info["frame_index"],
+            "timestamp_seconds": frame_info["timestamp"],
+            "crop_rect": frame_info["crop_rect"],
+            "width": int(crop.shape[1]),
+            "height": int(crop.shape[0]),
+            "sharpness_score": sharpness,
+            "overwritten": overwritten,
+        }
+        written_images.append(metadata)
+        if len(exported) < MAX_GALLERY_FILES:
+            exported.append({
+                **metadata,
+                "name": target.name,
+                "extraction_settings": extraction_settings,
+                "thumbnail_data_url": _thumbnail_data_url(crop),
+            })
+
+    def flush_groups() -> None:
+        for _, best, best_sharpness, frame_info in groups.values():
+            write_crop(best, best_sharpness, frame_info)
+        groups.clear()
+
     def process_frame(
         source_index: int,
         source: Path,
@@ -595,49 +643,29 @@ def extract_frames(
             if options.get("filter_blurry") and sharpness < float(options.get("blur_threshold", 60)):
                 totals["blurry_crops"] += 1
                 continue
-            current_hash = _dhash(filter_crop)
-            if options.get("filter_duplicates") and recent_hashes.contains_near(current_hash):
-                totals["duplicate_crops"] += 1
-                continue
-            if options.get("filter_duplicates"):
-                recent_hashes.add(current_hash)
-
+            accepted_frame_before = accepted_frame
+            frame_info = {
+                "source": source, "source_id": source_id, "frame_index": frame_index,
+                "timestamp": timestamp, "suffix": suffix, "crop_rect": crop_rect,
+            }
             totals["accepted_crops"] += 1
             accepted_frame = True
-            base = "{0}_frame_{1:06d}_{2}".format(source.stem, frame_index, suffix)
-            target = (output / base).with_suffix(".png" if image_format == "png" else ".jpg")
-            if target.exists() and file_behavior == "skip":
-                totals["skipped_files"] += 1
+            if not options.get("filter_duplicates"):
+                write_crop(crop, sharpness, frame_info)
                 continue
-            if target.exists() and file_behavior == "rename":
-                version = 1
-                while target.exists():
-                    target = output / "{0}_{1}{2}".format(base, version, ".png" if image_format == "png" else ".jpg")
-                    version += 1
-            overwritten = target.exists()
-            if not _write_image(crop, target, image_format, quality):
-                raise OSError("Không ghi được ảnh đầu ra: {0}".format(target))
-            totals["exported_images"] += 1
-            metadata = {
-                "path": str(target),
-                "source_path": str(source),
-                "source_id": source_id,
-                "frame_index": frame_index,
-                "timestamp_seconds": timestamp,
-                "crop_rect": crop_rect,
-                "width": int(crop.shape[1]),
-                "height": int(crop.shape[0]),
-                "sharpness_score": sharpness,
-                "overwritten": overwritten,
-            }
-            written_images.append(metadata)
-            if len(exported) < MAX_GALLERY_FILES:
-                exported.append({
-                    **metadata,
-                    "name": target.name,
-                    "extraction_settings": extraction_settings,
-                    "thumbnail_data_url": _thumbnail_data_url(crop),
-                })
+            current = signature(filter_crop)
+            group = groups.get(suffix)
+            if group is not None and difference_percent(group[0], current) < duplicate_threshold:
+                # Same scene: one of the two crops is dropped, the sharper one stays the group's pick.
+                totals["duplicate_crops"] += 1
+                totals["accepted_crops"] -= 1
+                accepted_frame = accepted_frame_before
+                if sharpness > group[2]:
+                    group[1:] = [crop.copy(), sharpness, frame_info]
+                continue
+            if group is not None:
+                write_crop(group[1], group[2], group[3])
+            groups[suffix] = [current, crop.copy(), sharpness, frame_info]
         if accepted_frame:
             totals["accepted_frames"] += 1
         if totals["candidate_frames"] % 20 == 0:
@@ -655,6 +683,8 @@ def extract_frames(
                     raise ValueError("Không đọc được ảnh nguồn.")
                 process_frame(source_index, source, source_id, 0, 0.0, frame)
             else:
+                # Still images before this video form their own groups; never merge them with its frames.
+                flush_groups()
                 capture = cv2.VideoCapture(str(source))
                 if not capture.isOpened():
                     raise ValueError("Không mở được video nguồn.")
@@ -665,6 +695,8 @@ def extract_frames(
                     candidates = _sample_capture(capture, info, source_options)
                     for frame_index, timestamp, frame in candidates:
                         process_frame(source_index, source, source_id, frame_index, timestamp, frame)
+                    # A video's last group ends with it; consecutive still images may continue one group.
+                    flush_groups()
                 finally:
                     capture.release()
                 emit(source_index, source, -1)
@@ -672,6 +704,11 @@ def extract_frames(
             totals["failed_sources"] += 1
             errors.append({"path": str(source), "message": str(error)})
         emit(source_index, source, -1)
+    try:
+        flush_groups()
+    except (OSError, ValueError, cv2.error) as error:
+        totals["failed_sources"] += 1
+        errors.append({"path": str(output), "message": str(error)})
 
     return {
         **totals,
