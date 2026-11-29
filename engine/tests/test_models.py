@@ -108,9 +108,13 @@ def test_import_checkpoint_uses_adjacent_run_args_when_checkpoint_metadata_omits
     ("task", "yaml_file", "scale", "message"),
     [
         ("segment", "yolo11.yaml", "n", "task object detection"),
-        ("detect", "yolov8n.yaml", "n", "kiến trúc YOLO11n"),
-        ("detect", "yolo11.yaml", "s", "kiến trúc YOLO11n"),
-        ("detect", "yolo11x.yaml", "n", "kiến trúc YOLO11n"),
+        ("detect", "rtdetr-l.yaml", "l", "YOLOv8, YOLO11 và YOLO26"),
+        ("detect", "yolov8s-worldv2.yaml", "s", "YOLOv8, YOLO11 và YOLO26"),
+        ("detect", "custom-net.yaml", "n", "YOLOv8, YOLO11 và YOLO26"),
+        ("detect", "yolov5nu.yaml", "n", "YOLOv8, YOLO11 và YOLO26"),
+        ("detect", "yolov9c.yaml", "c", "YOLOv8, YOLO11 và YOLO26"),
+        ("detect", "yolov10n.yaml", "n", "YOLOv8, YOLO11 và YOLO26"),
+        ("detect", "yolo12n.yaml", "n", "YOLOv8, YOLO11 và YOLO26"),
     ],
 )
 def test_import_yolo_checkpoint_rejects_wrong_task_or_architecture(
@@ -204,3 +208,33 @@ def test_untrusted_registry_record_is_not_usable_for_inference(tmp_path: Path, m
     assert models.verified_checkpoint_record(checkpoint.resolve()) is None
     listed = models.list_models()["runs"]
     assert listed[0]["checkpoint_usable"] is False
+
+
+@pytest.mark.parametrize(
+    ("yaml_file", "scale", "architecture", "label"),
+    [
+        ("yolo11.yaml", "n", "yolo11n", "YOLO11n"),
+        ("yolo11.yaml", "x", "yolo11x", "YOLO11x"),
+        ("yolov8s.yaml", "s", "yolov8s", "YOLOv8s"),
+        ("yolov8.yaml", "m", "yolov8m", "YOLOv8m"),
+        ("yolo26n.yaml", "n", "yolo26n", "YOLO26n"),
+        ("yolo26.yaml", "l", "yolo26l", "YOLO26l"),
+        ("yolov8n-p6.yaml", "n", "yolov8n-p6", "YOLOv8n-p6"),
+    ],
+)
+def test_import_yolo_checkpoint_accepts_every_ultralytics_yolo_detector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, yaml_file, scale, architecture, label,
+):
+    monkeypatch.setenv("FRAMEFORGE_APP_DATA", str(tmp_path / "app-data"))
+    checkpoint = tmp_path / "detector.pt"
+    checkpoint.write_bytes(b"trusted YOLO detector fixture")
+    install_fake_import_model(monkeypatch, yaml_file=yaml_file, scale=scale)
+
+    imported = models.import_yolo_checkpoint(str(checkpoint), True)
+
+    assert imported["architecture"] == architecture
+    assert imported["model"] == label
+    record = models.verified_checkpoint_record(Path(imported["checkpoint_path"]))
+    assert record is not None
+    assert record["architecture"] == architecture
+    assert record["model"] == label

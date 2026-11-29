@@ -1,4 +1,4 @@
-"""Trusted YOLO11n checkpoint import, registry, and inference runtime capabilities."""
+"""Trusted Ultralytics YOLO detection checkpoint import, registry, and inference runtime capabilities."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import shutil
 import sqlite3
 import sys
@@ -23,6 +24,32 @@ IMAGE_EXTENSIONS = {".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
 MAX_IMAGE_SIZE = 2048
 MAX_IMPORTED_CHECKPOINT_BYTES = 2 * 1024 * 1024 * 1024
 MAX_CHECKPOINT_RUN_METADATA_BYTES = 2 * 1024 * 1024
+# Supported Ultralytics YOLO detection families: YOLOv8, YOLO11 and YOLO26, scales n/s/m/l/x.
+_YOLO_CONFIG = re.compile(r"^(yolo(?:v8|11|26))([nsmlx]?)((?:-[a-z0-9]+)*)$")
+_UNSUPPORTED_VARIANTS = ("world", "yoloe", "rtdetr", "-seg", "-pose", "-obb", "-cls")
+
+
+def yolo_architecture(model_config: Any) -> tuple[str, str]:
+    """Return the architecture id (``yolov8s``) and label (``YOLOv8s``) of a YOLO detection checkpoint."""
+    if not isinstance(model_config, dict):
+        raise ValueError("Không xác định được kiến trúc trong checkpoint.")
+    stem = Path(str(model_config.get("yaml_file", ""))).stem.casefold()
+    match = _YOLO_CONFIG.match(stem)
+    if not match or any(variant in stem for variant in _UNSUPPORTED_VARIANTS):
+        raise ValueError(
+            "Chỉ hỗ trợ model detection YOLOv8, YOLO11 và YOLO26."
+        )
+    family, scale, suffix = match.groups()
+    configured_scale = model_config.get("scale")
+    if not scale and isinstance(configured_scale, str) and re.fullmatch(r"[nsmlx]", configured_scale):
+        scale = configured_scale
+    architecture = family + scale + suffix
+    label = ("YOLOv" + family[5:] if family.startswith("yolov") else "YOLO" + family[4:]) + scale + suffix
+    return architecture, label
+
+
+def _is_yolo_architecture(value: Any) -> bool:
+    return isinstance(value, str) and _YOLO_CONFIG.match(value) is not None
 
 
 def _now() -> str:
@@ -147,10 +174,10 @@ def _checkpoint_imgsz(model: Any, checkpoint: Path) -> tuple[int, str, Optional[
 
 
 def _is_trusted_model_record(record: Dict[str, Any], checkpoint: Path) -> bool:
-    """Accept only managed YOLO11n detection checkpoints imported through the trust flow."""
+    """Accept only managed YOLO detection checkpoints imported through the trust flow."""
     if record.get("source") == "external_discovery" or record.get("checkpoint_trusted") is False:
         return False
-    if record.get("model") != "YOLO11n" or record.get("architecture") != "yolo11n" or record.get("task") != "detect":
+    if not _is_yolo_architecture(record.get("architecture")) or record.get("task") != "detect":
         return False
     if not record.get("queue_id") or record.get("status") not in {"completed", "cancelled"}:
         return False
@@ -281,17 +308,17 @@ def _class_names(value: Any) -> List[str]:
 
 
 def import_yolo_checkpoint(path_value: str, trust_source: Any) -> Dict[str, Any]:
-    """Validate and copy a user-trusted YOLO11n detection checkpoint into FrameForge."""
+    """Validate and copy a user-trusted Ultralytics YOLO detection checkpoint into FrameForge."""
     if trust_source is not True:
         raise ValueError("Hãy xác nhận bạn tin cậy nguồn checkpoint trước khi nạp tệp `.pt`.")
     if not isinstance(path_value, str) or not path_value:
-        raise ValueError("Chọn tệp checkpoint YOLO11n `.pt`.")
+        raise ValueError("Chọn tệp checkpoint YOLO `.pt`.")
     try:
         source = Path(path_value).expanduser().resolve(strict=True)
     except (OSError, ValueError) as error:
         raise ValueError("Không tìm thấy checkpoint đã chọn.") from error
     if not source.is_file() or source.suffix.casefold() != ".pt":
-        raise ValueError("Chỉ nhận checkpoint YOLO11n detection dạng `.pt`.")
+        raise ValueError("Chỉ nhận checkpoint YOLO detection dạng `.pt`.")
     source_size = source.stat().st_size
     if source_size <= 0 or source_size > MAX_IMPORTED_CHECKPOINT_BYTES:
         raise ValueError("Checkpoint phải có kích thước lớn hơn 0 và không vượt quá 2 GiB.")
@@ -334,18 +361,7 @@ def import_yolo_checkpoint(path_value: str, trust_source: Any) -> Dict[str, Any]
 
         if getattr(model, "task", None) != "detect":
             raise ValueError("Checkpoint chỉ hỗ trợ task object detection.")
-        model_config = getattr(getattr(model, "model", None), "yaml", None)
-        if not isinstance(model_config, dict):
-            raise ValueError("Không xác định được kiến trúc trong checkpoint.")
-        config_name = Path(str(model_config.get("yaml_file", ""))).stem.casefold()
-        model_scale = model_config.get("scale")
-        is_yolo11n = (
-            (config_name == "yolo11" and model_scale == "n")
-            or config_name == "yolo11n"
-            or config_name.startswith("yolo11n-")
-        )
-        if not is_yolo11n:
-            raise ValueError("Chỉ hỗ trợ kiến trúc YOLO11n; checkpoint khác không được đăng ký.")
+        architecture, model_label = yolo_architecture(getattr(getattr(model, "model", None), "yaml", None))
         class_names = _class_names(getattr(model, "names", None))
 
         if _sha256_file(temporary, MAX_IMPORTED_CHECKPOINT_BYTES) != source_sha256:
@@ -362,10 +378,10 @@ def import_yolo_checkpoint(path_value: str, trust_source: Any) -> Dict[str, Any]
             "imported_at": now,
             "completed_at": now,
             "status": "completed",
-            "model": "YOLO11n",
-            "architecture": "yolo11n",
+            "model": model_label,
+            "architecture": architecture,
             "task": "detect",
-            "display_name": display_name or "YOLO11n",
+            "display_name": display_name or model_label,
             "requested_imgsz": requested_imgsz,
             "effective_imgsz": requested_imgsz,
             "imgsz_source": imgsz_source,
@@ -393,8 +409,9 @@ def import_yolo_checkpoint(path_value: str, trust_source: Any) -> Dict[str, Any]
         "checkpoint_path": str(checkpoint),
         "checkpoint_sha256": source_sha256,
         "class_names": class_names,
-        "architecture": "yolo11n",
-        "display_name": display_name or "YOLO11n",
+        "architecture": architecture,
+        "model": model_label,
+        "display_name": display_name or model_label,
         "requested_imgsz": requested_imgsz,
         "imgsz_source": imgsz_source,
     }

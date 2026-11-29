@@ -1,4 +1,4 @@
-"""YOLO11n inference on extracted images using verified FrameForge checkpoints."""
+"""YOLO detection inference on extracted images using verified FrameForge checkpoints."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import hashlib
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-import cv2
 import numpy as np
 
 from frameforge.models import IMAGE_EXTENSIONS, inference_capabilities, verified_checkpoint_record
@@ -183,7 +182,7 @@ def predict_crops(
     and class filters again to guarantee its public filtering semantics.
     """
     if not isinstance(checkpoint_value, str) or not checkpoint_value:
-        raise ValueError("Chọn checkpoint YOLO11n đã đăng ký.")
+        raise ValueError("Chọn checkpoint YOLO đã đăng ký.")
     try:
         checkpoint = Path(checkpoint_value).expanduser().resolve(strict=True)
     except (OSError, ValueError) as error:
@@ -266,7 +265,7 @@ def predict_crops(
     except ValueError:
         raise
     except Exception as error:
-        raise ValueError("Không nạp được checkpoint YOLO11n đã xác minh: {0}".format(error)) from error
+        raise ValueError("Không nạp được checkpoint YOLO đã xác minh: {0}".format(error)) from error
 
     results: List[Dict[str, Any]] = []
     cancelled = False
@@ -334,7 +333,7 @@ def auto_label_project(
     ``replace`` suggests again on every image, deleting each image's existing boxes as its result is saved.
     """
     if not isinstance(checkpoint_value, str) or not checkpoint_value:
-        raise ValueError("Chọn checkpoint YOLO11n đã đăng ký.")
+        raise ValueError("Chọn checkpoint YOLO đã đăng ký.")
     try:
         checkpoint = Path(checkpoint_value).expanduser().resolve(strict=True)
     except (OSError, ValueError) as error:
@@ -420,7 +419,7 @@ def auto_label_project(
     except ValueError:
         raise
     except Exception as error:
-        raise ValueError("Không nạp được checkpoint YOLO11n đã xác minh: {0}".format(error)) from error
+        raise ValueError("Không nạp được checkpoint YOLO đã xác minh: {0}".format(error)) from error
 
     checkpoint_stat = checkpoint.stat()
     checkpoint_signature = (checkpoint_stat.st_ino, checkpoint_stat.st_size, checkpoint_stat.st_mtime_ns)
