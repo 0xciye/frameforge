@@ -10,28 +10,28 @@ Workspace desktop tối, gọn và thiên về thao tác: nền than chì nhiề
 
 ## Bố cục
 
-- Thanh công cụ trên cùng: dự án mới/mở/lưu, Auto label, Xuất YOLO và trạng thái engine.
-- Thanh bước đánh số theo pipeline: 1 Trích xuất (nhập ảnh/video), 2 Lọc ảnh (dọn ảnh trùng/mờ), 3 Gán nhãn (nhập model, gợi ý AI, duyệt/gán lại), 4 Dataset (lưu dataset); bước đang mở có nền xanh và số tô đậm. Không có tab huấn luyện. Nút Auto label trên toolbar mở tab Gán nhãn. Cỡ chữ tối thiểu 10px (rework 2026-11-18 tăng từ 7–9px để dễ đọc).
-- Cột trái: import, kéo thả và chọn nguồn media; drag overlay phản hồi khi người dùng kéo tệp vào cửa sổ.
-- Trung tâm: preview frame thật từ video tối đa 3840×2160 và điều khiển frame/timeline. Preview hiển thị JPEG nhẹ hơn nhưng tọa độ overlay dùng kích thước nguồn.
-- Cột phải: sampling, filter, chế độ crop, kích thước crop/output, định dạng và thư mục đầu ra.
-- Gallery ngang ở dưới: hiển thị mọi ảnh trong dự án (mới nhất trước), chỉ render vùng đang cuộn tới và tải thumbnail thật theo lô; ảnh đã review có ghi chú. Trạng thái tổng kết ở thanh cuối.
+- Thanh công cụ trên cùng: dự án mới, mở (kèm danh sách 8 dự án gần nhất), lưu, Nhập ảnh, Auto label, Xuất YOLO và trạng thái engine.
+- Thanh bước đánh số theo pipeline: 1 Trích xuất (nhập ảnh/video), 2 Lọc ảnh (dọn ảnh trùng/mờ), 3 Gán nhãn (nhập model, gợi ý AI, duyệt/gán lại), 4 Dataset (lưu dataset), hiển thị số đếm thật của dự án; bước đang mở có nền xanh và số tô đậm. Không có tab huấn luyện. Nút Auto label trên toolbar mở tab Gán nhãn. Cỡ chữ tối thiểu 10px (rework 2026-11-18 tăng từ 7–9px để dễ đọc).
+- Cột trái: import, kéo thả và chọn nguồn media (có nút chọn/bỏ chọn tất cả); drag overlay phủ toàn cửa sổ phản hồi khi người dùng kéo tệp vào app ở mọi tab.
+- Trung tâm: preview frame thật từ video tối đa 3840×2160, overlay crop tâm hoặc lưới khớp công thức engine, điều khiển frame/timeline (kèm `Từ đây`/`Đến đây` và phím `Space`/`←`/`→`). Preview hiển thị JPEG nhẹ hơn nhưng tọa độ overlay dùng kích thước nguồn.
+- Cột phải: sampling, filter, chế độ crop, kích thước crop/output, định dạng và thư mục đầu ra (có nút Mở thư mục trong Explorer và Sao chép đường dẫn).
+- Gallery ngang ở dưới: hiển thị mọi ảnh trong dự án (mới nhất trước), chỉ render vùng đang cuộn tới và tải thumbnail thật theo lô; double-click ảnh mở thẳng trong tab Gán nhãn; ảnh đã review có ghi chú. Trạng thái tổng kết và thông báo “Đã lưu” thoáng qua ở thanh cuối.
 
 ## Dataset
 
-- Bố cục hai cột: trái là cài đặt bằng chip (Chia tập, Ảnh trống tối đa, Chỉ ảnh có đủ class, Nâng cao gập lại); phải là bảng tổng kết dính trên cùng với số ảnh sẽ xuất, thanh chia train/val/test, số box theo class, mục “Không xuất”, cảnh báo gập lại, thư mục lưu và nút “Xuất N ảnh”. Không có đoạn giải thích.
+- Bố cục hai cột: trái là cài đặt bằng chip (Chia tập, Ảnh trống tối đa gồm mức Tùy chỉnh, Chỉ ảnh có đủ class, Nâng cao gập lại); phải là bảng tổng kết dính trên cùng với số ảnh sẽ xuất, thanh chia train/val/test, số box theo class, mục “Không xuất” (bấm từng dòng nhảy thẳng sang tab Gán nhãn với bộ lọc tương ứng), cảnh báo gập lại, thư mục lưu (rút gọn giữa kèm nút Mở thư mục và Sao chép) và nút “Xuất N ảnh”. Không có đoạn giải thích.
 
 - Tab Dataset cho phép chọn split theo video nguồn hoặc đoạn thời gian, đặt tỷ lệ và seed, xem số ảnh/box/class cùng cảnh báo trước khi xuất.
 - Điều khiển negative sampling có preset 0/5/10/25% và tỷ lệ tùy chỉnh; report nêu số ảnh negative được giữ/bỏ cùng tỷ lệ thực tế.
 - Ảnh trống chưa review không được export; candidate negative do inference tạo ra chỉ thành negative đã review sau khi người dùng xác nhận ảnh trống. Negative đã xác nhận có nhãn TXT rỗng. Ảnh được sao chép nguyên pixel, còn labels chuẩn hóa theo kích thước nguồn.
 - Box AI dùng nét đứt và nhãn confidence để phân biệt với nhãn thủ công. Mỗi gợi ý có thao tác Duyệt/Loại; chỉnh sửa box AI cũng xác nhận gợi ý. Gợi ý chưa duyệt/bị loại không vào export mặc định; ảnh chỉ có gợi ý chờ review không được tính negative.
-- Nút “Nhập model .pt” trong khu vực Gợi ý AI nhập checkpoint YOLO tương thích qua xác nhận tin cậy; khi dự án chưa có ảnh, tab Gán nhãn vẫn hiện panel Model để nhập trước. Danh sách hiển thị mọi checkpoint hợp lệ, đánh dấu “class khác dự án”; khi dự án chưa có nhãn có nút “Dùng class của model cho dự án”. Trường “Ngưỡng confidence (%)” 1–99, mặc định 35. Danh sách box có “Duyệt tất cả (n)” và “Loại tất cả” cho gợi ý đang chờ; danh sách hiển thị tên file đã nhập và chỉ dùng model khớp class schema. Inference áp dụng vào ảnh đang mở hoặc toàn bộ project theo batch có giới hạn. Hiển thị trạng thái chạy/dừng, lỗi, kết quả và thao tác làm mới registry. Hủy giữ các chunk đã lưu; ảnh thay đổi trong lúc chạy bị bỏ qua khi commit.
+- Nút “Nhập model .pt” trong khu vực Gợi ý AI (có thể gập gọn thành một thanh nhớ trạng thái) nhập checkpoint YOLO tương thích qua xác nhận tin cậy; khi dự án chưa có ảnh, tab Gán nhãn vẫn hiện panel Model để nhập trước. Danh sách hiển thị mọi checkpoint hợp lệ, đánh dấu “class khác dự án”; khi dự án chưa có nhãn có nút “Dùng class của model cho dự án”. Trường “Ngưỡng confidence (%)” 1–99, mặc định 35. Thanh công cụ canvas có “Đã review”, “Duyệt tất cả (n)”, “Loại tất cả”, khóa zoom khi chuyển ảnh, ẩn/hiện nhãn box (`H`), đường gióng chữ thập khi vẽ và nút `?` mở bảng phím tắt; danh sách ảnh bên trái kéo chỉnh được độ rộng, hỗ trợ tìm theo tên hoặc `#N`. Inference áp dụng vào ảnh đang mở hoặc toàn bộ project theo batch có giới hạn. Hiển thị trạng thái chạy/dừng, lỗi, kết quả và thao tác làm mới registry. Hủy giữ các chunk đã lưu; ảnh thay đổi trong lúc chạy bị bỏ qua khi commit.
 - Mỗi lần export tạo thư mục phiên bản mới với `data.yaml` và manifest; thao tác không sửa dự án hay ảnh nguồn.
 
 ## Lọc ảnh trùng và ảnh mờ
 
-- Khi trích: công tắc “Gộp frame gần giống, giữ ảnh nét nhất” và thanh “Độ khác biệt tối thiểu” (1–30%, mặc định 5%). Ghi chú dưới thanh giải thích crop thay đổi ít hơn ngưỡng so với crop đầu nhóm được gom lại.
-- Tab Lọc ảnh: cột trái chứa hai bộ lọc (gộp ảnh gần giống, bỏ ảnh mờ) với thanh ngưỡng và nút Quét/Dừng có tiến độ; bên phải là thẻ tổng kết, danh sách nhóm (viền xanh = giữ, mờ đi = bỏ, khóa = có nhãn) và lưới ảnh mờ kèm điểm nét, phân trang “Hiện thêm”. Thanh hành động dính đáy xác nhận chuyển ảnh vào Thùng rác.
+- Khi trích: công tắc “Gộp ảnh gần giống” và thanh “Độ khác biệt” (1–30%, mặc định 5%); thanh “Độ nét” dùng chung thang `0–500` với tab Lọc ảnh.
+- Tab Lọc ảnh: cột trái chứa hai bộ lọc (gộp ảnh gần giống, bỏ ảnh mờ) với thanh ngưỡng và nút Quét/Dừng có tiến độ; bên phải là thẻ tổng kết, danh sách nhóm (viền xanh = giữ, mờ đi = bỏ, khóa = có nhãn, có nút Giữ cả nhóm và xem ảnh sắc nét phóng to `lossless`) và lưới ảnh mờ kèm điểm nét (có nút Bỏ/Giữ tất cả ảnh mờ), phân trang “Hiện thêm”. Thanh hành động dính đáy giữ nguyên kèm nút Khôi phục đề xuất và xác nhận chuyển ảnh vào Thùng rác.
 
 Ba vùng làm việc giữ đồng thời trên màn hình. Splitter giữa source/preview/settings và trên gallery kéo được bằng chuột hoặc phím mũi tên; kích thước lưu ở local storage. Ở cửa sổ hẹp hơn 1240px, panel co theo CSS trong khi nội dung settings/gallery cuộn độc lập. Cửa sổ Tauri khởi tạo ở 1440×960, tối thiểu 1024×700.
 

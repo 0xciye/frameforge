@@ -1,5 +1,12 @@
 # Nhật ký thay đổi
 
+## Chưa phát hành — Dọn kiến trúc & kiểm thử giai đoạn D (D1–D4)
+
+- Thêm test đặc trưng cho mọi lệnh trong allowlist của `src-tauri/src/lib.rs` và rút gọn `validate_request` bằng các hàm kiểm tra đường dẫn/tham số dùng chung (D1).
+- Tách `engine/frameforge/project.py` thành 3 module theo trách nhiệm (`project_schema.py`, `project_store.py`, `project_annotations.py`) và giữ `project.py` làm facade re-export tương thích hoàn toàn (D2).
+- Tách bộ test `engine/tests/test_engine.py` theo miền (`test_media.py`, `test_project.py`, `test_dataset.py`, giữ test giao thức/dispatch ở `test_engine.py`) cùng `conftest.py`/`helpers.py` (117/117 test giữ nguyên, D3).
+- Tách state và side-effect khỏi `src/App.tsx` sang `src/workspaceTypes.ts` và 4 hook (`usePanelLayout`, `useProject`, `useExtraction`, `useSession`) (D4).
+
 ## Chưa phát hành — Cải thiện UX giai đoạn U3 (Luồng 4 bước liền mạch)
 
 - Mở thư mục đầu ra trong Explorer an toàn qua `tauri-plugin-opener` (Rust chỉ cho phép mở thư mục đã tồn tại nằm trong thư mục dự án hoặc thư mục xuất) kèm nút Sao chép đường dẫn ở tab Dataset và Trích xuất.
