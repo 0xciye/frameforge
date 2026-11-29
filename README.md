@@ -52,7 +52,8 @@ pnpm tauri dev
 pnpm test:engine
 pnpm build
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-cargo check --manifest-path src-tauri/Cargo.toml
+pnpm check:rust
+pnpm test:rust
 pnpm tauri build
 ```
 

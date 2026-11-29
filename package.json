@@ -7,6 +7,8 @@
     "build": "tsc && vite build",
     "tauri": "tauri",
     "test:engine": "node scripts/python-runner.mjs -m pytest engine/tests",
+    "check:rust": "node scripts/rust-check.mjs check --manifest-path src-tauri/Cargo.toml",
+    "test:rust": "node scripts/rust-check.mjs test --manifest-path src-tauri/Cargo.toml",
     "build:engine": "node scripts/python-runner.mjs scripts/package_engine.py",
     "build:portable": "node scripts/build_portable.mjs"
   },

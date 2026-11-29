@@ -61,9 +61,12 @@ pnpm tauri dev
 pnpm test:engine
 pnpm build
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-cargo check --manifest-path src-tauri/Cargo.toml
+pnpm check:rust
+pnpm test:rust
 pnpm tauri build
 ```
+
+`pnpm check:rust` và `pnpm test:rust` chạy qua `scripts/rust-check.mjs`: tạo thư mục rỗng `engine/dist` (nếu chưa có, tương tự bước chuẩn bị trên CI) để `cargo check`/`cargo test` chạy cục bộ mà không cần đóng gói PyInstaller trước; bản build thật (`pnpm tauri build`, `pnpm build:portable`) vẫn build và kiểm tra engine đóng gói đầy đủ.
 
 App chỉ chạy dạng cửa sổ desktop, không có web server phát triển: `pnpm tauri dev` build frontend vào `dist` (`pnpm build`) rồi nạp qua Tauri custom protocol; sửa UI thì chạy lại lệnh này. `pnpm test:engine` sử dụng `.venv` khi có, nếu không sẽ dùng `FRAMEFORGE_PYTHON` hoặc Python trên `PATH`.
 
