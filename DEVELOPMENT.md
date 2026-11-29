@@ -131,6 +131,14 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
 - **Thay đổi:** Thêm `engine-rs/tests/business_rules.rs` (6 test tích hợp) kiểm chứng các bất biến trong `AGENTS.md`: chia tập dataset theo nguồn và khóa ảnh trùng byte cùng split; negative sampling có seed và loại ảnh trùng; loại gợi ý AI chờ duyệt và candidate âm tính chưa xác nhận khỏi dataset; đồng bộ JSON sidecar LabelMe (file sửa bên ngoài thắng và bảo toàn shape lạ); quy tắc đổi/nối lớp `set_project_classes`; từ chối checkpoint ONNX chưa tin cậy/không hợp lệ và `inference_capabilities` không bao giờ báo fallback CPU.
 - **Kết quả kiểm thử:** Tổng số test của `engine-rs` tăng từ 5 (trước loạt tối ưu) lên **15 test** (5 unit + 4 tích hợp + 6 nghiệp vụ), chạy hết trong ~1,5 s.
 
+### T9 (đo đạc, chưa đổi giao thức) & T10 — Giãn debounce snapshot phiên cho dự án lớn chưa lưu (`src/hooks/useSession.ts`)
+
+- **Đo đạc T9 (`load_project` trên `valorant.ffproj`, 4.215 ảnh, 2,84 MB JSON):**
+  - `images`: **1.852,4 KB** (63,6%), gồm `source_path` 424,0 KB (14,6%), `path` 395,2 KB (13,6%), `source_id` 304,6 KB (10,5%), các mảng/trường rỗng (`timestamp_seconds`, `negative_candidates`, `inference_attempts`, `sharpness_score`, `annotations`) ~446 KB (15,3%).
+  - `sources`: **1.057,9 KB** (36,3%) — chiếm hơn 1 MB do mỗi ảnh nhập qua `import_images` có một bản ghi nguồn riêng.
+  - Giữ nguyên giao thức hiện tại, chờ người dùng duyệt phương án tối ưu payload T9 trước khi đổi.
+- **Thay đổi T10:** Đo `JSON.stringify` trên 10.000 ảnh chưa lưu mất 9,6 ms (4,71 MB JSON mỗi lượt gửi IPC). Thêm `sessionSaveDebounceMs(imageCount, light)` trong `src/hooks/useSession.ts`: giữ 900 ms cho snapshot `light` hoặc `< 2.000` ảnh, tăng lên 2.500 ms (2.000–9.999 ảnh chưa lưu) và 5.000 ms (≥ 10.000 ảnh chưa lưu) để tránh đóng gói/ghi hàng chục MB mỗi 900 ms khi dự án lớn đang `dirty`. Thêm unit test `src/hooks/useSession.test.ts`.
+
 ## Công cụ và cài đặt
 
 - Node.js, pnpm, Rust stable và toolchain MSVC của Windows. Không cần Python.

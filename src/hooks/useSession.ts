@@ -45,6 +45,12 @@ type UseSessionArgs = {
   setError: (value: string | null) => void;
 };
 
+export function sessionSaveDebounceMs(imageCount: number, light: boolean): number {
+  if (light || imageCount < 2000) return 900;
+  if (imageCount < 10000) return 2500;
+  return 5000;
+}
+
 export function useSession({
   setEngineStatus,
   project,
@@ -192,9 +198,10 @@ export function useSession({
       || JSON.stringify(options) !== JSON.stringify(DEFAULT_OPTIONS),
     );
     if (!hasSessionState) return;
+    const light = Boolean(projectPath && !dirty);
+    const delayMs = sessionSaveDebounceMs(project.images.length, light);
     const timer = window.setTimeout(() => {
       // A saved project without unsaved changes is its own state: send no images.
-      const light = Boolean(projectPath && !dirty);
       void serializeProjectWrite(() => engineRequest("save_session", {
         project: light ? { ...project, images: [], sources: [], settings: options } : { ...project, settings: options },
         session: {
@@ -215,7 +222,7 @@ export function useSession({
           sessionSaveErrorShown.current = true;
         }
       });
-    }, 900);
+    }, delayMs);
     return () => window.clearTimeout(timer);
   }, [sessionReady, project, projectPath, selectedPaths, selectedPath, frameIndex, outputDirectory, activeTab, dirty, options, serializeProjectWrite, setError]);
 
