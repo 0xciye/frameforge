@@ -9,6 +9,7 @@
 - Giải mã ảnh, letterbox và dựng tensor đầu vào song song bằng `rayon` cho mỗi lô inference ONNX DirectML, tăng tốc `predict_crops` ×200 từ 2,93 s (gốc 3,15 s) xuống 1,28 s (6,4 ms/ảnh) với kết quả box khớp từng bit (T4).
 - Trì hoãn nạp `DirectML.dll` (`/DELAYLOAD:DirectML.dll`) khi khởi động engine, giảm thời gian khởi động + `health` xuống ~9 ms ở các lần chạy thông thường mà vẫn giữ nguyên inference GPU DirectML (T6).
 - `preview_frame` trên ảnh PNG (`lossless`) và JPEG vừa khung trả thẳng byte gốc (đọc file 1 lần, không giải mã/nén lại), giảm độ trễ mở ảnh tab Gán nhãn từ 11,5 ms xuống ~3 ms (T5).
+- Tối ưu kiểm tra mảng đường dẫn lớn trong `src-tauri/src/lib.rs` bằng cách liệt kê mỗi thư mục cha 1 lần thay vì `canonicalize` từng tệp, giảm thời gian kiểm tra 2.000 tệp `import_images` từ 99,6 ms xuống 6,7 ms (T7).
 - Engine xử lý chuyển từ Python sang Rust; app không còn cần Python. Đã xóa engine Python cùng bộ test và script đóng gói của nó.
 - App portable nhẹ hơn nhiều: 51 MB thay vì 239 MB.
 - Trích một đoạn ở giữa video không còn phải giải mã từ đầu (ví dụ 3 giây ở phút 2:30 của video 4K: 69 s → 2 s); giải mã video trên GPU, cả video nhanh hơn khoảng 20%.

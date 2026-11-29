@@ -677,8 +677,82 @@ fn require_existing_paths(
         .and_then(Value::as_array)
         .filter(|paths| !paths.is_empty() && paths.len() <= max_len)
         .ok_or_else(|| empty_message.to_string())?;
+    if paths.len() <= 16 {
+        for path in paths {
+            let resolved =
+                validate_media_path(path.as_str().ok_or(item_message)?, allow_directory)?;
+            if images_only && !is_image_extension(&resolved) {
+                return Err("Inference chỉ nhận ảnh đã trích xuất.".to_string());
+            }
+        }
+        return Ok(());
+    }
+
+    // For large path batches, canonicalize + list each unique parent directory once instead of
+    // running canonicalize() + is_dir() + is_file() per file (3 syscalls per file on Windows).
+    type DirEntries = HashMap<String, (bool, bool, bool)>;
+    let mut dir_cache: HashMap<PathBuf, Option<DirEntries>> = HashMap::new();
+
     for path in paths {
-        let resolved = validate_media_path(path.as_str().ok_or(item_message)?, allow_directory)?;
+        let raw = path.as_str().ok_or(item_message)?;
+        let candidate = Path::new(raw);
+        if !candidate.is_absolute() {
+            return Err("Đường dẫn phải là đường dẫn tuyệt đối.".to_string());
+        }
+        let has_parent_dir = candidate
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir));
+        let (Some(parent), Some(file_name)) = (candidate.parent(), candidate.file_name()) else {
+            let resolved = validate_media_path(raw, allow_directory)?;
+            if images_only && !is_image_extension(&resolved) {
+                return Err("Inference chỉ nhận ảnh đã trích xuất.".to_string());
+            }
+            continue;
+        };
+        if has_parent_dir {
+            let resolved = validate_media_path(raw, allow_directory)?;
+            if images_only && !is_image_extension(&resolved) {
+                return Err("Inference chỉ nhận ảnh đã trích xuất.".to_string());
+            }
+            continue;
+        }
+
+        let parent_buf = parent.to_path_buf();
+        let entries_opt = dir_cache.entry(parent_buf).or_insert_with(|| {
+            let canon_parent = canonical_existing_path(&parent.to_string_lossy()).ok()?;
+            let rd = std::fs::read_dir(&canon_parent).ok()?;
+            let mut map = HashMap::new();
+            for entry in rd.flatten() {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                map.insert(name, (ft.is_dir(), ft.is_file(), ft.is_symlink()));
+            }
+            Some(map)
+        });
+
+        let name_key = file_name.to_string_lossy().to_ascii_lowercase();
+        if let Some(entries) = entries_opt
+            && let Some(&(is_dir, is_file, is_symlink)) = entries.get(&name_key)
+            && !is_symlink
+        {
+            if is_dir && allow_directory {
+                if images_only && !is_image_extension(candidate) {
+                    return Err("Inference chỉ nhận ảnh đã trích xuất.".to_string());
+                }
+                continue;
+            }
+            if is_file && is_allowed_media_extension(candidate) {
+                if images_only && !is_image_extension(candidate) {
+                    return Err("Inference chỉ nhận ảnh đã trích xuất.".to_string());
+                }
+                continue;
+            }
+            return Err("Nguồn media không tồn tại hoặc có định dạng không hỗ trợ.".to_string());
+        }
+
+        let resolved = validate_media_path(raw, allow_directory)?;
         if images_only && !is_image_extension(&resolved) {
             return Err("Inference chỉ nhận ảnh đã trích xuất.".to_string());
         }
@@ -1219,11 +1293,7 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
     }
 }
 
-fn validate_media_path(value: &str, allow_directory: bool) -> Result<PathBuf, String> {
-    let path = canonical_existing_path(value)?;
-    if path.is_dir() && allow_directory {
-        return Ok(path);
-    }
+fn is_allowed_media_extension(path: &Path) -> bool {
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
@@ -1232,7 +1302,15 @@ fn validate_media_path(value: &str, allow_directory: bool) -> Result<PathBuf, St
     let allowed = [
         "avi", "bmp", "jpeg", "jpg", "mkv", "mov", "mp4", "png", "tif", "tiff", "webp", "webm",
     ];
-    if path.is_file() && allowed.contains(&extension.as_str()) {
+    allowed.contains(&extension.as_str())
+}
+
+fn validate_media_path(value: &str, allow_directory: bool) -> Result<PathBuf, String> {
+    let path = canonical_existing_path(value)?;
+    if path.is_dir() && allow_directory {
+        return Ok(path);
+    }
+    if path.is_file() && is_allowed_media_extension(&path) {
         Ok(path)
     } else {
         Err("Nguồn media không tồn tại hoặc có định dạng không hỗ trợ.".to_string())
@@ -1817,5 +1895,95 @@ mod tests {
         assert!(validate_request("load_project", &json!({"path": txt_s})).is_err());
 
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn large_path_array_validation_is_fast_and_strict() {
+        let base = std::env::temp_dir().join(format!("ff-t7-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let img_dir = base.join("frames");
+        std::fs::create_dir_all(&img_dir).unwrap();
+        let proj = base.join("p.ffproj");
+        std::fs::write(&proj, b"").unwrap();
+        let proj_s = proj.to_string_lossy().into_owned();
+
+        let count = 2000usize;
+        let mut paths = Vec::with_capacity(count);
+        for i in 0..count {
+            let p = img_dir.join(format!("frame_{i:05}.png"));
+            std::fs::write(&p, b"").unwrap();
+            paths.push(Value::String(p.to_string_lossy().into_owned()));
+        }
+
+        let t0 = std::time::Instant::now();
+        let ok = validate_request("import_images", &json!({"path": proj_s, "paths": paths}));
+        let import_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(ok.is_ok(), "import_images failed: {ok:?}");
+
+        // Reject bad extension even in large batch
+        let bad_txt = img_dir.join("note.txt");
+        std::fs::write(&bad_txt, b"").unwrap();
+        let mut bad_paths = paths.clone();
+        bad_paths.push(Value::String(bad_txt.to_string_lossy().into_owned()));
+        assert!(
+            validate_request(
+                "import_images",
+                &json!({"path": proj_s, "paths": bad_paths})
+            )
+            .is_err()
+        );
+
+        // Reject missing file even in large batch
+        let mut missing_paths = paths.clone();
+        missing_paths.push(Value::String(
+            img_dir.join("missing.png").to_string_lossy().into_owned(),
+        ));
+        assert!(
+            validate_request(
+                "import_images",
+                &json!({"path": proj_s, "paths": missing_paths})
+            )
+            .is_err()
+        );
+
+        // Reject relative path even in large batch
+        let mut rel_paths = paths;
+        rel_paths.push(Value::String("relative.png".to_string()));
+        assert!(
+            validate_request(
+                "import_images",
+                &json!({"path": proj_s, "paths": rel_paths})
+            )
+            .is_err()
+        );
+
+        // review_images with 100,000 paths
+        let review_paths: Vec<Value> = (0..100_000)
+            .map(|i| {
+                Value::String(
+                    img_dir
+                        .join(format!("img_{i:06}.png"))
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            })
+            .collect();
+        let t1 = std::time::Instant::now();
+        let rev_ok = validate_request(
+            "review_images",
+            &json!({"path": proj_s, "image_paths": review_paths}),
+        );
+        let review_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        assert!(rev_ok.is_ok(), "review_images failed: {rev_ok:?}");
+
+        println!(
+            "[T7] import_images ({count} files): {import_ms:.2} ms | review_images (100,000 paths): {review_ms:.2} ms"
+        );
+        assert!(
+            review_ms < 1000.0,
+            "review_images (100k) took {review_ms:.2} ms"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -110,6 +110,14 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
   - `preview_frame` `lossless: true`: **11,5 ms** (gốc audit 19 ms) → **2,8–3,2 ms** (nhanh hơn **~4×**, đạt mục tiêu < 5 ms).
 - **Kết quả nghiệp vụ:** Trả chính xác byte PNG gốc (sắc nét 100%, cùng `image_fingerprint` và kích thước).
 
+### T7 — Tối ưu kiểm tra mảng đường dẫn lớn trong `src-tauri/src/lib.rs`
+
+- **Thay đổi:** Trong `require_existing_paths` (áp dụng cho `import_images` tối đa 10.000 tệp, `predict_crops`, `inspect_sources`, `extract_frames`), với lô > 16 đường dẫn, canonicalize và gọi `fs::read_dir` đúng 1 lần cho mỗi thư mục cha duy nhất thay vì gọi `canonicalize()` + `is_dir()` + `is_file()` cho từng tệp. Giữ nguyên đầy đủ kiểm tra đường dẫn tuyệt đối, phần mở rộng, tồn tại thực tế và fallback sang `validate_media_path` cho symlink hoặc đường dẫn chứa `..`. Thêm test `large_path_array_validation_is_fast_and_strict`.
+- **Số đo trước → sau** (test Rust debug trên Windows 11):
+  - `import_images` (2.000 tệp thật trong một thư mục): **99,55 ms** → **6,72 ms** (nhanh hơn **14,8×**).
+  - `review_images` (100.000 đường dẫn): **15,69 ms** (đã đạt mục tiêu < 1 s).
+- **Kết quả nghiệp vụ:** Từ chối đúng đường dẫn tương đối, đuôi không hợp lệ và tệp không tồn tại; 9/9 test Rust của `src-tauri` đều pass.
+
 ## Công cụ và cài đặt
 
 - Node.js, pnpm, Rust stable và toolchain MSVC của Windows. Không cần Python.
