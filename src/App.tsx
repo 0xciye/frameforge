@@ -37,6 +37,7 @@ import { cancelEngineRequest, engineRequest, makeRequestId } from "./engine";
 import { ImageCleanup } from "./ImageCleanup";
 import ProjectGallery, { type GalleryImage } from "./ProjectGallery";
 import ManualLabeling, { type Annotation, type InferenceAttempt, type NegativeCandidate } from "./ManualLabeling";
+import { DEFAULT_SHARPNESS_THRESHOLD, SHARPNESS_MAX, SHARPNESS_MIN, SHARPNESS_STEP } from "./sharpness";
 
 type MediaSource = {
   path: string;
@@ -191,7 +192,7 @@ const DEFAULT_OPTIONS: ExtractionOptions = {
   filter_duplicates: true,
   similarity_threshold: 5,
   filter_blurry: true,
-  blur_threshold: 60,
+  blur_threshold: DEFAULT_SHARPNESS_THRESHOLD,
   crop_mode: "center",
   output_width: 320,
   output_height: 320,
@@ -1719,7 +1720,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
               <SettingToggle label="Gộp ảnh gần giống" checked={options.filter_duplicates} onChange={(checked) => updateOptions({ filter_duplicates: checked })} />
               {options.filter_duplicates && <ThresholdControl label="Độ khác biệt" value={options.similarity_threshold} min={1} max={30} suffix="%" onChange={(value) => updateOptions({ similarity_threshold: value })} />}
               <SettingToggle label="Bỏ ảnh mờ" checked={options.filter_blurry} onChange={(checked) => updateOptions({ filter_blurry: checked })} />
-              {options.filter_blurry && <ThresholdControl label="Độ nét" value={options.blur_threshold} min={0} max={250} suffix="" onChange={(value) => updateOptions({ blur_threshold: value })} />}
+              {options.filter_blurry && <ThresholdControl label="Độ nét" value={options.blur_threshold} min={SHARPNESS_MIN} max={SHARPNESS_MAX} step={SHARPNESS_STEP} suffix="" onChange={(value) => updateOptions({ blur_threshold: value })} />}
             </section>
 
             <section className="settings-section">
@@ -1840,11 +1841,11 @@ function SettingToggle({ label, checked, onChange }: { label: string; checked: b
   );
 }
 
-function ThresholdControl({ label, value, min, max, suffix, onChange }: { label: string; value: number; min: number; max: number; suffix: string; onChange: (value: number) => void }) {
+function ThresholdControl({ label, value, min, max, step = 1, suffix, onChange }: { label: string; value: number; min: number; max: number; step?: number; suffix: string; onChange: (value: number) => void }) {
   return (
     <label className="threshold-control">
       <span>{label}</span>
-      <input type="range" min={min} max={max} value={value} onChange={(event) => onChange(Number(event.target.value))} />
+      <input type="range" min={min} max={max} step={step} value={value} onChange={(event) => onChange(Number(event.target.value))} />
       <strong>{value}{suffix ? ` ${suffix}` : ""}</strong>
     </label>
   );

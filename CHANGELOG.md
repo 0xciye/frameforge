@@ -1,5 +1,14 @@
 # Nhật ký thay đổi
 
+## Chưa phát hành — Cải thiện UX giai đoạn U2 (Gán nhãn & Lọc ảnh)
+
+- Tách `ManualLabeling` thành các module con (`ImageList`, `LabelCanvas`, `ModelPanel`, `useAnnotationHistory`, `useLabelShortcuts`).
+- Khối Gợi ý AI gập gọn thành 1 thanh (nhớ trạng thái); nút Đã review và Duyệt tất cả / Loại tất cả chuyển lên thanh công cụ canvas.
+- Thêm Khóa zoom khi chuyển ảnh, ẩn/hiện nhãn box (`H`), đường gióng chữ thập khi vẽ.
+- Danh sách ảnh tab Gán nhãn: tìm theo tên hoặc `#N`, kéo chỉnh độ rộng, rút gọn giữa tên để thấy số thứ tự, tách bộ lọc `Ảnh trống chờ xác nhận`.
+- Phím tắt toàn app (`Ctrl+S`/`Ctrl+O`/`Ctrl+N`), phím mũi tên chỉnh box hoạt động toàn cục, `Backspace` xóa box, `V` chọn, `W` vẽ lớp gần nhất, `E` xác nhận ảnh trống, nút `?` mở bảng phím tắt.
+- Tab Lọc ảnh: xem ảnh sắc nét phóng to (`lossless`) kèm chuyển `←`/`→`, thanh đáy giữ nguyên với nút Khôi phục đề xuất, nút Giữ cả nhóm và Bỏ/Giữ tất cả ảnh mờ, đồng nhất thang độ nét `0–500` với tab Trích xuất.
+
 ## Chưa phát hành — Cải thiện UX giai đoạn U1 và đồng bộ môi trường
 
 - Đồng bộ ngưỡng confidence mặc định 35% ở UI, engine, Rust và tài liệu (user decision 2026-11-29).
