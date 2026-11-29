@@ -25,6 +25,8 @@ import {
 } from "lucide-react";
 import "./ManualLabeling.css";
 import { cancelEngineRequest, engineRequest, makeRequestId } from "./engine";
+import { classShortcuts, matchesFilter, type ImageFilter } from "./labeling/filters";
+import { boxesAt, clamp, moveBox, resizeBox, type Point, type ResizeHandle } from "./labeling/geometry";
 
 export type Annotation = {
   id: string;
@@ -108,8 +110,6 @@ type SaveSuggestions = (path: string, predictions: Prediction[], checkpoint: str
 type ReviewNegativeCandidate = (candidateId: string, action: "confirmed_negative" | "rejected", fingerprint?: string) => Promise<void>;
 type RunBatchInference = (checkpoint: string, requestId: string, confidence: number, replace: boolean) => Promise<BatchInferenceResult>;
 type ApplyProjectClasses = (classNames: string[]) => Promise<void>;
-type Point = { x: number; y: number };
-type ResizeHandle = "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "nw";
 type Tool = { kind: "draw"; classId: number } | { kind: "select" } | { kind: "pan" };
 type Gesture =
   | { kind: "draw"; pointerId: number; start: Point; current: Point; classId: number; clickBoxId?: string; startScreen?: Point }
@@ -138,10 +138,6 @@ type Props = {
 
 const DEFAULT_CONFIDENCE = 0.35;
 
-function clamp(value: number, min: number, max: number) {
-  return Math.min(max, Math.max(min, value));
-}
-
 function imageName(path: string) {
   return path.split(/[\\/]/).pop() || path;
 }
@@ -168,71 +164,12 @@ function pointFromPointer(event: PointerEvent<SVGSVGElement>, width: number, hei
   };
 }
 
-/** Boxes under a point, smallest first, so a head inside a body box or a box under another stays reachable. */
-function boxesAt(annotations: Annotation[], point: Point, tolerance: number): Annotation[] {
-  return annotations
-    .filter((item) => point.x >= item.x_min - tolerance && point.x <= item.x_max + tolerance
-      && point.y >= item.y_min - tolerance && point.y <= item.y_max + tolerance)
-    .sort((left, right) => (left.x_max - left.x_min) * (left.y_max - left.y_min) - (right.x_max - right.x_min) * (right.y_max - right.y_min));
-}
-
-function moveBox(box: Annotation, start: Point, current: Point, width: number, height: number): Annotation {
-  const boxWidth = box.x_max - box.x_min;
-  const boxHeight = box.y_max - box.y_min;
-  const x_min = clamp(box.x_min + current.x - start.x, 0, width - boxWidth);
-  const y_min = clamp(box.y_min + current.y - start.y, 0, height - boxHeight);
-  return { ...box, x_min, y_min, x_max: x_min + boxWidth, y_max: y_min + boxHeight };
-}
-
-function resizeBox(box: Annotation, handle: ResizeHandle, point: Point, width: number, height: number): Annotation {
-  const next = { ...box };
-  if (handle.includes("w")) next.x_min = clamp(point.x, 0, box.x_max - 1);
-  if (handle.includes("e")) next.x_max = clamp(point.x, box.x_min + 1, width);
-  if (handle.includes("n")) next.y_min = clamp(point.y, 0, box.y_max - 1);
-  if (handle.includes("s")) next.y_max = clamp(point.y, box.y_min + 1, height);
-  return next;
-}
-
-const NAVIGATION_KEYS = new Set(["a", "d", "n"]);
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 32;
 const ZOOM_STEP = 1.25;
 // Image list rows have a fixed height so only the rows in view are rendered (projects reach 100 000+ images).
 const IMAGE_ROW_HEIGHT = 49;
 const IMAGE_ROW_OVERSCAN = 12;
-
-type ImageFilter = "all" | "todo" | "reviewed" | "pending" | `class:${number}`;
-
-function liveAnnotations(image: LabelImage) {
-  return (image.annotations ?? []).filter((annotation) => annotation.review_status !== "rejected");
-}
-
-function hasPendingAi(image: LabelImage) {
-  return (image.annotations ?? []).some((annotation) => annotation.source === "ai" && annotation.review_status === "needs_review")
-    || (image.negative_candidates ?? []).some((candidate) => candidate.review_status === "needs_review");
-}
-
-function matchesFilter(image: LabelImage, filter: ImageFilter) {
-  if (filter === "all") return true;
-  if (filter === "todo") return image.status !== "reviewed";
-  if (filter === "reviewed") return image.status === "reviewed";
-  if (filter === "pending") return hasPendingAi(image);
-  const classId = Number(filter.slice("class:".length));
-  return liveAnnotations(image).some((annotation) => annotation.class_id === classId);
-}
-
-/** Class keys: 1–9 in class ID order, plus a class name's first letter when no other class starts with it. */
-function classShortcuts(classNames: string[]) {
-  const keys = new Map<string, number>();
-  classNames.slice(0, 9).forEach((_, classId) => keys.set(String(classId + 1), classId));
-  const byLetter = new Map<string, number[]>();
-  classNames.forEach((name, classId) => {
-    const letter = name.trim().charAt(0).toLocaleLowerCase("vi-VN");
-    if (/^\p{L}$/u.test(letter)) byLetter.set(letter, [...(byLetter.get(letter) ?? []), classId]);
-  });
-  for (const [letter, ids] of byLetter) if (ids.length === 1 && !NAVIGATION_KEYS.has(letter)) keys.set(letter, ids[0]);
-  return keys;
-}
 
 function lastImageKey(projectKey?: string | null) {
   return projectKey ? `frameforge.last-image.v1:${projectKey}` : null;
