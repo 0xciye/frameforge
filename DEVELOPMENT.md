@@ -96,6 +96,13 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
   - `predict_crops` ×200: **2.931,0 ms** (gốc audit 3.149 ms, 15,7 ms/ảnh) → **1.277,2 ms** (**6,4 ms/ảnh**, nhanh hơn **2,47×**, vượt mục tiêu < 2,0 s).
 - **Kết quả nghiệp vụ:** Giống hệt từng bit — `results_sha256=a89777897740` khớp hoàn toàn với bản gốc T0 trên cùng 200 ảnh.
 
+### T6 — Delay-load `DirectML.dll` để tối ưu khởi động engine (`engine-rs/build.rs`)
+
+- **Thay đổi:** Thêm `engine-rs/build.rs` cấu hình MSVC `/DELAYLOAD:DirectML.dll` (`delayimp.lib`) để tiến trình engine không nạp `DirectML.dll` (18,5 MiB) lúc khởi động khi chạy các lệnh không cần inference (`health`, `load_project`, `extract_frames`, `find_similar_images`). Khởi tạo `ort` (`OnceLock` trong `onnx_detector.rs`) và Media Foundation (`OnceLock` trong `video.rs`) vốn đã lazy; `main.rs` không khởi tạo gì lúc start.
+- **Số đo trước → sau** (i3-12100F, Windows 11):
+  - Khởi động tiến trình + `health` (3 lần liên tiếp): **13,7 / 11,4 / 10,5 ms** → **9,1 / 8,6 / 8,8 ms** (lần đầu ngay sau khi biên dịch exe mới Windows Defender quét mất 311,5 ms thay vì 371–409 ms).
+  - Inference DirectML sau delay-load vẫn chạy bình thường: `predict_crops` ×200 đạt 1.183,6 ms (5,9 ms/ảnh, `results_sha256=a89777897740`).
+
 ## Công cụ và cài đặt
 
 - Node.js, pnpm, Rust stable và toolchain MSVC của Windows. Không cần Python.
