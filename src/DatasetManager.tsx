@@ -62,6 +62,9 @@ type Props = {
   imageCount: number;
   classNames: string[];
   onOpenLabelFilter?: (filter: ImageFilter) => void;
+  onSaveProject?: () => void;
+  onImportImages?: () => void;
+  onGoExtract?: () => void;
 };
 
 const SPLITS = ["train", "val", "test"] as const;
@@ -102,7 +105,7 @@ function rememberOutput(projectPath: string | null, directory: string) {
   } catch { /* per-machine convenience only */ }
 }
 
-export default function DatasetManager({ projectPath, imageCount, classNames, onOpenLabelFilter }: Props) {
+export default function DatasetManager({ projectPath, imageCount, classNames, onOpenLabelFilter, onSaveProject, onImportImages, onGoExtract }: Props) {
   const [config, setConfig] = useState(DEFAULT_CONFIG);
   const [customSplit, setCustomSplit] = useState(false);
   const [customNegative, setCustomNegative] = useState(false);
@@ -225,6 +228,17 @@ export default function DatasetManager({ projectPath, imageCount, classNames, on
         <div className="dataset-empty">
           <Download size={24} />
           <strong>{projectPath ? "Dự án chưa có ảnh" : "Lưu dự án để xuất dataset"}</strong>
+          <div className="dataset-empty-actions">
+            {!projectPath && onSaveProject && (
+              <button type="button" className="dataset-cta-primary" onClick={onSaveProject}>Lưu dự án</button>
+            )}
+            {projectPath && onImportImages && (
+              <button type="button" className="dataset-cta-primary" onClick={onImportImages}>Nhập thư mục ảnh</button>
+            )}
+            {projectPath && onGoExtract && (
+              <button type="button" className="dataset-cta-secondary" onClick={onGoExtract}>Trích từ video</button>
+            )}
+          </div>
         </div>
       </section>
     );

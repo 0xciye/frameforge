@@ -67,6 +67,10 @@ type Props = {
   active?: boolean;
   /** External request to switch the active filter (e.g. from Dataset tab). */
   filterRequest?: { filter: ImageFilter; token: number } | null;
+  /** External request to open a specific image (e.g. from Extract gallery). */
+  imageRequest?: { path: string; token: number } | null;
+  onImportImages?: () => void;
+  onGoExtract?: () => void;
   /** Reports whether an inference job is running in this tab. */
   onBusyChange?: (busy: boolean) => void;
   /** Asks and deletes an image with its JSON; resolves false when the user cancels. */
@@ -106,7 +110,7 @@ function readLastImage(projectKey?: string | null) {
   try { return key ? localStorage.getItem(key) : null; } catch { return null; }
 }
 
-export default function ManualLabeling({ projectKey, active = true, filterRequest, onBusyChange, deleteImage, reviewImages, images, classNames, loadPreview, saveImage, saveSuggestions, reviewNegativeCandidate, runBatchInference, applyProjectClasses }: Props) {
+export default function ManualLabeling({ projectKey, active = true, filterRequest, imageRequest, onImportImages, onGoExtract, onBusyChange, deleteImage, reviewImages, images, classNames, loadPreview, saveImage, saveSuggestions, reviewNegativeCandidate, runBatchInference, applyProjectClasses }: Props) {
   const classes = classNames;
   const shortcuts = useMemo(() => classShortcuts(classes), [classes]);
   const shortcutLabel = (classId: number) => [...shortcuts].filter(([, id]) => id === classId).map(([key]) => key.toLocaleUpperCase("vi-VN")).join(" / ");
@@ -360,6 +364,18 @@ export default function ManualLabeling({ projectKey, active = true, filterReques
       if (!zoomLocked) fitView();
     }
   }, [filterRequest, images, activePath, zoomLocked]);
+
+  const lastImageToken = useRef(0);
+  useEffect(() => {
+    if (!imageRequest || imageRequest.token === lastImageToken.current) return;
+    if (!images.some((item) => item.path === imageRequest.path)) return;
+    lastImageToken.current = imageRequest.token;
+    setImageFilter("all");
+    setSearchQuery("");
+    setActivePath(imageRequest.path);
+    setSelectedAnnotationId(null);
+    if (!zoomLocked) fitView();
+  }, [imageRequest, images, zoomLocked]);
 
   useEffect(() => {
     const key = lastImageKey(projectKey);
@@ -1089,6 +1105,10 @@ export default function ManualLabeling({ projectKey, active = true, filterReques
         <div className="panel label-empty-workspace with-model-panel">
           <FileImage size={28} aria-hidden="true" />
           <h1>Chưa có ảnh để gán nhãn</h1>
+          <div className="label-empty-actions">
+            {onImportImages && <button type="button" className="label-empty-primary" onClick={onImportImages}>Nhập thư mục ảnh</button>}
+            {onGoExtract && <button type="button" className="subtle-button" onClick={onGoExtract}>Trích từ video</button>}
+          </div>
         </div>
         <aside className="panel label-inspector-panel">
           <div className="settings-header"><h2>Model</h2><span>{availableModels.length} checkpoint</span></div>

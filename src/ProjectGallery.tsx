@@ -15,6 +15,7 @@ type Props = {
   seedThumbnails: Record<string, string>;
   loadThumbnails(paths: string[]): Promise<Record<string, string | null>>;
   onSelect(image: GalleryImage): void;
+  onOpenLabel?(image: GalleryImage): void;
 };
 
 // Matches .gallery-item width (112px) plus the strip gap (8px).
@@ -28,7 +29,7 @@ function fileName(path: string) {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
-export default function ProjectGallery({ images, seedThumbnails, loadThumbnails, onSelect }: Props) {
+export default function ProjectGallery({ images, seedThumbnails, loadThumbnails, onSelect, onOpenLabel }: Props) {
   const stripRef = useRef<HTMLDivElement | null>(null);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportWidth, setViewportWidth] = useState(0);
@@ -104,6 +105,7 @@ export default function ProjectGallery({ images, seedThumbnails, loadThumbnails,
                 key={image.path}
                 style={{ left: (first + offset) * ITEM_STRIDE }}
                 onClick={() => onSelect(image)}
+                onDoubleClick={() => onOpenLabel?.(image)}
                 title={`${name} · ${image.width} × ${image.height}`}
               >
                 {thumbnail ? <img src={thumbnail} alt="" /> : <div className="gallery-placeholder"><FileImage size={20} /></div>}

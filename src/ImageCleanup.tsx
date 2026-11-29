@@ -53,6 +53,7 @@ export function ImageCleanup({
   imageCount,
   active = true,
   onBusyChange,
+  onSaveProject,
   loadThumbnails,
   onRemoved,
 }: {
@@ -60,6 +61,7 @@ export function ImageCleanup({
   imageCount: number;
   active?: boolean;
   onBusyChange?: (busy: boolean) => void;
+  onSaveProject?: () => void;
   loadThumbnails: (paths: string[]) => Promise<Record<string, string | null>>;
   onRemoved: (paths: string[]) => void;
 }) {
@@ -305,6 +307,11 @@ export function ImageCleanup({
         <div className="cleanup-empty">
           <ScanSearch size={26} />
           <h1>Lưu dự án để lọc ảnh</h1>
+          {onSaveProject && (
+            <button type="button" className="cleanup-primary" onClick={onSaveProject}>
+              Lưu dự án
+            </button>
+          )}
         </div>
       </section>
     );

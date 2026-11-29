@@ -291,6 +291,7 @@ function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("extract");
   const [mountedTabs, setMountedTabs] = useState<{ label: boolean; clean: boolean }>({ label: false, clean: false });
   const [labelFilterRequest, setLabelFilterRequest] = useState<{ filter: ImageFilter; token: number } | null>(null);
+  const [labelImageRequest, setLabelImageRequest] = useState<{ path: string; token: number } | null>(null);
   const [labelBusy, setLabelBusy] = useState(false);
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const backgroundTaskActive = extracting || labelBusy || cleanupBusy;
@@ -1262,6 +1263,11 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     await openLabelWorkspace();
   }
 
+  async function openLabelWithImage(imagePath: string) {
+    setLabelImageRequest((current) => ({ path: imagePath, token: (current?.token ?? 0) + 1 }));
+    await openLabelWorkspace();
+  }
+
   async function openCleanupWorkspace() {
     setError(null);
     if (project.images.length > 0 && (!projectPath || dirty)) {
@@ -1411,6 +1417,8 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     if (image.source_path && project.sources.some((source) => source.path === image.source_path)) {
       setSelectedPath(image.source_path);
       setFrameIndex(image.frame_index ?? 0);
+    } else {
+      void openLabelWithImage(image.path);
     }
   }
 
@@ -1437,6 +1445,9 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     }
     return Math.min(100, Math.round(((completedSources + sourceFraction) / progress.source_total) * 100));
   }, [progress]);
+
+  const reviewedImageCount = useMemo(() => project.images.filter((image) => image.status === "reviewed").length, [project.images]);
+  const todoImageCount = project.images.length - reviewedImageCount;
 
   const appShortcutRef = useRef({
     saveProject: () => { void saveProject(); },
@@ -1516,14 +1527,17 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
         <span className="step-separator" aria-hidden="true" />
         <button className={activeTab === "clean" ? "workflow-tab active" : "workflow-tab"} type="button" onClick={() => void openCleanupWorkspace()}>
           <b className="step-index" aria-hidden="true">2</b><Layers size={15} /><span>Lọc ảnh</span>
+          {project.images.length > 0 && <small className="step-count">{project.images.length.toLocaleString("vi-VN")}</small>}
         </button>
         <span className="step-separator" aria-hidden="true" />
         <button className={activeTab === "label" ? "workflow-tab active" : "workflow-tab"} type="button" onClick={() => void openLabelWorkspace()}>
           <b className="step-index" aria-hidden="true">3</b><Settings2 size={15} /><span>Gán nhãn</span>
+          {project.images.length > 0 && <small className="step-count">{todoImageCount > 0 ? `còn ${todoImageCount.toLocaleString("vi-VN")}` : project.images.length.toLocaleString("vi-VN")}</small>}
         </button>
         <span className="step-separator" aria-hidden="true" />
         <button className={activeTab === "dataset" ? "workflow-tab active" : "workflow-tab"} type="button" onClick={() => void openDatasetWorkspace()}>
           <b className="step-index" aria-hidden="true">4</b><Database size={15} /><span>Dataset</span>
+          {reviewedImageCount > 0 && <small className="step-count">{reviewedImageCount.toLocaleString("vi-VN")}</small>}
         </button>
         <div className="tab-spacer" />
         
@@ -1543,6 +1557,9 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
             projectKey={projectPath}
             active={activeTab === "label"}
             filterRequest={labelFilterRequest}
+            imageRequest={labelImageRequest}
+            onImportImages={() => { void importImages(); }}
+            onGoExtract={() => setActiveTab("extract")}
             onBusyChange={setLabelBusy}
             deleteImage={deleteLabelImage}
             reviewImages={reviewLabelImages}
@@ -1565,6 +1582,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
             imageCount={project.images.length}
             active={activeTab === "clean"}
             onBusyChange={setCleanupBusy}
+            onSaveProject={() => { void saveProject(); }}
             loadThumbnails={loadGalleryThumbnails}
             onRemoved={removeImagesFromState}
           />
@@ -1577,6 +1595,9 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
           imageCount={project.images.length}
           classNames={project.class_names}
           onOpenLabelFilter={(filter) => { void openLabelWithFilter(filter); }}
+          onSaveProject={() => { void saveProject(); }}
+          onImportImages={() => { void importImages(); }}
+          onGoExtract={() => setActiveTab("extract")}
         />
       )}
       <div className="tab-pane" hidden={activeTab !== "extract"}>
@@ -1851,6 +1872,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
             seedThumbnails={galleryThumbnails}
             loadThumbnails={loadGalleryThumbnails}
             onSelect={selectGalleryImage}
+            onOpenLabel={(image) => { void openLabelWithImage(image.path); }}
           />
         </section>
       </section>
