@@ -38,6 +38,7 @@ import { cancelEngineRequest, copyPathToClipboard, engineRequest, makeRequestId,
 import { ImageCleanup } from "./ImageCleanup";
 import ProjectGallery, { type GalleryImage } from "./ProjectGallery";
 import ManualLabeling, { type Annotation, type InferenceAttempt, type NegativeCandidate } from "./ManualLabeling";
+import type { ImageFilter } from "./labeling/filters";
 import { DEFAULT_SHARPNESS_THRESHOLD, SHARPNESS_MAX, SHARPNESS_MIN, SHARPNESS_STEP } from "./sharpness";
 
 type MediaSource = {
@@ -289,6 +290,7 @@ function App() {
   const [dropActive, setDropActive] = useState(false);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("extract");
   const [mountedTabs, setMountedTabs] = useState<{ label: boolean; clean: boolean }>({ label: false, clean: false });
+  const [labelFilterRequest, setLabelFilterRequest] = useState<{ filter: ImageFilter; token: number } | null>(null);
   const [labelBusy, setLabelBusy] = useState(false);
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const backgroundTaskActive = extracting || labelBusy || cleanupBusy;
@@ -1255,6 +1257,11 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     setActiveTab("label");
   }
 
+  async function openLabelWithFilter(filter: ImageFilter) {
+    setLabelFilterRequest((current) => ({ filter, token: (current?.token ?? 0) + 1 }));
+    await openLabelWorkspace();
+  }
+
   async function openCleanupWorkspace() {
     setError(null);
     if (project.images.length > 0 && (!projectPath || dirty)) {
@@ -1535,6 +1542,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
             key={projectPath ?? "unsaved"}
             projectKey={projectPath}
             active={activeTab === "label"}
+            filterRequest={labelFilterRequest}
             onBusyChange={setLabelBusy}
             deleteImage={deleteLabelImage}
             reviewImages={reviewLabelImages}
@@ -1563,7 +1571,13 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
         </div>
       )}
       {activeTab === "dataset" && (
-        <DatasetManager key={projectPath ?? "unsaved"} projectPath={projectPath} imageCount={project.images.length} classNames={project.class_names} />
+        <DatasetManager
+          key={projectPath ?? "unsaved"}
+          projectPath={projectPath}
+          imageCount={project.images.length}
+          classNames={project.class_names}
+          onOpenLabelFilter={(filter) => { void openLabelWithFilter(filter); }}
+        />
       )}
       <div className="tab-pane" hidden={activeTab !== "extract"}>
       <section

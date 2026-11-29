@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { AlertCircle, Check, CheckCircle2, ChevronDown, Copy, Download, FolderOpen, LoaderCircle, RefreshCw } from "lucide-react";
+import { AlertCircle, ArrowUpRight, Check, CheckCircle2, ChevronDown, Copy, Download, FolderOpen, LoaderCircle, RefreshCw } from "lucide-react";
 import "./DatasetManager.css";
 import { copyPathToClipboard, engineRequest, makeRequestId, openDirectory } from "./engine";
+import type { ImageFilter } from "./labeling/filters";
 import { shortenMiddlePath } from "./paths";
 
 type DatasetConfig = {
@@ -32,6 +33,7 @@ type DatasetReport = {
   candidate_negative_excluded_count: number;
   missing_required_excluded_count: number;
   pending_ai_image_excluded_count: number;
+  pending_negative_candidate_count?: number;
   annotation_count: number;
   class_distribution: { class_id: number; name: string; box_count: number }[];
   duplicate_basename_groups: number;
@@ -59,6 +61,7 @@ type Props = {
   projectPath: string | null;
   imageCount: number;
   classNames: string[];
+  onOpenLabelFilter?: (filter: ImageFilter) => void;
 };
 
 const SPLITS = ["train", "val", "test"] as const;
@@ -99,7 +102,7 @@ function rememberOutput(projectPath: string | null, directory: string) {
   } catch { /* per-machine convenience only */ }
 }
 
-export default function DatasetManager({ projectPath, imageCount, classNames }: Props) {
+export default function DatasetManager({ projectPath, imageCount, classNames, onOpenLabelFilter }: Props) {
   const [config, setConfig] = useState(DEFAULT_CONFIG);
   const [customSplit, setCustomSplit] = useState(false);
   const [customNegative, setCustomNegative] = useState(false);
@@ -230,11 +233,14 @@ export default function DatasetManager({ projectPath, imageCount, classNames }: 
   const presetIndex = SPLIT_PRESETS.findIndex(([train, val, test]) => train === config.train && val === config.val && test === config.test);
   const negativePresetIndex = NEGATIVE_PRESETS.findIndex((value) => value === config.negativeRatio);
   const isCustomNegative = customNegative || negativePresetIndex < 0;
-  const excluded = report ? [
-    { count: report.pending_ai_image_excluded_count, label: "ảnh còn gợi ý AI chờ duyệt" },
-    { count: report.candidate_negative_excluded_count, label: "ảnh chưa gán nhãn" },
-    { count: report.unreviewed_annotation_excluded_count, label: "ảnh có box chưa review" },
-    { count: report.missing_required_excluded_count, label: "ảnh thiếu class bắt buộc" },
+  const pendingEmptyCount = report?.pending_negative_candidate_count ?? 0;
+  const unlabeledCount = report ? Math.max(0, report.candidate_negative_excluded_count - pendingEmptyCount) : 0;
+  const excluded: { count: number; label: string; filter?: ImageFilter }[] = report ? [
+    { count: report.pending_ai_image_excluded_count, label: "ảnh còn gợi ý AI chờ duyệt", filter: "pending" as const },
+    { count: pendingEmptyCount, label: "ảnh trống chờ xác nhận", filter: "empty_pending" as const },
+    { count: unlabeledCount, label: "ảnh chưa gán nhãn", filter: "todo" as const },
+    { count: report.unreviewed_annotation_excluded_count, label: "ảnh có box chưa review", filter: "todo" as const },
+    { count: report.missing_required_excluded_count, label: "ảnh thiếu class bắt buộc", filter: "all" as const },
     { count: report.negative_samples_excluded_count, label: "ảnh trống vượt giới hạn" },
   ].filter((item) => item.count > 0) : [];
   const exportReady = validationIsCurrent && report?.valid === true && ratioValid && busy === null;
@@ -378,7 +384,22 @@ export default function DatasetManager({ projectPath, imageCount, classNames }: 
               {excluded.length > 0 && (
                 <div className="dataset-excluded">
                   <h3>Không xuất</h3>
-                  {excluded.map((item) => <div key={item.label}><strong>{item.count.toLocaleString("vi-VN")}</strong><span>{item.label}</span></div>)}
+                  {excluded.map((item) => (
+                    item.filter && onOpenLabelFilter ? (
+                      <button
+                        type="button"
+                        key={item.label}
+                        className="dataset-excluded-link"
+                        onClick={() => onOpenLabelFilter(item.filter!)}
+                      >
+                        <strong>{item.count.toLocaleString("vi-VN")}</strong>
+                        <span>{item.label}</span>
+                        <ArrowUpRight size={12} aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <div key={item.label}><strong>{item.count.toLocaleString("vi-VN")}</strong><span>{item.label}</span></div>
+                    )
+                  ))}
                 </div>
               )}
               {report.errors.length > 0 && <ul className="dataset-findings errors">{report.errors.map((item, index) => <li key={`${index}-${item}`}><AlertCircle size={13} />{item}</li>)}</ul>}

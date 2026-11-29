@@ -54,7 +54,20 @@
 
 .dataset-excluded { display: flex; flex-direction: column; gap: 5px; padding: 10px 12px; border: 1px solid #5a4a2c; border-radius: 7px; background: #241f15; }
 .dataset-excluded h3 { margin: 0 0 2px; color: #f0c674; font-size: 12px; font-weight: 620; }
-.dataset-excluded > div { display: flex; gap: 8px; color: #e4d3b0; font-size: 12px; }
+.dataset-excluded > div, .dataset-excluded-link { display: flex; align-items: center; gap: 8px; color: #e4d3b0; font-size: 12px; }
+.dataset-excluded-link {
+  width: 100%;
+  padding: 3px 5px;
+  margin: 0 -5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.dataset-excluded-link:hover { color: #fff5dd; background: #362d1c; }
+.dataset-excluded-link > span { flex: 1 1 auto; }
+.dataset-excluded-link > svg { flex: 0 0 auto; color: #f0c674; }
 .dataset-excluded strong { min-width: 32px; color: #fff1d0; font-weight: 640; text-align: right; }
 
 .dataset-findings { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.45; }

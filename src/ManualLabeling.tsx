@@ -65,6 +65,8 @@ type Props = {
   projectKey?: string | null;
   /** Whether the labeling tab is currently visible; inactive tabs pause shortcuts and preview fetches. */
   active?: boolean;
+  /** External request to switch the active filter (e.g. from Dataset tab). */
+  filterRequest?: { filter: ImageFilter; token: number } | null;
   /** Reports whether an inference job is running in this tab. */
   onBusyChange?: (busy: boolean) => void;
   /** Asks and deletes an image with its JSON; resolves false when the user cancels. */
@@ -104,7 +106,7 @@ function readLastImage(projectKey?: string | null) {
   try { return key ? localStorage.getItem(key) : null; } catch { return null; }
 }
 
-export default function ManualLabeling({ projectKey, active = true, onBusyChange, deleteImage, reviewImages, images, classNames, loadPreview, saveImage, saveSuggestions, reviewNegativeCandidate, runBatchInference, applyProjectClasses }: Props) {
+export default function ManualLabeling({ projectKey, active = true, filterRequest, onBusyChange, deleteImage, reviewImages, images, classNames, loadPreview, saveImage, saveSuggestions, reviewNegativeCandidate, runBatchInference, applyProjectClasses }: Props) {
   const classes = classNames;
   const shortcuts = useMemo(() => classShortcuts(classes), [classes]);
   const shortcutLabel = (classId: number) => [...shortcuts].filter(([, id]) => id === classId).map(([key]) => key.toLocaleUpperCase("vi-VN")).join(" / ");
@@ -344,6 +346,20 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
   useEffect(() => {
     try { localStorage.setItem(LABEL_LIST_WIDTH_KEY, String(Math.round(listWidth))); } catch { /* per-device convenience only */ }
   }, [listWidth]);
+
+  const lastFilterToken = useRef(0);
+  useEffect(() => {
+    if (!filterRequest || filterRequest.token === lastFilterToken.current) return;
+    lastFilterToken.current = filterRequest.token;
+    setImageFilter(filterRequest.filter);
+    setSearchQuery("");
+    const matching = filterImages(images, filterRequest.filter, "");
+    if (matching.length > 0 && !matching.some((item) => item.path === activePath)) {
+      setActivePath(matching[0].path);
+      setSelectedAnnotationId(null);
+      if (!zoomLocked) fitView();
+    }
+  }, [filterRequest, images, activePath, zoomLocked]);
 
   useEffect(() => {
     const key = lastImageKey(projectKey);
