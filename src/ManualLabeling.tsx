@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { confirm, open } from "@tauri-apps/plugin-dialog";
 import {
@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import "./ManualLabeling.css";
 import { cancelEngineRequest, engineRequest, makeRequestId } from "./engine";
-import { classShortcuts, matchesFilter, type ImageFilter } from "./labeling/filters";
+import { classShortcuts, filterImages, type ImageFilter } from "./labeling/filters";
 import { boxesAt, clamp, moveBox, resizeBox, type Point, type ResizeHandle } from "./labeling/geometry";
 import { ImageList } from "./labeling/ImageList";
 import { LabelCanvas } from "./labeling/LabelCanvas";
@@ -81,6 +81,20 @@ function pointFromPointer(event: PointerEvent<SVGSVGElement>, width: number, hei
   };
 }
 
+const LABEL_LIST_WIDTH_KEY = "frameforge.label-list-width.v1";
+const MIN_LIST_WIDTH = 170;
+const MAX_LIST_WIDTH = 420;
+const DEFAULT_LIST_WIDTH = 220;
+
+function readListWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(LABEL_LIST_WIDTH_KEY));
+    return Number.isFinite(raw) ? clamp(raw, MIN_LIST_WIDTH, MAX_LIST_WIDTH) : DEFAULT_LIST_WIDTH;
+  } catch {
+    return DEFAULT_LIST_WIDTH;
+  }
+}
+
 function lastImageKey(projectKey?: string | null) {
   return projectKey ? `frameforge.last-image.v1:${projectKey}` : null;
 }
@@ -99,6 +113,9 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
     return saved && images.some((item) => item.path === saved) ? saved : images[0]?.path ?? "";
   });
   const [imageFilter, setImageFilter] = useState<ImageFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [listWidth, setListWidth] = useState(readListWidth);
+  const listResizeDrag = useRef<{ startX: number; initialWidth: number } | null>(null);
   const [resuggestLabeled, setResuggestLabeled] = useState(false);
   const [bulkReviewing, setBulkReviewing] = useState(false);
   const [bulkReviewMessage, setBulkReviewMessage] = useState<string | null>(null);
@@ -154,7 +171,7 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
   const confidenceValid = Number.isFinite(confidencePercent) && confidencePercent >= 1 && confidencePercent <= 99;
   const confidence = confidenceValid ? confidencePercent / 100 : DEFAULT_CONFIDENCE;
   const image = images.find((item) => item.path === activePath) ?? images[0] ?? null;
-  const visibleImages = useMemo(() => images.filter((item) => matchesFilter(item, imageFilter)), [images, imageFilter]);
+  const visibleImages = useMemo(() => filterImages(images, imageFilter, searchQuery), [images, imageFilter, searchQuery]);
   const reviewedCount = useMemo(() => images.filter((item) => item.status === "reviewed").length, [images]);
   const imagePosition = useMemo(() => new Map(images.map((item, index) => [item.path, index])), [images]);
   const annotations = image?.annotations ?? [];
@@ -321,6 +338,10 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
     const saved = readLastImage(projectKey);
     setActivePath(saved && images.some((item) => item.path === saved) ? saved : images[0]?.path ?? "");
   }, [activePath, images, projectKey]);
+
+  useEffect(() => {
+    try { localStorage.setItem(LABEL_LIST_WIDTH_KEY, String(Math.round(listWidth))); } catch { /* per-device convenience only */ }
+  }, [listWidth]);
 
   useEffect(() => {
     const key = lastImageKey(projectKey);
@@ -1029,7 +1050,11 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
   }
 
   return (
-    <section className="label-workspace" aria-label="Không gian gán nhãn">
+    <section
+      className="label-workspace"
+      aria-label="Không gian gán nhãn"
+      style={{ "--label-list-width": `${listWidth}px` } as CSSProperties}
+    >
       <ImageList
         images={images}
         visibleImages={visibleImages}
@@ -1039,12 +1064,45 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
         classes={classes}
         imageFilter={imageFilter}
         onImageFilterChange={setImageFilter}
+        searchQuery={searchQuery}
+        onSearchQueryChange={setSearchQuery}
+        listWidth={listWidth}
         inferenceBusy={inferenceBusy}
         onSelectImage={selectImage}
         canBulkReview={Boolean(reviewImages)}
         bulkReviewing={bulkReviewing}
         bulkReviewMessage={bulkReviewMessage}
         onBulkReview={() => { void reviewVisibleImages(); }}
+      />
+
+      <div
+        className="split-handle split-handle-vertical label-list-splitter"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Điều chỉnh chiều rộng danh sách ảnh"
+        aria-valuemin={MIN_LIST_WIDTH}
+        aria-valuemax={MAX_LIST_WIDTH}
+        aria-valuenow={Math.round(listWidth)}
+        tabIndex={0}
+        title="Kéo hoặc dùng phím mũi tên để chỉnh độ rộng danh sách ảnh"
+        onPointerDown={(event) => {
+          event.preventDefault();
+          listResizeDrag.current = { startX: event.clientX, initialWidth: listWidth };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          const drag = listResizeDrag.current;
+          if (!drag) return;
+          setListWidth(clamp(drag.initialWidth + event.clientX - drag.startX, MIN_LIST_WIDTH, MAX_LIST_WIDTH));
+        }}
+        onPointerUp={() => { listResizeDrag.current = null; }}
+        onPointerCancel={() => { listResizeDrag.current = null; }}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          const step = event.shiftKey ? 32 : 12;
+          setListWidth((current) => clamp(current + (event.key === "ArrowRight" ? step : -step), MIN_LIST_WIDTH, MAX_LIST_WIDTH));
+        }}
       />
 
       <LabelCanvas

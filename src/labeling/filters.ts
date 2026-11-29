@@ -12,12 +12,13 @@ export type FilterableImage<
   A extends FilterableAnnotation = FilterableAnnotation,
   N extends FilterableNegativeCandidate = FilterableNegativeCandidate,
 > = {
+  path?: string;
   status: string;
   annotations?: A[];
   negative_candidates?: N[];
 };
 
-export type ImageFilter = "all" | "todo" | "reviewed" | "pending" | `class:${number}`;
+export type ImageFilter = "all" | "todo" | "reviewed" | "pending" | "empty_pending" | `class:${number}`;
 
 export const NAVIGATION_KEYS = new Set(["a", "d", "n", "h"]);
 
@@ -25,18 +26,62 @@ export function liveAnnotations<A extends FilterableAnnotation>(image: Filterabl
   return (image.annotations ?? []).filter((annotation) => annotation.review_status !== "rejected");
 }
 
+export function hasPendingAiBoxes(image: FilterableImage): boolean {
+  return (image.annotations ?? []).some((annotation) => annotation.source === "ai" && annotation.review_status === "needs_review");
+}
+
+export function hasPendingNegative(image: FilterableImage): boolean {
+  return (image.negative_candidates ?? []).some((candidate) => candidate.review_status === "needs_review");
+}
+
 export function hasPendingAi(image: FilterableImage): boolean {
-  return (image.annotations ?? []).some((annotation) => annotation.source === "ai" && annotation.review_status === "needs_review")
-    || (image.negative_candidates ?? []).some((candidate) => candidate.review_status === "needs_review");
+  return hasPendingAiBoxes(image) || hasPendingNegative(image);
 }
 
 export function matchesFilter(image: FilterableImage, filter: ImageFilter): boolean {
   if (filter === "all") return true;
   if (filter === "todo") return image.status !== "reviewed";
   if (filter === "reviewed") return image.status === "reviewed";
-  if (filter === "pending") return hasPendingAi(image);
+  if (filter === "pending") return hasPendingAiBoxes(image);
+  if (filter === "empty_pending") return hasPendingNegative(image);
   const classId = Number(filter.slice("class:".length));
   return liveAnnotations(image).some((annotation) => annotation.class_id === classId);
+}
+
+/** Parses `#123` jump queries into a 0-based index, or returns null for normal filename searches. */
+export function parseImageJumpIndex(query: string): number | null {
+  const match = query.trim().match(/^#\s*(\d+)$/);
+  if (!match) return null;
+  const oneBased = Number(match[1]);
+  return Number.isSafeInteger(oneBased) && oneBased >= 1 ? oneBased - 1 : null;
+}
+
+function baseName(path: string): string {
+  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return slash >= 0 ? path.slice(slash + 1) : path;
+}
+
+/** Linear O(n) image filter combining status/class filter and filename or `#N` search query. */
+export function filterImages<T extends FilterableImage & { path: string }>(
+  images: readonly T[],
+  filter: ImageFilter,
+  query: string,
+): T[] {
+  const trimmed = query.trim();
+  const jumpIndex = parseImageJumpIndex(trimmed);
+  if (jumpIndex !== null) {
+    const target = images[jumpIndex];
+    return target && matchesFilter(target, filter) ? [target] : [];
+  }
+  const needle = trimmed.toLocaleLowerCase("vi-VN");
+  const result: T[] = [];
+  for (let i = 0; i < images.length; i += 1) {
+    const item = images[i];
+    if (!matchesFilter(item, filter)) continue;
+    if (needle && !baseName(item.path).toLocaleLowerCase("vi-VN").includes(needle)) continue;
+    result.push(item);
+  }
+  return result;
 }
 
 /** Class keys: 1–9 in class ID order, plus a class name's first letter when no other class starts with it. */

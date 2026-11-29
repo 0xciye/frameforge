@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { classShortcuts, hasPendingAi, liveAnnotations, matchesFilter, type FilterableImage } from "./filters";
+import {
+  classShortcuts,
+  filterImages,
+  hasPendingAi,
+  hasPendingAiBoxes,
+  hasPendingNegative,
+  liveAnnotations,
+  matchesFilter,
+  parseImageJumpIndex,
+  type FilterableImage,
+} from "./filters";
 
 describe("classShortcuts", () => {
   it("assigns digits 1–9 and unique non-navigation first letters", () => {
@@ -8,7 +18,6 @@ describe("classShortcuts", () => {
     expect(shortcuts.get("2")).toBe(1);
     expect(shortcuts.get("b")).toBe(1);
     expect(shortcuts.get("p")).toBe(5);
-    // Navigation & tool keys a/d/n/h are never bound to classes.
     expect(shortcuts.has("a")).toBe(false);
     expect(shortcuts.has("d")).toBe(false);
     expect(shortcuts.has("n")).toBe(false);
@@ -49,13 +58,16 @@ describe("liveAnnotations, hasPendingAi, and matchesFilter", () => {
     expect(liveAnnotations(reviewedWithManual)[0].class_id).toBe(0);
   });
 
-  it("detects pending AI boxes and pending negative candidates", () => {
+  it("separates pending AI boxes from pending negative candidates", () => {
     expect(hasPendingAi(reviewedWithManual)).toBe(false);
-    expect(hasPendingAi(pendingAiBox)).toBe(true);
+    expect(hasPendingAiBoxes(pendingAiBox)).toBe(true);
+    expect(hasPendingNegative(pendingAiBox)).toBe(false);
+    expect(hasPendingAiBoxes(pendingNegative)).toBe(false);
+    expect(hasPendingNegative(pendingNegative)).toBe(true);
     expect(hasPendingAi(pendingNegative)).toBe(true);
   });
 
-  it("evaluates all image filters accurately", () => {
+  it("evaluates all image filters including empty_pending separately from pending", () => {
     expect(matchesFilter(reviewedWithManual, "all")).toBe(true);
     expect(matchesFilter(reviewedWithManual, "reviewed")).toBe(true);
     expect(matchesFilter(reviewedWithManual, "todo")).toBe(false);
@@ -64,9 +76,37 @@ describe("liveAnnotations, hasPendingAi, and matchesFilter", () => {
 
     expect(matchesFilter(pendingAiBox, "todo")).toBe(true);
     expect(matchesFilter(pendingAiBox, "pending")).toBe(true);
+    expect(matchesFilter(pendingAiBox, "empty_pending")).toBe(false);
     expect(matchesFilter(pendingAiBox, "class:1")).toBe(true);
 
-    expect(matchesFilter(pendingNegative, "pending")).toBe(true);
+    expect(matchesFilter(pendingNegative, "pending")).toBe(false);
+    expect(matchesFilter(pendingNegative, "empty_pending")).toBe(true);
     expect(matchesFilter(pendingNegative, "class:0")).toBe(false);
+  });
+});
+
+describe("filterImages and parseImageJumpIndex", () => {
+  it("parses #N jump queries into 0-based indexes", () => {
+    expect(parseImageJumpIndex("#1")).toBe(0);
+    expect(parseImageJumpIndex(" #123 ")).toBe(122);
+    expect(parseImageJumpIndex("#0")).toBeNull();
+    expect(parseImageJumpIndex("frame_123")).toBeNull();
+  });
+
+  it("handles filename search and #N jump linearly across 100,000 synthetic images", () => {
+    const count = 100_000;
+    const images = Array.from({ length: count }, (_, index) => ({
+      path: `C:\\dataset\\train_crop_20260728_${String(index + 1).padStart(6, "0")}.png`,
+      status: index % 2 === 0 ? "reviewed" : "ready",
+    }));
+
+    const jumped = filterImages(images, "all", "#98765");
+    expect(jumped).toHaveLength(1);
+    expect(jumped[0].path).toContain("098765.png");
+
+    // Matches 005432 plus 054320/054322/054324/054326/054328 (6 even 1-based numbers -> status "ready").
+    const searched = filterImages(images, "todo", "05432");
+    expect(searched.length).toBe(6);
+    expect(searched.every((item) => item.status === "ready")).toBe(true);
   });
 });
