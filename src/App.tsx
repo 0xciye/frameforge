@@ -38,6 +38,7 @@ import { cancelEngineRequest, copyPathToClipboard, engineRequest, makeRequestId,
 import { ImageCleanup } from "./ImageCleanup";
 import ProjectGallery, { type GalleryImage } from "./ProjectGallery";
 import ManualLabeling, { type Annotation, type InferenceAttempt, type NegativeCandidate } from "./ManualLabeling";
+import { gridCropRects } from "./extractGrid";
 import type { ImageFilter } from "./labeling/filters";
 import { DEFAULT_SHARPNESS_THRESHOLD, SHARPNESS_MAX, SHARPNESS_MIN, SHARPNESS_STEP } from "./sharpness";
 
@@ -335,6 +336,15 @@ function App() {
     && options.output_width >= minimumOutputSize && options.output_width <= UHD_WIDTH
     && options.output_height >= minimumOutputSize && options.output_height <= UHD_HEIGHT;
   const cropFitsPreview = Boolean(cropSizeValid && preview && options.output_width <= preview.width && options.output_height <= preview.height);
+  const canStartExtraction = engineStatus === "ready"
+    && selectedSources.length > 0
+    && cropSizeValid
+    && (options.crop_mode !== "center" || !preview || cropFitsPreview);
+  const gridTiles = useMemo(() => (
+    options.crop_mode === "grid" && preview && cropSizeValid
+      ? gridCropRects(preview.width, preview.height, options.output_width, options.output_height, options.overlap_x, options.overlap_y)
+      : []
+  ), [options.crop_mode, preview, cropSizeValid, options.output_width, options.output_height, options.overlap_x, options.overlap_y]);
   const cropRect = preview
     ? {
         x: Math.floor((preview.width - options.output_width) / 2),
@@ -1413,6 +1423,27 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
       : [...current, path]);
   }
 
+  function toggleAllSources() {
+    if (selectedSources.length === project.sources.length) setSelectedPaths([]);
+    else setSelectedPaths(project.sources.map((source) => source.path));
+  }
+
+  function setRangeFromCurrentFrame(bound: "start" | "end") {
+    if (currentTime == null) return;
+    const rounded = Math.round(currentTime * 10) / 10;
+    if (bound === "start") {
+      updateOptions({
+        start_seconds: rounded,
+        ...(options.end_seconds != null && options.end_seconds < rounded ? { end_seconds: rounded } : {}),
+      });
+    } else {
+      updateOptions({
+        end_seconds: rounded,
+        ...(rounded < options.start_seconds ? { start_seconds: rounded } : {}),
+      });
+    }
+  }
+
   function selectGalleryImage(image: GalleryImage) {
     if (image.source_path && project.sources.some((source) => source.path === image.source_path)) {
       setSelectedPath(image.source_path);
@@ -1479,6 +1510,40 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     };
     window.addEventListener("keydown", onGlobalKeyDown);
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
+  }, []);
+
+  const extractShortcutRef = useRef({
+    active: activeTab === "extract",
+    isVideo: selectedSource?.kind === "video",
+    togglePlay: () => setPlaying((current) => !current),
+    stepFrame: (delta: number) => updateFrame(frameIndex + delta),
+  });
+  extractShortcutRef.current = {
+    active: activeTab === "extract",
+    isVideo: selectedSource?.kind === "video",
+    togglePlay: () => setPlaying((current) => !current),
+    stepFrame: (delta: number) => updateFrame(frameIndex + delta),
+  };
+
+  useEffect(() => {
+    const onExtractKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (!extractShortcutRef.current.active || !extractShortcutRef.current.isVideo) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = (event.target instanceof Element ? event.target : document.body) as HTMLElement;
+      if (target.closest("input, textarea, select, [contenteditable='true'], [role='dialog']")) return;
+      if (event.code === "Space") {
+        event.preventDefault();
+        extractShortcutRef.current.togglePlay();
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        extractShortcutRef.current.stepFrame(event.shiftKey ? -10 : -1);
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        extractShortcutRef.current.stepFrame(event.shiftKey ? 10 : 1);
+      }
+    };
+    window.addEventListener("keydown", onExtractKeyDown);
+    return () => window.removeEventListener("keydown", onExtractKeyDown);
   }, []);
 
   return (
@@ -1619,6 +1684,11 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
           <div className="source-actions">
             <button type="button" className="subtle-button" onClick={() => void chooseMedia(false)}><ImagePlus size={14} /> Thêm tệp</button>
             <button type="button" className="subtle-button" onClick={() => void chooseMedia(true)}><FolderPlus size={14} /> Thư mục</button>
+            {project.sources.length > 0 && (
+              <button type="button" className="subtle-button source-select-all" onClick={toggleAllSources} title={selectedSources.length === project.sources.length ? "Bỏ chọn tất cả" : "Chọn tất cả"}>
+                {selectedSources.length === project.sources.length ? "Bỏ hết" : "Tất cả"}
+              </button>
+            )}
           </div>
           <div className="source-list" role="list" aria-label="Danh sách nguồn">
             {project.sources.map((source) => {
@@ -1695,6 +1765,19 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
                   }}
                   aria-hidden="true"
                 ><span>Vùng crop · {options.output_width} × {options.output_height} px</span></div>}
+                {options.crop_mode === "grid" && gridTiles.length > 0 && (
+                  <svg className="grid-overlay" viewBox={`0 0 ${preview.width} ${preview.height}`} preserveAspectRatio="none" aria-hidden="true">
+                    {gridTiles.map((tile, index) => (
+                      <rect
+                        key={`${tile.x}-${tile.y}-${index}`}
+                        x={tile.x}
+                        y={tile.y}
+                        width={tile.width}
+                        height={tile.height}
+                      />
+                    ))}
+                  </svg>
+                )}
               </div>
             ) : previewError ? (
               <div className="preview-empty preview-error"><AlertCircle size={26} /><p>Không tải được frame</p><small>{previewError}</small></div>
@@ -1728,6 +1811,12 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
             />
             <span className="frame-counter">{selectedSource?.kind === "image" ? "Ảnh tĩnh" : `Frame ${String(frameIndex + 1).padStart(6, "0")}${sourceFrameCount ? ` / ${String(sourceFrameCount).padStart(6, "0")}` : ""}`}</span>
             <span className="time-counter">{formatTime(currentTime)}{duration != null ? ` / ${formatTime(duration)}` : ""}</span>
+            {selectedSource?.kind === "video" && (
+              <div className="timeline-mark-actions">
+                <button type="button" className="timeline-mark-button" onClick={() => setRangeFromCurrentFrame("start")} title="Đặt Từ giây bằng vị trí hiện tại">Từ đây</button>
+                <button type="button" className="timeline-mark-button" onClick={() => setRangeFromCurrentFrame("end")} title="Đặt Đến giây bằng vị trí hiện tại">Đến đây</button>
+              </div>
+            )}
           </div>
         </section>
 
@@ -1847,7 +1936,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
             {extracting ? (
               <button type="button" className="extract-button cancel" onClick={() => void cancelExtraction()}><X size={16} /> Dừng trích xuất</button>
             ) : (
-              <button type="button" className="extract-button" onClick={() => void startExtraction()} disabled={engineStatus !== "ready" || !selectedSources.length}>
+              <button type="button" className="extract-button" onClick={() => void startExtraction()} disabled={!canStartExtraction}>
                 <Scissors size={16} /> Trích xuất frame <span>{selectedSources.length || "—"}</span>
               </button>
             )}

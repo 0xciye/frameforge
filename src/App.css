@@ -228,6 +228,7 @@ input[type="range"] { accent-color: var(--blue); caret-color: var(--blue); }
 .icon-button:hover:not(:disabled) { color: #e5effc; background: #2a2c31; }
 .icon-button:disabled { opacity: .4; cursor: not-allowed; }
 .source-actions { display: flex; gap: 5px; padding: 9px 9px 7px; }
+.source-select-all { flex: 0 0 auto; padding: 0 8px; }
 .subtle-button {
   height: 27px;
   display: inline-flex;
@@ -288,6 +289,8 @@ input[type="range"] { accent-color: var(--blue); caret-color: var(--blue); }
 .crop-overlay.invalid { border-color: #f18779; background: #e45f4d16; }
 .crop-overlay > span { position: absolute; top: 4px; left: 4px; padding: 3px 5px; border: 1px solid #a96c32; border-radius: 3px; color: #ffe0b8; background: #241b12e8; font-size: 11.5px; line-height: 1.2; white-space: nowrap; }
 .crop-overlay.invalid > span { border-color: #a34b42; color: #ffe0dc; background: #301916ed; }
+.grid-overlay { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
+.grid-overlay rect { fill: #f1a3420a; stroke: #ffad52b8; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .preview-empty { max-width: min(410px, 90%); display: flex; flex-direction: column; align-items: center; gap: 11px; color: #7b9cc3; text-align: center; }
 .preview-empty p { margin: 0; color: #c5cbd3; font-size: 13px; font-weight: 550; }
 .preview-empty small { max-width: 330px; color: #9299a4; font-size: 11.5px; line-height: 1.6; overflow-wrap: anywhere; }
@@ -303,6 +306,19 @@ input[type="range"] { accent-color: var(--blue); caret-color: var(--blue); }
 .timeline-slider:disabled { cursor: not-allowed; opacity: .42; }
 .frame-counter, .time-counter { flex: 0 0 auto; color: #a8afb9; font-size: 11px; white-space: nowrap; }
 .time-counter { min-width: 68px; text-align: right; }
+.timeline-mark-actions { display: flex; flex: 0 0 auto; gap: 4px; }
+.timeline-mark-button {
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid #393d44;
+  border-radius: 4px;
+  color: #c6cbd2;
+  background: #23252a;
+  font-size: 10.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.timeline-mark-button:hover { border-color: #4e79ac; color: #eef5ff; background: #26313e; }
 
 .settings-header { height: 36px; flex: 0 0 36px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid var(--line-soft); }
 .settings-header h2 { margin: 0; color: #e1e4e9; font-size: 12px; font-weight: 620; }
