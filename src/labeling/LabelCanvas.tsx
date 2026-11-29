@@ -1,5 +1,5 @@
-import { useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
-import { ArrowLeft, ArrowRight, Ban, Check, CheckCircle2, Crosshair, Eye, EyeOff, FileImage, LoaderCircle, Lock, Maximize2, Trash2, Unlock, ZoomIn, ZoomOut } from "lucide-react";
+import { useState, type CSSProperties, type PointerEvent, type RefObject } from "react";
+import { ArrowLeft, ArrowRight, Ban, Check, CheckCircle2, CircleHelp, Crosshair, Eye, EyeOff, FileImage, LoaderCircle, Lock, Maximize2, Trash2, Unlock, X, ZoomIn, ZoomOut } from "lucide-react";
 import { clamp, type Point, type ResizeHandle } from "./geometry";
 import { classColor, classNameFor, imageName, MAX_ZOOM, MIN_ZOOM, ZOOM_STEP, type Annotation, type Gesture, type LabelImage, type LabelPreview, type SaveState, type Tool } from "./types";
 
@@ -24,6 +24,8 @@ type Props = {
   onToggleBoxLabels: () => void;
   showCrosshair: boolean;
   onToggleCrosshair: () => void;
+  showShortcuts: boolean;
+  onToggleShortcuts: () => void;
   pan: Point;
   onZoomAt: (nextZoom: number) => void;
   onFitView: () => void;
@@ -52,8 +54,27 @@ type Props = {
   onPointerMove: (event: PointerEvent<SVGSVGElement>) => void;
   onPointerUp: (event: PointerEvent<SVGSVGElement>) => void;
   onPointerCancel: () => void;
-  onCanvasKeyDown: (event: KeyboardEvent<SVGSVGElement>) => void;
 };
+
+const SHORTCUT_ROWS: readonly [string, string][] = [
+  ["A / D", "Ảnh trước / sau"],
+  ["N", "Ảnh chưa xong kế tiếp"],
+  ["Enter", "Duyệt ảnh và sang kế tiếp"],
+  ["E", "Xác nhận ảnh trống"],
+  ["V", "Chọn / sửa"],
+  ["W", "Vẽ lớp gần nhất"],
+  ["1–9 / chữ đầu", "Chọn hoặc đổi lớp"],
+  ["H", "Ẩn / hiện nhãn box"],
+  ["Mũi tên / Shift", "Dịch box 1 / 10 px"],
+  ["Alt + Mũi tên", "Chỉnh cỡ box"],
+  ["Delete / Backspace", "Xóa box đang chọn"],
+  ["Shift + Delete", "Xóa ảnh vào Thùng rác"],
+  ["Ctrl + Z / Y", "Hoàn tác / Làm lại"],
+  ["+ / - / 0", "Phóng to / Thu nhỏ / Vừa khung"],
+  ["Space / Chuột phải", "Kéo ảnh"],
+  ["Ctrl + S / O / N", "Lưu / Mở / Dự án mới"],
+  ["?", "Bảng phím tắt"],
+];
 
 export function LabelCanvas({
   image,
@@ -74,6 +95,8 @@ export function LabelCanvas({
   onToggleBoxLabels,
   showCrosshair,
   onToggleCrosshair,
+  showShortcuts,
+  onToggleShortcuts,
   pan,
   onZoomAt,
   onFitView,
@@ -102,7 +125,6 @@ export function LabelCanvas({
   onPointerMove,
   onPointerUp,
   onPointerCancel,
-  onCanvasKeyDown,
 }: Props) {
   const [cursorPoint, setCursorPoint] = useState<Point | null>(null);
 
@@ -156,6 +178,7 @@ export function LabelCanvas({
           <button type="button" className="label-icon-button" aria-label="Phóng to" title="Phóng to (+, lăn chuột)" disabled={zoom >= MAX_ZOOM} onClick={() => onZoomAt(zoom * ZOOM_STEP)}><ZoomIn size={14} /></button>
           <button type="button" className="label-icon-button" aria-label="Vừa khung" title="Vừa khung (0)" onClick={onFitView}><Maximize2 size={14} /></button>
           <button type="button" className={`label-icon-button${zoomLocked ? " active" : ""}`} aria-label="Khóa zoom khi chuyển ảnh" title={zoomLocked ? "Đang khóa zoom khi chuyển ảnh" : "Khóa zoom khi chuyển ảnh"} aria-pressed={zoomLocked} onClick={onToggleZoomLock}>{zoomLocked ? <Lock size={13} /> : <Unlock size={13} />}</button>
+          <button type="button" className={`label-icon-button${showShortcuts ? " active" : ""}`} aria-label="Phím tắt" title="Phím tắt (?)" aria-pressed={showShortcuts} onClick={onToggleShortcuts}><CircleHelp size={14} /></button>
         </div>
       </div>
 
@@ -177,7 +200,6 @@ export function LabelCanvas({
               onPointerUp={onPointerUp}
               onPointerLeave={() => setCursorPoint(null)}
               onPointerCancel={onPointerCancel}
-              onKeyDown={onCanvasKeyDown}
             >
               {visibleAnnotations.map((annotation, index) => {
                 const color = classColor(annotation.class_id);
@@ -238,6 +260,26 @@ export function LabelCanvas({
           </div>
         )}
         {sizeMismatch && <div className="label-canvas-warning" role="alert">Kích thước ảnh trên đĩa đã đổi từ {image.width} × {image.height} sang {preview?.width} × {preview?.height}. Box cũ được giữ nguyên nhưng tạm khóa để tránh lệch tọa độ. Hãy dùng ảnh đã trích xuất ban đầu.</div>}
+        {showShortcuts && (
+          <div className="label-shortcuts-backdrop" onClick={onToggleShortcuts}>
+            <div className="label-shortcuts-dialog" role="dialog" aria-label="Phím tắt" onClick={(event) => event.stopPropagation()}>
+              <header>
+                <strong>Phím tắt</strong>
+                <button type="button" className="label-icon-button" aria-label="Đóng" onClick={onToggleShortcuts}><X size={14} /></button>
+              </header>
+              <table>
+                <tbody>
+                  {SHORTCUT_ROWS.map(([shortcut, action]) => (
+                    <tr key={shortcut}>
+                      <th><kbd>{shortcut}</kbd></th>
+                      <td>{action}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="label-canvas-footer">

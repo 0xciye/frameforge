@@ -20,7 +20,7 @@ export type FilterableImage<
 
 export type ImageFilter = "all" | "todo" | "reviewed" | "pending" | "empty_pending" | `class:${number}`;
 
-export const NAVIGATION_KEYS = new Set(["a", "d", "n", "h"]);
+export const NAVIGATION_KEYS = new Set(["a", "d", "n", "v", "w", "h", "e"]);
 
 export function liveAnnotations<A extends FilterableAnnotation>(image: FilterableImage<A>): A[] {
   return (image.annotations ?? []).filter((annotation) => annotation.review_status !== "rejected");

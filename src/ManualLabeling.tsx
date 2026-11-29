@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { confirm, open } from "@tauri-apps/plugin-dialog";
 import {
@@ -121,6 +121,8 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
   const [bulkReviewMessage, setBulkReviewMessage] = useState<string | null>(null);
   const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>({ kind: "select" });
+  const [lastDrawClassId, setLastDrawClassId] = useState(0);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [preview, setPreview] = useState<LabelPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -837,9 +839,35 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
     if (!active) return;
     if (event.defaultPrevented) return;
     const target = (event.target instanceof Element ? event.target : document.body) as HTMLElement;
+    if (showShortcuts && event.key === "Escape") {
+      event.preventDefault();
+      setShowShortcuts(false);
+      return;
+    }
     if (target.closest("input, textarea, select, [contenteditable='true'], [role='dialog']")) return;
     const command = event.metaKey || event.ctrlKey;
     const key = event.key.toLocaleLowerCase("vi-VN");
+    if (!command && !event.altKey && event.key === "?") {
+      event.preventDefault();
+      setShowShortcuts((current) => !current);
+      return;
+    }
+    if (!command && !gesture && selectedAnnotation && preview && canEdit && event.key.startsWith("Arrow")) {
+      const delta = event.shiftKey ? 10 : 1;
+      const dx = event.key === "ArrowLeft" ? -delta : event.key === "ArrowRight" ? delta : 0;
+      const dy = event.key === "ArrowUp" ? -delta : event.key === "ArrowDown" ? delta : 0;
+      if (dx || dy) {
+        event.preventDefault();
+        const updated = event.altKey
+          ? resizeBox(selectedAnnotation, dx < 0 ? "w" : dx > 0 ? "e" : dy < 0 ? "n" : "s", {
+            x: dx < 0 ? selectedAnnotation.x_min + dx : selectedAnnotation.x_max + dx,
+            y: dy < 0 ? selectedAnnotation.y_min + dy : selectedAnnotation.y_max + dy,
+          }, preview.width, preview.height)
+          : moveBox(selectedAnnotation, { x: 0, y: 0 }, { x: dx, y: dy }, preview.width, preview.height);
+        commit(annotations.map((annotation) => annotation.id === updated.id ? updated : annotation));
+        return;
+      }
+    }
     if (!command && !event.altKey && !gesture && (key === "d" || event.key === "PageDown")) {
       event.preventDefault();
       stepImage(1);
@@ -875,6 +903,31 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
       setShowBoxLabels((current) => !current);
       return;
     }
+    if (!command && !event.altKey && !gesture && key === "v") {
+      event.preventDefault();
+      setCurrentGesture(null);
+      setTool({ kind: "select" });
+      return;
+    }
+    if (!command && !event.altKey && !gesture && key === "w") {
+      if (!canEdit || classes.length === 0) return;
+      event.preventDefault();
+      const classId = lastDrawClassId < classes.length ? lastDrawClassId : 0;
+      setSelectedAnnotationId(null);
+      setCurrentGesture(null);
+      setLastDrawClassId(classId);
+      setTool({ kind: "draw", classId });
+      return;
+    }
+    if (!command && !event.altKey && !gesture && key === "e") {
+      // Confirm pending empty-image candidate only when preview is loaded and fingerprint matches.
+      if (!canEdit || !preview?.image_fingerprint || pendingNegativeCandidates.length !== 1 || activeAnnotations.length > 0 || reviewingCandidateId !== null) return;
+      const candidate = pendingNegativeCandidates[0];
+      if (preview.image_fingerprint !== candidate.image_fingerprint) return;
+      event.preventDefault();
+      void reviewCandidate(candidate, "confirmed_negative");
+      return;
+    }
     if (!command && !event.altKey && !gesture && event.key === "Enter") {
       event.preventDefault();
       if (image && image.status !== "reviewed") {
@@ -895,7 +948,8 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
     } else if (event.key === "Delete" && event.shiftKey) {
       event.preventDefault();
       void deleteCurrentImage();
-    } else if (event.key === "Delete") {
+    } else if (event.key === "Delete" || event.key === "Backspace") {
+      if (!selectedAnnotation) return;
       event.preventDefault();
       deleteSelected();
     } else if (event.key === "Escape") {
@@ -909,28 +963,13 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
         if (selectedAnnotation.class_id !== classId) changeClass(selectedAnnotation, classId);
       } else {
         setCurrentGesture(null);
+        setLastDrawClassId(classId);
         setTool({ kind: "draw", classId });
       }
     }
   }
 
   useLabelShortcuts({ active, onKeyDown, onSpaceHeldChange: setSpaceHeld });
-
-  function onCanvasKeyDown(event: KeyboardEvent<SVGSVGElement>) {
-    if (!selectedAnnotation || !preview || !canEdit || !event.key.startsWith("Arrow")) return;
-    const delta = event.shiftKey ? 10 : 1;
-    const dx = event.key === "ArrowLeft" ? -delta : event.key === "ArrowRight" ? delta : 0;
-    const dy = event.key === "ArrowUp" ? -delta : event.key === "ArrowDown" ? delta : 0;
-    if (!dx && !dy) return;
-    event.preventDefault();
-    const updated = event.altKey
-      ? resizeBox(selectedAnnotation, dx < 0 ? "w" : dx > 0 ? "e" : dy < 0 ? "n" : "s", {
-        x: dx < 0 ? selectedAnnotation.x_min + dx : selectedAnnotation.x_max + dx,
-        y: dy < 0 ? selectedAnnotation.y_min + dy : selectedAnnotation.y_max + dy,
-      }, preview.width, preview.height)
-      : moveBox(selectedAnnotation, { x: 0, y: 0 }, { x: dx, y: dy }, preview.width, preview.height);
-    commit(annotations.map((annotation) => annotation.id === updated.id ? updated : annotation));
-  }
 
   function markReviewed() {
     if (!image || !canEdit || (image.status !== "reviewed" && (pendingSuggestions.length > 0 || pendingNegativeCandidates.length > 0))) return;
@@ -1124,6 +1163,8 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
         onToggleBoxLabels={() => setShowBoxLabels((current) => !current)}
         showCrosshair={showCrosshair}
         onToggleCrosshair={() => setShowCrosshair((current) => !current)}
+        showShortcuts={showShortcuts}
+        onToggleShortcuts={() => setShowShortcuts((current) => !current)}
         pan={pan}
         onZoomAt={(nextZoom) => zoomAt(nextZoom)}
         onFitView={fitView}
@@ -1152,7 +1193,6 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={() => setCurrentGesture(null)}
-        onCanvasKeyDown={onCanvasKeyDown}
       />
 
       <aside className="panel label-inspector-panel">
@@ -1170,7 +1210,7 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
                 className={`label-class-tool${tool.kind === "draw" && tool.classId === classId ? " active" : ""}`}
                 aria-pressed={tool.kind === "draw" && tool.classId === classId}
                 disabled={!canEdit}
-                onClick={() => { setSelectedAnnotationId(null); setTool({ kind: "draw", classId }); }}
+                onClick={() => { setSelectedAnnotationId(null); setLastDrawClassId(classId); setTool({ kind: "draw", classId }); }}
               >
                 <span className="label-class-swatch" style={{ backgroundColor: classColor(classId) }} />
                 <span><strong>{classNameFor(classes, classId)}</strong>{shortcutLabel(classId) && <small>Phím {shortcutLabel(classId)}</small>}</span>

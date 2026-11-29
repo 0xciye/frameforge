@@ -1428,6 +1428,38 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     return Math.min(100, Math.round(((completedSources + sourceFraction) / progress.source_total) * 100));
   }, [progress]);
 
+  const appShortcutRef = useRef({
+    saveProject: () => { void saveProject(); },
+    openProject: () => { void openProject(); },
+    createProject: () => { void createProject(); },
+  });
+  appShortcutRef.current = {
+    saveProject: () => { void saveProject(); },
+    openProject: () => { void openProject(); },
+    createProject: () => { void createProject(); },
+  };
+
+  useEffect(() => {
+    const onGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      const target = (event.target instanceof Element ? event.target : document.body) as HTMLElement;
+      if (target.closest("input, textarea, select, [contenteditable='true'], [role='dialog']")) return;
+      const key = event.key.toLowerCase();
+      if (key === "s") {
+        event.preventDefault();
+        appShortcutRef.current.saveProject();
+      } else if (key === "o") {
+        event.preventDefault();
+        appShortcutRef.current.openProject();
+      } else if (key === "n") {
+        event.preventDefault();
+        appShortcutRef.current.createProject();
+      }
+    };
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown);
+  }, []);
+
   return (
     <main className="app-shell">
       <header className="topbar">
