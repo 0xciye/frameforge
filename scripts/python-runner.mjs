@@ -4,11 +4,9 @@ import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const localPython = process.platform === "win32"
-  ? join(root, ".venv", "Scripts", "python.exe")
-  : join(root, ".venv", "bin", "python");
+const localPython = join(root, ".venv", "Scripts", "python.exe");
 const override = process.env.FRAMEFORGE_PYTHON;
-const command = override || (existsSync(localPython) ? localPython : (process.platform === "win32" ? "python" : "python3"));
+const command = override || (existsSync(localPython) ? localPython : "python");
 const result = spawnSync(command, process.argv.slice(2), { cwd: root, stdio: "inherit" });
 
 if (result.error) {

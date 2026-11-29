@@ -119,11 +119,12 @@ def register_annotation_checkpoint(tmp_path: Path) -> Path:
     output_dir = tmp_path / "output" / "imported" / "run"
     weights = output_dir / "weights"
     weights.mkdir(parents=True)
-    checkpoint = weights / "best.pt"
-    checkpoint.write_bytes(b"verified checkpoint fixture")
+    checkpoint = weights / "model.onnx"
+    checkpoint.write_bytes(b"verified model fixture")
     digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
     models._persist_run({
         "run_id": "run-annotation-fixture",
+        "format": "onnx",
         "source": "frameforge_import",
         "checkpoint_trusted": True,
         "queue_id": "queue-annotation-fixture",

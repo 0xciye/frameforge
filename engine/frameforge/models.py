@@ -1,55 +1,24 @@
-"""Trusted Ultralytics YOLO detection checkpoint import, registry, and inference runtime capabilities."""
+"""Trusted import and registry of Ultralytics YOLO detection models exported to ONNX."""
 
 from __future__ import annotations
 
 import hashlib
 import importlib.metadata
-import importlib.util
 import json
 import os
 import platform
-import re
 import shutil
 import sqlite3
-import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import yaml
-
 
 IMAGE_EXTENSIONS = {".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
-MAX_IMAGE_SIZE = 2048
 MAX_IMPORTED_CHECKPOINT_BYTES = 2 * 1024 * 1024 * 1024
-MAX_CHECKPOINT_RUN_METADATA_BYTES = 2 * 1024 * 1024
-# Supported Ultralytics YOLO detection families: YOLOv8, YOLO11 and YOLO26, scales n/s/m/l/x.
-_YOLO_CONFIG = re.compile(r"^(yolo(?:v8|11|26))([nsmlx]?)((?:-[a-z0-9]+)*)$")
-_UNSUPPORTED_VARIANTS = ("world", "yoloe", "rtdetr", "-seg", "-pose", "-obb", "-cls")
-
-
-def yolo_architecture(model_config: Any) -> tuple[str, str]:
-    """Return the architecture id (``yolov8s``) and label (``YOLOv8s``) of a YOLO detection checkpoint."""
-    if not isinstance(model_config, dict):
-        raise ValueError("Không xác định được kiến trúc trong checkpoint.")
-    stem = Path(str(model_config.get("yaml_file", ""))).stem.casefold()
-    match = _YOLO_CONFIG.match(stem)
-    if not match or any(variant in stem for variant in _UNSUPPORTED_VARIANTS):
-        raise ValueError(
-            "Chỉ hỗ trợ model detection YOLOv8, YOLO11 và YOLO26."
-        )
-    family, scale, suffix = match.groups()
-    configured_scale = model_config.get("scale")
-    if not scale and isinstance(configured_scale, str) and re.fullmatch(r"[nsmlx]", configured_scale):
-        scale = configured_scale
-    architecture = family + scale + suffix
-    label = ("YOLOv" + family[5:] if family.startswith("yolov") else "YOLO" + family[4:]) + scale + suffix
-    return architecture, label
-
-
-def _is_yolo_architecture(value: Any) -> bool:
-    return isinstance(value, str) and _YOLO_CONFIG.match(value) is not None
+MODEL_SUFFIX = ".onnx"
+MODEL_FORMAT = "onnx"
 
 
 def _now() -> str:
@@ -60,11 +29,7 @@ def _default_app_data_dir() -> Path:
     configured = os.environ.get("FRAMEFORGE_APP_DATA")
     if configured:
         return Path(configured).expanduser().resolve()
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "com.frameforge.desktop"
-    if os.name == "nt":
-        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "com.frameforge.desktop"
-    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "frameforge"
+    return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "com.frameforge.desktop"
 
 
 def _model_root() -> Path:
@@ -137,47 +102,13 @@ def _sha256_file(path: Path, max_bytes: Optional[int] = None) -> str:
     return digest.hexdigest()
 
 
-def _valid_imgsz(value: Any) -> Optional[int]:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int) and 1 <= value <= MAX_IMAGE_SIZE:
-        return value
-    if isinstance(value, (list, tuple)) and len(value) == 2:
-        height, width = value
-        if (
-            isinstance(height, int) and not isinstance(height, bool)
-            and isinstance(width, int) and not isinstance(width, bool)
-            and height == width and 1 <= height <= MAX_IMAGE_SIZE
-        ):
-            return height
-    return None
-
-
-def _checkpoint_imgsz(model: Any, checkpoint: Path) -> tuple[int, str, Optional[str]]:
-    overrides = getattr(model, "overrides", {})
-    checkpoint_imgsz = _valid_imgsz(overrides.get("imgsz")) if isinstance(overrides, dict) else None
-    if checkpoint_imgsz is not None:
-        return checkpoint_imgsz, "checkpoint_metadata", None
-
-    run_dir = checkpoint.parent.parent if checkpoint.parent.name.casefold() == "weights" else checkpoint.parent
-    args_path = run_dir / "args.yaml"
-    try:
-        if args_path.is_symlink() or not args_path.is_file() or args_path.stat().st_size > MAX_CHECKPOINT_RUN_METADATA_BYTES:
-            raise ValueError("args.yaml absent or exceeds metadata limit")
-        config = yaml.safe_load(args_path.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeError, yaml.YAMLError, ValueError):
-        config = None
-    run_imgsz = _valid_imgsz(config.get("imgsz")) if isinstance(config, dict) else None
-    if run_imgsz is not None:
-        return run_imgsz, "run_args_yaml", str(args_path)
-    return 640, "ultralytics_default", None
-
-
 def _is_trusted_model_record(record: Dict[str, Any], checkpoint: Path) -> bool:
-    """Accept only managed YOLO detection checkpoints imported through the trust flow."""
+    """Accept only managed ONNX detection models imported through the trust flow."""
     if record.get("source") == "external_discovery" or record.get("checkpoint_trusted") is False:
         return False
-    if not _is_yolo_architecture(record.get("architecture")) or record.get("task") != "detect":
+    if record.get("format") != MODEL_FORMAT or record.get("task") != "detect":
+        return False
+    if checkpoint.suffix.casefold() != MODEL_SUFFIX:
         return False
     if not record.get("queue_id") or record.get("status") not in {"completed", "cancelled"}:
         return False
@@ -255,78 +186,44 @@ def _package_version(name: str) -> Optional[str]:
 
 
 def inference_capabilities() -> Dict[str, Any]:
-    """Report installed inference support and the compute backend PyTorch actually exposes."""
-    missing = [name for name in ("torch", "ultralytics") if importlib.util.find_spec(name) is None]
+    """Report whether GPU inference is possible. Auto label runs only on the GPU (DirectML), never on the CPU."""
+    from frameforge.onnx_detector import GPU_DEVICE, GPU_PROVIDER, NO_GPU_MESSAGE, available_providers
+
+    providers = available_providers()
+    gpu = GPU_PROVIDER in providers
     result: Dict[str, Any] = {
-        "available": not missing,
-        "missing_packages": missing,
+        "available": gpu,
+        "missing_packages": [] if providers else ["onnxruntime-directml"],
         "install_command": 'python -m pip install -e "engine[inference]"',
         "python_version": platform.python_version(),
-        "torch_version": _package_version("torch"),
-        "ultralytics_version": _package_version("ultralytics"),
-        "devices": {"cpu": True, "mps": False, "cuda": False},
-        "preferred_device": "cpu",
+        "onnxruntime_version": _package_version("onnxruntime-directml"),
+        "providers": providers,
+        "devices": {GPU_DEVICE: gpu},
+        "preferred_device": GPU_DEVICE if gpu else None,
     }
-    if "torch" not in missing:
-        try:
-            import torch
-
-            mps = getattr(torch.backends, "mps", None)
-            mps_available = bool(mps and mps.is_available())
-            cuda_available = bool(torch.cuda.is_available())
-            result["devices"] = {"cpu": True, "mps": mps_available, "cuda": cuda_available}
-            if mps_available:
-                result["preferred_device"] = "mps"
-            elif cuda_available:
-                result["preferred_device"] = "cuda:0"
-        except Exception as error:
-            result["torch_error"] = str(error)
-            result["available"] = False
-            result["missing_packages"].append("torch (không nạp được)")
+    if providers and not gpu:
+        result["gpu_error"] = NO_GPU_MESSAGE
     return result
 
 
-def _class_names(value: Any) -> List[str]:
-    if isinstance(value, list):
-        names = value
-    elif isinstance(value, dict):
-        try:
-            indexed = {int(key): name for key, name in value.items()}
-        except (TypeError, ValueError) as error:
-            raise ValueError("Tên class trong checkpoint phải dùng ID số nguyên liên tục từ 0.") from error
-        if sorted(indexed) != list(range(len(indexed))):
-            raise ValueError("ID class trong checkpoint phải liên tục từ 0.")
-        names = [indexed[index] for index in range(len(indexed))]
-    else:
-        raise ValueError("Checkpoint thiếu danh sách names của class.")
-    if not names or any(not isinstance(name, str) or not name.strip() for name in names):
-        raise ValueError("Danh sách names trong checkpoint phải có ít nhất một tên class hợp lệ.")
-    normalized = [name.strip() for name in names]
-    if len({name.casefold() for name in normalized}) != len(normalized):
-        raise ValueError("Tên class trong checkpoint bị trùng nhau.")
-    return normalized
-
-
 def import_yolo_checkpoint(path_value: str, trust_source: Any) -> Dict[str, Any]:
-    """Validate and copy a user-trusted Ultralytics YOLO detection checkpoint into FrameForge."""
+    """Validate and copy a user-trusted Ultralytics YOLO detection model (`.onnx`) into FrameForge."""
+    from frameforge.onnx_detector import inspect_model
+
     if trust_source is not True:
-        raise ValueError("Hãy xác nhận bạn tin cậy nguồn checkpoint trước khi nạp tệp `.pt`.")
+        raise ValueError("Hãy xác nhận bạn tin cậy nguồn model trước khi nạp tệp `.onnx`.")
     if not isinstance(path_value, str) or not path_value:
-        raise ValueError("Chọn tệp checkpoint YOLO `.pt`.")
+        raise ValueError("Chọn tệp model YOLO `.onnx`.")
     try:
         source = Path(path_value).expanduser().resolve(strict=True)
     except (OSError, ValueError) as error:
-        raise ValueError("Không tìm thấy checkpoint đã chọn.") from error
-    if not source.is_file() or source.suffix.casefold() != ".pt":
-        raise ValueError("Chỉ nhận checkpoint YOLO detection dạng `.pt`.")
+        raise ValueError("Không tìm thấy model đã chọn.") from error
+    if not source.is_file() or source.suffix.casefold() != MODEL_SUFFIX:
+        raise ValueError("Chỉ nhận model YOLO detection dạng `.onnx` (xuất từ Ultralytics).")
     source_size = source.stat().st_size
     if source_size <= 0 or source_size > MAX_IMPORTED_CHECKPOINT_BYTES:
-        raise ValueError("Checkpoint phải có kích thước lớn hơn 0 và không vượt quá 2 GiB.")
+        raise ValueError("Model phải có kích thước lớn hơn 0 và không vượt quá 2 GiB.")
     source_sha256 = _sha256_file(source, MAX_IMPORTED_CHECKPOINT_BYTES)
-    try:
-        from ultralytics import YOLO
-    except ImportError as error:
-        raise RuntimeError("Import checkpoint cần PyTorch và Ultralytics trong Python engine.") from error
     run_id = str(uuid.uuid4())
     display_name = "".join(character for character in source.name if character.isprintable()).strip()[:120]
     import_root = _model_root() / "imported"
@@ -334,8 +231,8 @@ def import_yolo_checkpoint(path_value: str, trust_source: Any) -> Dict[str, Any]
     run_dir = import_root / run_id
     weights_dir = run_dir / "weights"
     weights_dir.mkdir(parents=True, mode=0o700)
-    temporary = weights_dir / (".best-{0}.partial.pt".format(uuid.uuid4().hex))
-    checkpoint = weights_dir / "best.pt"
+    temporary = weights_dir / (".model-{0}.partial.onnx".format(uuid.uuid4().hex))
+    checkpoint = weights_dir / "model.onnx"
     try:
         with source.open("rb") as input_stream, temporary.open("xb") as output_stream:
             copied_digest = hashlib.sha256()
@@ -343,7 +240,7 @@ def import_yolo_checkpoint(path_value: str, trust_source: Any) -> Dict[str, Any]
             for block in iter(lambda: input_stream.read(1024 * 1024), b""):
                 copied_size += len(block)
                 if copied_size > MAX_IMPORTED_CHECKPOINT_BYTES:
-                    raise ValueError("Checkpoint vượt quá giới hạn 2 GiB trong khi sao chép.")
+                    raise ValueError("Model vượt quá giới hạn 2 GiB trong khi sao chép.")
                 copied_digest.update(block)
                 output_stream.write(block)
         os.chmod(temporary, 0o600)
@@ -352,22 +249,14 @@ def import_yolo_checkpoint(path_value: str, trust_source: Any) -> Dict[str, Any]
             or copied_digest.hexdigest() != source_sha256
             or _sha256_file(source, MAX_IMPORTED_CHECKPOINT_BYTES) != source_sha256
         ):
-            raise ValueError("Checksum nguồn hoặc bản sao checkpoint không khớp.")
+            raise ValueError("Checksum nguồn hoặc bản sao model không khớp.")
 
-        try:
-            model = YOLO(str(temporary))
-        except Exception as error:
-            raise ValueError("Không nạp được checkpoint đã xác nhận tin cậy: {0}".format(error)) from error
-
-        if getattr(model, "task", None) != "detect":
-            raise ValueError("Checkpoint chỉ hỗ trợ task object detection.")
-        architecture, model_label = yolo_architecture(getattr(getattr(model, "model", None), "yaml", None))
-        class_names = _class_names(getattr(model, "names", None))
+        info = inspect_model(temporary)
 
         if _sha256_file(temporary, MAX_IMPORTED_CHECKPOINT_BYTES) != source_sha256:
-            raise ValueError("Bản sao checkpoint thay đổi trong khi xác minh; hãy nhập lại tệp.")
+            raise ValueError("Bản sao model thay đổi trong khi xác minh; hãy nhập lại tệp.")
         os.replace(temporary, checkpoint)
-        requested_imgsz, imgsz_source, imgsz_source_path = _checkpoint_imgsz(model, source)
+        imgsz = max(info.input_height, info.input_width)
         now = _now()
         record = {
             "run_id": run_id,
@@ -378,17 +267,21 @@ def import_yolo_checkpoint(path_value: str, trust_source: Any) -> Dict[str, Any]
             "imported_at": now,
             "completed_at": now,
             "status": "completed",
-            "model": model_label,
-            "architecture": architecture,
+            "format": MODEL_FORMAT,
+            "model": info.model_label,
+            "architecture": info.architecture,
             "task": "detect",
-            "display_name": display_name or model_label,
-            "requested_imgsz": requested_imgsz,
-            "effective_imgsz": requested_imgsz,
-            "imgsz_source": imgsz_source,
-            "imgsz_source_path": imgsz_source_path,
-            "base_model": "external checkpoint",
+            "display_name": display_name or info.model_label,
+            "requested_imgsz": imgsz,
+            "effective_imgsz": imgsz,
+            "input_height": info.input_height,
+            "input_width": info.input_width,
+            "end2end": info.end2end,
+            "imgsz_source": "onnx_input_shape",
+            "exporter_version": info.ultralytics_version,
+            "base_model": "external model",
             "parent_model_id": None,
-            "class_names": class_names,
+            "class_names": info.class_names,
             "output_dir": str(run_dir),
             "checkpoint_path": str(checkpoint),
             "best_checkpoint": str(checkpoint),
@@ -408,12 +301,12 @@ def import_yolo_checkpoint(path_value: str, trust_source: Any) -> Dict[str, Any]
         "run_id": run_id,
         "checkpoint_path": str(checkpoint),
         "checkpoint_sha256": source_sha256,
-        "class_names": class_names,
-        "architecture": architecture,
-        "model": model_label,
-        "display_name": display_name or model_label,
-        "requested_imgsz": requested_imgsz,
-        "imgsz_source": imgsz_source,
+        "class_names": info.class_names,
+        "architecture": info.architecture,
+        "model": info.model_label,
+        "display_name": display_name or info.model_label,
+        "requested_imgsz": imgsz,
+        "imgsz_source": "onnx_input_shape",
     }
 
 
@@ -432,6 +325,8 @@ def list_models() -> Dict[str, Any]:
             record = json.loads(row["record_json"])
         except json.JSONDecodeError:
             continue
+        if record.get("format") != MODEL_FORMAT:
+            continue  # records of the removed PyTorch `.pt` import are not shown
         path_value = record.get("checkpoint_path")
         checkpoint = Path(path_value) if isinstance(path_value, str) else None
         exists = bool(checkpoint and checkpoint.is_file())
@@ -460,7 +355,7 @@ def list_models() -> Dict[str, Any]:
 def delete_model(run_id: Any) -> Dict[str, Any]:
     """Remove an imported checkpoint from the registry and delete FrameForge's copy of it.
 
-    Only FrameForge's own copy under the model folder is deleted; the user's original .pt is untouched.
+    Only FrameForge's own copy under the model folder is deleted; the user's original file is untouched.
     Boxes suggested by the model keep their provenance (run id and checksum) and stay valid for export.
     """
     if not isinstance(run_id, str) or not run_id or len(run_id) > 128:

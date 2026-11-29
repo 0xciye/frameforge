@@ -1,13 +1,10 @@
 """Delete images from a project together with their files: the image and its label JSON go to the
-system trash (Recycle Bin on Windows, ~/.Trash on macOS), so a mistaken delete can be undone there."""
+Windows Recycle Bin, so a mistaken delete can be undone there."""
 
 from __future__ import annotations
 
 import os
-import shutil
 import sqlite3
-import sys
-import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
@@ -43,26 +40,13 @@ def _windows_trash(paths: List[Path]) -> None:
         raise OSError("Không chuyển được tệp vào Thùng rác (mã {0}).".format(result))
 
 
-def _home_trash(paths: List[Path]) -> None:
-    trash = Path.home() / ".Trash"
-    trash.mkdir(exist_ok=True)
-    for path in paths:
-        target = trash / path.name
-        if target.exists():
-            target = trash / "{0} {1}{2}".format(path.stem, time.strftime("%H.%M.%S"), path.suffix)
-        shutil.move(str(path), str(target))
-
-
 def move_to_trash(paths: List[Path]) -> None:
     existing = [path for path in paths if path.exists()]
     if not existing:
         return
-    if os.name == "nt":
-        _windows_trash(existing)
-    elif sys.platform == "darwin":
-        _home_trash(existing)
-    else:
-        raise OSError("Hệ điều hành này chưa hỗ trợ xóa vào Thùng rác.")
+    if os.name != "nt":
+        raise OSError("FrameForge chỉ hỗ trợ xóa vào Thùng rác trên Windows.")
+    _windows_trash(existing)
 
 
 def delete_images(

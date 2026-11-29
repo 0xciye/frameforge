@@ -7,39 +7,37 @@
 | Tauri 2 + React/TypeScript workspace | IMPLEMENTED | Giao diện tiếng Việt theo ảnh tham chiếu |
 | Phạm vi pipeline | IMPLEMENTED | Chỉ còn nhập model → nhập ảnh/video → model gắn nhãn → người dùng duyệt/gán lại → lưu dataset. Training, fine-tune, evaluation, Champion/Challenger, lineage/replay dataset, Smart Folder Discovery và ONNX inspect đã gỡ khỏi UI, Tauri allowlist và engine. |
 | Windows portable không phụ thuộc localhost | TESTED_WINDOWS_LOCAL | `pnpm build:portable` build app với Tauri custom protocol, bundle frontend và engine; mở executable thành cửa sổ `FrameForge`, không có server nghe cổng 1420. Chưa kiểm tra trên máy sạch hoặc GPU/DirectML. |
-| Python JSON-lines IPC | TESTED_MACOS | Bản app bundle hiện tại chuyển từ `Đang kết nối` sang `Engine sẵn sàng`; health JSON-lines trực tiếp trả `status: ok` |
-| Nhập media, metadata, preview, timeline | TESTED_MACOS | Dialog, kéo thả, OpenCV đọc ảnh/video thật; video tối đa 3840×2160; seek bằng tác vụ nền |
-| Exact Center Crop, preview overlay | TESTED_MACOS | Preview dùng frame nguồn tối đa FHD và vẽ khung cam liền nét 320×320 tại tọa độ nguồn x=800, y=380 trên fixture 1920×1080 |
+| Python JSON-lines IPC | TESTED_WINDOWS_LOCAL | Cửa sổ Tauri dev trên Windows báo engine sẵn sàng (2026-11-18); `test_commands.py` kiểm tra giao thức JSON-lines và tập command khớp với allowlist Rust |
+| Nhập media, metadata, preview, timeline | TESTED_ENGINE | Dialog, kéo thả, OpenCV đọc ảnh/video thật; video tối đa 3840×2160 (fixture 4K đọc và trích đúng pixel trên Windows); seek bằng tác vụ nền. Chưa click-through lại UI trên Windows sau rework |
+| Exact Center Crop, preview overlay | IMPLEMENTED | Preview dùng frame nguồn và vẽ khung cam liền nét theo pixel nguồn; engine test kiểm tra tọa độ crop. Chưa kiểm tra overlay bằng mắt trên Windows |
 | Trích frame, lọc crop, letterbox/grid, JPG/PNG | TESTED_ENGINE | Fixture video; blur và độ khác biệt tính trên crop nguồn; crop liên tiếp gần giống gộp nhóm, chỉ ghi crop nét nhất (`test_cleanup.py`). |
 | Tab Lọc ảnh (`find_similar_images`) | TESTED_WINDOWS_LOCAL | Nhóm ảnh liên tiếp, giữ ảnh nét nhất, bảo vệ ảnh có nhãn/đã review, liệt kê ảnh mờ. Đã quét và đổi Giữ/Bỏ trong bản debug Windows với dự án mẫu; chưa thử chuyển ảnh vào Thùng rác từ UI. |
 | Dự án SQLite `.ffproj` | TESTED_ENGINE | Create/save/load; schema v1/v2/v3 migrate lên v4 khi ghi; annotation và negative candidate AI lưu provenance/fingerprint; autosave bảo toàn provenance |
 | Migration ngưỡng dHash project/session | TESTED_ENGINE | Giá trị legacy 5 chuyển về 1 một lần; version marker giữ lựa chọn mới; `extraction_settings` của ảnh không đổi |
-| YOLO detection inference adapter | TESTED_ENGINE | Chỉ nạp checkpoint YOLO detection (YOLOv8, YOLO11, YOLO26) đã đăng ký qua trust flow, khớp SHA-256 và class schema; Ultralytics NMS một lần, confidence filter inclusive (mặc định 35%), bỏ box sát biên crop; fake-runtime test |
+| Inference ONNX (`onnx_detector.py`) | TESTED_WINDOWS_LOCAL | onnxruntime-directml: letterbox như Ultralytics, đầu ra end2end `[1,N,6]` và thô `[1,4+nc,A]` (NMS theo class), đổi box về pixel ảnh gốc; confidence lọc `>=` (mặc định 35%), bỏ box sát biên crop. Test với model ONNX tí hon có đầu ra cố định (`test_onnx_detector.py`). Model thật `VALORANT_HEAVY_640_FP16.onnx` (kiến trúc `yc`, 5 class, end2end) nạp và chạy được: DirectML trên RX 6600 khoảng 12,8 ms/ảnh 640 px. Chỉ chạy GPU, tắt fallback CPU (2026-11-29). YOLO26 train thật bằng `yolo-train` trên dataset mẫu, xuất `best_320.onnx` (`end2end=False`), chạy qua engine đóng gói trên 20 ảnh val (40 object): YOLO26n fine-tune khớp 39/40 (IoU ≥ 0,5, mean IoU 0,91, 0 box thừa), YOLO26s 5 epoch khớp 35/40 (mean IoU 0,76, 6 box thừa). Bản `end2end=True` bị từ chối vì có node DirectML không chạy. |
 | Auto-label ảnh hiện tại, batch project và candidate negative | IMPLEMENTED_UNVERIFIED | Nút Auto label trên toolbar mở tab Gán nhãn; inference ảnh hiện tại/batch project, progress, review và candidate negative dùng engine thật. Engine test batch nhiều chunk, fingerprint recheck và export; box sát biên không tạo negative. Chưa click-through inference với checkpoint YOLO thật. |
 | Gán nhãn thủ công | IMPLEMENTED | Khai báo lớp theo dự án, thêm lớp với ID ổn định, vẽ/sửa/di chuyển/resize/xóa box; undo/redo, review, autosave SQLite; lưu dự án trước khi chỉnh sửa |
 | Dataset validation, negative sampling, grouped splits và YOLO export | TESTED_ENGINE | Negative sampling theo seed (mặc định 10%, 0–100%), loại ảnh gần như trùng bằng dHash ≤1; export loại box/candidate AI đang chờ hoặc bị loại |
-| Nhập model YOLO `.pt` | TESTED_ENGINE | Bước đầu pipeline, nút “Nhập model .pt” trong tab Gán nhãn. Native dialog cảnh báo `.pt` có thể thực thi mã và yêu cầu xác nhận; giới hạn 2 GiB, sao chép riêng và xác minh checksum trước khi nạp bản sao, kiểm tra detection/YOLOv8|YOLO11|YOLO26/class rồi xác minh lại; `imgsz` từ checkpoint/`args.yaml`/mặc định 640; fake-runtime regression tests pass |
+| Nhập model `.onnx` | TESTED_ENGINE | Nút “Nhập model .onnx” trong tab Gán nhãn, không hỏi xác nhận tin cậy (ONNX không chạy mã). Giới hạn 2 GiB, sao chép riêng và xác minh checksum, đọc metadata `task`/`names`/`description`/`end2end`, shape đầu vào cố định; bản ghi `.pt` cũ không còn dùng được. |
 | Khôi phục phiên làm việc | TESTED_WINDOWS_LOCAL | Snapshot riêng tư lưu project và trạng thái workspace; frontend tự lưu sau debounce, tự khôi phục không hiện hộp thoại. Sửa mojibake tên project trong snapshot legacy, không ghi vào `.ffproj` gốc. Nếu dự án gốc mất hoặc checksum đổi, snapshot mở thành dự án chưa lưu. Regression test và portable app mới pass; snapshot local đã được phục hồi tên chính xác khi mở app. |
 | Windows 10/11, DirectML, RX 6600, đóng gói | TESTED_WINDOWS_LOCAL | Portable folder vừa build và mở được trên máy Windows phát triển này; UI chạy không cần localhost. Chưa kiểm tra Windows máy sạch, DirectML hoặc RX 6600. CI run `38723939528` cũng build/smoke-check thành công trên runner. |
-| CI frontend/engine/Rust đa nền tảng | PASSED_GITHUB_ACTIONS | Run `38723939528`: Ubuntu 3m44s, macOS 13m24s, Windows 15m49s đều pass, gồm build portable và engine smoke-check trên hai desktop runner. CI không xác nhận GPU/DirectML hoặc cài đặt trên máy người dùng. |
-| Đóng gói macOS portable | TESTED_MACOS | `pnpm build:portable` tạo `FrameForge.app` 1,44 GiB có Python/PyTorch/Ultralytics bundle. Engine health/runtime self-check pass ở lượt build đó; app mở được, UI hiện Engine sẵn sàng. Chưa kiểm tra trên máy Mac sạch hoặc ký/notarize. |
+| CI frontend/engine/Rust | PASSED_GITHUB_ACTIONS | CI chỉ chạy `windows-latest`: test UI/engine/Rust, build portable, smoke-check engine; đã bỏ macOS và Ubuntu (2026-11-29), cấu hình mới chưa có run nào. Run cũ `38723939528` pass trên Ubuntu, macOS, Windows. CI không xác nhận GPU/DirectML hoặc cài đặt trên máy người dùng. |
 | Đóng gói Windows portable folder | BUILT_WINDOWS_CI | Workflow CI dựng thư mục `FrameForge` gồm app executable và engine runtime, không dùng installer; cần xác minh artifact CI mới và cài/chạy click-through trên máy Windows thật. |
-| Python runtime và dependencies trong app portable | TESTED_MACOS | Runtime được bundle cùng app; app không yêu cầu người dùng cài Python riêng. PyTorch/Ultralytics self-check pass trên macOS hiện tại. |
-| Ký phát hành macOS/Windows | RELEASE_BLOCKER | Chưa cấu hình notarization macOS hoặc ký executable Windows; app portable chưa sẵn sàng phân phối công khai. |
+| Python runtime và dependencies trong app portable | TESTED_WINDOWS_LOCAL | PyInstaller gom OpenCV và onnxruntime, loại PyTorch/Ultralytics. Engine 234 MB (trước 922 MB với PyTorch CPU); thư mục portable `src-tauri\target\release\FrameForge` tổng 239 MB (`frameforge.exe` + engine). Smoke-check trong bản đóng gói chạy inference bằng DirectML và ra đúng box; model thật chạy 20 ảnh trong 2,49 s tính cả khởi động engine. |
+| Ký executable Windows | NOT_REQUIRED | Chưa ký; không phải điều kiện phát hành vì chỉ dùng trên máy phát triển này |
 
 Thứ tự tiếp theo: dùng checkpoint YOLO detection thật (YOLOv8, YOLO11 hoặc YOLO26) đã nhập để click-through toàn pipeline nhập model → trích xuất → inference → duyệt/gán lại → xuất dataset trên app đóng gói; build lại portable app khi thay đổi runtime engine. Sau đó tiếp tục Windows validation. Video đầu vào tối đa 4K UHD (3840×2160); video vượt giới hạn bị từ chối.
 
 ## Cổng phát hành v1.0
 
-**Trạng thái: phiên bản `1.0.0` (user request 2026-11-18); chỉ nhắm chạy trên máy Windows phát triển này.** App portable macOS đã mở được trên máy phát triển này; Windows portable vừa mở được trên máy phát triển hiện tại, nhưng máy sạch và GPU/DirectML chưa xác minh. Trước khi gắn tag hoặc phát hành `1.0.0`, cần đóng các cổng sau:
+**Trạng thái: phiên bản `2.0.0` (2026-11-29); chỉ nhắm chạy trên máy Windows phát triển này.** Windows portable từng mở được trên máy phát triển hiện tại, nhưng máy sạch và GPU/DirectML chưa xác minh. Trước khi gắn tag hoặc phát hành `2.0.0`, cần đóng các cổng sau:
 
-- Thử mở app portable macOS trên máy sạch, không cài Python; ký và notarize app trước khi phân phối công khai.
 - Xác minh Windows portable folder trên máy Windows sạch và làm click-through inference bằng model/dataset thật. DirectML/RX 6600 vẫn cần kiểm chứng riêng trên phần cứng đích.
 - Nhận CI xanh mới cho thay đổi hiện tại; cấu hình ký Windows portable executable trước khi phân phối tải xuống công khai.
 - Click-through nhập model/inference/review/export bằng checkpoint YOLO thật; không dùng fixture để kết luận chất lượng model.
 - Chạy soak extraction bằng video FHD thực, nhiều codec/nội dung và thời lượng dài hơn batch fixture tổng hợp đã ghi ở trên.
 
-Thay đổi trong lượt rà soát này: nhập checkpoint `.pt` bằng bản sao riêng đã xác minh trước khi nạp, kiểm tra lại sau khi nạp và giới hạn đọc/sao chép 2 GiB; Rust chỉ giữ tối đa 256 KiB stderr cho mỗi request nhưng vẫn drain pipe. Sửa Windows để ghi hash label trên đúng byte UTF-8 và dùng đường dẫn Unicode khi đọc/ghi ảnh. Runtime PyInstaller được bundle cho app portable, workflow CI chuyển từ build MSI sang app macOS và Windows folder. Nút Auto label mở tab Gán nhãn để dùng inference thật. Bản macOS hiện tại 1,44 GiB, engine health/training self-check pass, app mở với Engine sẵn sàng; frontend build, 110 engine tests, Rust fmt/check đều pass. Windows thật, máy Mac sạch, ký/notarize, checkpoint thật và soak footage thật vẫn là cổng mở.
+Thay đổi trong lượt rà soát này: nhập checkpoint `.pt` bằng bản sao riêng đã xác minh trước khi nạp, kiểm tra lại sau khi nạp và giới hạn đọc/sao chép 2 GiB; Rust chỉ giữ tối đa 256 KiB stderr cho mỗi request nhưng vẫn drain pipe. Sửa Windows để ghi hash label trên đúng byte UTF-8 và dùng đường dẫn Unicode khi đọc/ghi ảnh. Runtime PyInstaller được bundle cho app portable, workflow CI chuyển từ build MSI sang thư mục portable Windows. Nút Auto label mở tab Gán nhãn để dùng inference thật. Frontend build, 110 engine tests, Rust fmt/check đều pass ở lượt đó. Windows máy sạch, checkpoint thật và soak footage thật vẫn là cổng mở.
 
 ## Đo hiệu năng media
 
@@ -51,8 +49,8 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
 
 - Node.js, pnpm, Rust stable và toolchain native của hệ điều hành.
 - Python 3.10 trở lên.
-- Từ root: python3 -m venv .venv, .venv/bin/python -m pip install -e "engine[dev]", cài thêm .venv/bin/python -m pip install -e "engine[inference]" để chạy gợi ý AI, rồi pnpm install.
-- Windows dùng `.venv\Scripts\python.exe`; đặt `FRAMEFORGE_PYTHON` nếu cần chọn interpreter khác.
+- Từ root: `py -3.12 -m venv .venv`, `.venv\Scripts\python.exe -m pip install -e "engine[dev]"`, cài thêm `.venv\Scripts\python.exe -m pip install -e "engine[inference]"` để chạy gợi ý AI, rồi `pnpm install`.
+- Đặt `FRAMEFORGE_PYTHON` nếu cần chọn interpreter khác.
 
 ## Lệnh thường dùng
 
@@ -106,19 +104,11 @@ Response cuối có `id`, `ok` và `data` hoặc `error`; progress là các resp
 - Dataset validator đọc lại ảnh thật, kiểm tra kích thước so với project, class ID và box hữu hạn/còn trong biên. Chỉ box thủ công, AI `reviewed` và negative candidate được người dùng xác nhận mới được export; pending/rejected bị loại, ảnh pending không trở thành negative dù có trạng thái reviewed. Manifest ghi provenance candidate.
 - Split theo source gom toàn bộ frame/crop cùng video; split theo segment dùng timestamp hoặc frame/FPS. Ảnh có SHA-256 trùng nội dung luôn được gộp cùng nhóm split. Khi số nhóm độc lập ít hơn số split được bật, báo cảnh báo và chỉ gán các nhóm có sẵn.
 - YOLO export tạo thư mục phiên bản mới nguyên tử dưới thư mục người dùng đã chọn, sao chép ảnh gốc và xác minh SHA-256 sau khi sao chép; nhãn dùng `class x_center y_center width height` chuẩn hóa 8 chữ số thập phân. `manifest.json` lưu mapping class, split, fingerprint, hình học crop và provenance nguồn. Export không sửa project/ảnh nguồn.
-- App portable bundle Python runtime cùng PyTorch/Ultralytics cho inference qua PyInstaller; ONNX Runtime, psutil và lap không còn là dependency.
+- App portable bundle Python runtime cùng OpenCV và onnxruntime-directml qua PyInstaller; PyTorch, Ultralytics, psutil và lap không còn là dependency.
 
-## Kiểm chứng macOS
+## Nhật ký cũ
 
-- `./.venv/bin/python -m pytest engine/tests -q`: 110 passed; gồm discovery/import workspace, trust/checksum checkpoint, imgsz từ checkpoint/`args.yaml`/fallback, path scope, symlink, limits, training và inference.
-- `pnpm build`: TypeScript strict và Vite production build thành công với 1.922 module.
-- `cargo fmt --manifest-path src-tauri/Cargo.toml --all` và `cargo check --manifest-path src-tauri/Cargo.toml`: định dạng cùng biên dịch crate Tauri thành công.
-- `git diff --check`: thành công.
-- Smart Folder Discovery UI đã được TypeScript/Vite build nhưng chưa click-through trong app bundle macOS.
-- Exact Center Crop: mở app macOS với video fixture FHD 1920×1080; preview giữ frame nguồn và vẽ ô 320×320 đúng tâm. App mở thẳng workspace, không hiện màn chào kiểm tra engine.
-- Bản app bundle trước đó ở `Đang kết nối` trong lúc Python khởi tạo; ở bundle mới UI chuyển sang `Engine sẵn sàng`. Health JSON-lines chạy trực tiếp trong terminal trả `status: ok`.
-- `pnpm tauri build --bundles app`: app bundle macOS 4.29 MiB thành công; engine resources chứa `dataset.py`, `discovery.py`, `media.py`, `project.py`, `session.py`, `training.py` và `frameforge_engine.py`.
-- Smoke training thật trên MPS (đã chạy ở lượt trước): PyTorch 2.14.1/Ultralytics 8.4.177, YOLO11n 1 epoch ở imgsz 64 trên 4 ảnh train + 4 ảnh val; Apple M1 Pro, checkpoint được lưu/đăng ký. mAP50=0 chỉ phản ánh fixture, không đánh giá chất lượng. Lượt hiện tại kiểm tra engine với 20.003 JPEG 320×320, preflight hai lần và hai job imgsz cấu hình 301 epoch qua fake runtime; tổng test riêng 9,53 giây gồm tạo fixture, preflight và fake jobs. Không đo thời gian train YOLO thật hoặc RSS ở quy mô này.
+Các mục dưới đây được ghi khi app còn chạy trên macOS; macOS đã gỡ khỏi phạm vi (user request 2026-11-29), các mục chỉ còn giá trị lịch sử.
 
 ### 2026-10-14 — Dataset validation và YOLO export
 
@@ -162,6 +152,42 @@ Response cuối có `id`, `ok` và `data` hoặc `error`; progress là các resp
 - **Bước tiếp:** Làm dataset validation/split và YOLO export.
 
 ## Nhật ký công việc
+
+### 2026-11-29 — Phiên bản 2.0.0: auto label chỉ chạy GPU
+
+- **Yêu cầu:** xóa các phần cũ dùng CPU để auto label, chỉ giữ bản mới nhất; hoàn thiện phiên bản mới.
+- **Engine:** `onnx_detector.py` chỉ mở session với `DmlExecutionProvider`, `session.disable_cpu_ep_fallback=1`, `enable_mem_pattern=False`, `ORT_SEQUENTIAL`; bỏ `FRAMEFORGE_ONNX_DEVICE`, `preferred_providers`, `device_name` và nhánh tự chuyển sang CPU khi GPU lỗi. `inspect_model` khi nhập cũng mở trên GPU, nên model GPU không chạy được bị từ chối ngay lúc nhập. `inference_capabilities` chỉ báo `available` khi có DirectML, kèm `gpu_error` nếu không. `list_models` ẩn bản ghi `.pt` cũ.
+- **Test:** model ONNX tí hon chạy thật trên DirectML (bỏ qua khi máy không có GPU); thêm test từ chối khi không có GPU, khi runtime chỉ có CPU và khi model cần node CPU (thông báo hướng dẫn xuất `end2end=False`). `pnpm test:engine` 120 passed, `pnpm test:ui` 21, `pnpm build`, `pnpm test:rust` 8 pass.
+- **Đóng gói:** cắt thêm công cụ Python của onnxruntime; engine 247 → 234 MB, thư mục portable 239 MB. Smoke-check bắt buộc inference chạy `directml`; CI đặt `FRAMEFORGE_ALLOW_NO_GPU=1`.
+- **Model thật:** 4 file ONNX do `yolo-train` xuất (YOLO26n/YOLO26s, thường và end2end) chạy qua engine đóng gói: bản thường khớp nhãn tốt (số liệu ở bảng trạng thái), bản end2end bị từ chối.
+- **Môi trường dev:** gỡ PyTorch, Ultralytics và phụ thuộc khỏi `.venv` (1.244 → 412 MB), `pip check` sạch.
+- **Phiên bản:** 2.0.0 trong `package.json`, `tauri.conf.json`, `Cargo.toml`/`Cargo.lock`, `engine/pyproject.toml` vì model `.pt` cũ không còn dùng được.
+- **Chưa kiểm chứng:** bấm “Nhập model .onnx” và Auto label bằng chuột trong cửa sổ app; dataset thật của người dùng.
+
+### 2026-11-29 — Chuyển inference sang ONNX, bỏ PyTorch
+
+- **Yêu cầu (user decision):** app chỉ một người dùng, cần nhẹ nhất; dùng model `.onnx` (ví dụ `VALORANT_HEAVY_640_FP16.onnx`).
+- **Engine:** module mới `engine/frameforge/onnx_detector.py` (`OnnxDetector`, `inspect_model`, `letterbox`). `models.py` nhập `.onnx` (lưu `weights/model.onnx`, `format: onnx`, `end2end`, `input_height/width`), không còn `yolo_architecture()`/đọc `args.yaml`; `inference.py` gọi `_load_detector()` thay cho Ultralytics; `project_annotations.py` nhận `.onnx`. `inference_capabilities` báo onnxruntime và provider.
+- **Phụ thuộc:** `engine[inference]` = `onnxruntime-directml`; `engine[dev]`/`engine[package]` thêm `onnx` (dựng model test, smoke-check).
+- **Đóng gói:** `scripts/package_engine.py` chỉ gom `cv2` + `onnxruntime`, loại torch/ultralytics/matplotlib/polars/pandas/scipy/sympy…; smoke-check nhập model ONNX cố định và kiểm box `[5, 5, 15, 15]`.
+- **Rust/UI:** `require_checkpoint` nhận đuôi `onnx`; hộp chọn tệp lọc `.onnx`, bỏ hộp xác nhận tin cậy, nhãn “Nhập model .onnx”.
+- **Kiểm thử:** engine 117 passed trong venv không có PyTorch; `pnpm test:ui` 21 passed; `pnpm build` pass; `pnpm test:rust` 8 passed; `cargo fmt --check` pass; `pnpm build:engine` 241 MB, smoke-check pass trên DirectML; model thật qua engine đóng gói: 20 ảnh, `device_actual = directml`.
+- **Chưa kiểm chứng:** click-through nút “Nhập model .onnx” và Auto label trong cửa sổ app; độ chính xác box của model thật so với nhãn người vẽ.
+
+### 2026-11-29 — Công cụ train chuyển sang YOLO26n/YOLO26s
+
+- **Yêu cầu:** người dùng train bằng YOLO26n và YOLO26s, chỉ dùng GPU RX 6600.
+- **Hiện trạng:** thư mục `yolo-train` cũ và `.venv-train` đã mất; công cụ được dựng lại ở `C:\Users\CiyE\Desktop\yolo-train` trong phiên riêng, với `.venv-train` nằm trong thư mục đó. `train.bat`/`finetune.bat` dùng YOLO26n, `train_s.bat`/`finetune_s.bat` dùng YOLO26s.
+- **Tài liệu:** `AGENTS.md`, `README.md`, `PRODUCT.md` thay quy định YOLO11n cũ. Sau đó FrameForge chuyển sang chỉ nhập `.onnx` (mục “Chuyển inference sang ONNX”): `best.pt` phải qua `export.bat` trước khi nhập.
+- **Chưa kiểm chứng:** lúc ghi mục này công cụ train chưa chạy thử trên GPU; trạng thái thật nằm trong README của `yolo-train`.
+
+### 2026-11-29 — Gỡ macOS, chỉ hỗ trợ Windows
+
+- **Yêu cầu:** người dùng chỉ dùng Windows, xóa hoàn toàn macOS.
+- **Code:** `deletion.py` bỏ `_home_trash` (`~/.Trash`), ngoài Windows báo lỗi; `models.py`/`session.py` chỉ còn thư mục `%LOCALAPPDATA%\com.frameforge.desktop` (bỏ `~/Library/Application Support` và XDG); `inference_capabilities` bỏ phát hiện MPS (`devices` chỉ còn `cpu`/`cuda`); `scripts/build_portable.mjs` chỉ build Windows; `tauri.conf.json` bỏ `icons/icon.icns` và xóa tệp; CSS bỏ font `-apple-system`/`BlinkMacSystemFont`.
+- **CI:** chỉ còn job `windows-latest` (bỏ matrix, runner macOS/Ubuntu, bước cài thư viện Linux, bước build và smoke-check `FrameForge.app`).
+- **Rust/script:** `lib.rs` bỏ nhánh `cfg(not(target_os = "windows"))` và đường dẫn `.venv/bin/python`/`frameforge-engine` không đuôi; `python-runner.mjs`, `build_portable.mjs`, `package_engine.py` chỉ dùng đường dẫn Windows.
+- **Tài liệu:** bỏ trạng thái `TESTED_MACOS` khỏi bảng; các mục chỉ kiểm chứng trên macOS được ghi lại theo bằng chứng Windows hiện có hoặc là chưa kiểm chứng. Nhật ký cũ giữ nguyên làm lịch sử.
 
 ### 2026-11-29 — Sửa lỗi sau audit giai đoạn U/D
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sys
 import uuid
 from pathlib import Path
 from typing import Any, Dict
@@ -17,11 +16,7 @@ def _app_data_dir() -> Path:
     configured = os.environ.get("FRAMEFORGE_APP_DATA")
     if configured:
         return Path(configured).expanduser().resolve()
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "com.frameforge.desktop"
-    if os.name == "nt":
-        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "com.frameforge.desktop"
-    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "frameforge"
+    return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "com.frameforge.desktop"
 
 
 def _session_paths() -> tuple[Path, Path]:

@@ -1,7 +1,7 @@
 import hashlib
 import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -18,11 +18,12 @@ def register_checkpoint(tmp_path: Path) -> Path:
     output_dir = tmp_path / "output" / "imported" / "run"
     weights = output_dir / "weights"
     weights.mkdir(parents=True)
-    checkpoint = weights / "best.pt"
-    checkpoint.write_bytes(b"verified checkpoint fixture")
+    checkpoint = weights / "model.onnx"
+    checkpoint.write_bytes(b"verified model fixture")
     digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
     models._persist_run({
         "run_id": "run-inference-fixture",
+        "format": "onnx",
         "source": "frameforge_import",
         "checkpoint_trusted": True,
         "queue_id": "queue-inference-fixture",
@@ -60,12 +61,13 @@ def install_fake_yolo(monkeypatch: pytest.MonkeyPatch, names=None, prediction_bo
             self.conf = np.array(confidence, dtype=np.float32)
             self.cls = np.array(classes, dtype=np.float32)
 
-    class FakeYOLO:
+    class FakeDetector:
+        """Stands in for OnnxDetector: same ``names``/``device``/``predict`` surface, fixed boxes."""
         instances = []
+        device = "directml"
 
-        def __init__(self, source, task):
+        def __init__(self, source):
             self.source = source
-            self.task = task
             self.names = names or {0: "head", 1: "body"}
             self.calls = []
             self.__class__.instances.append(self)
@@ -74,13 +76,17 @@ def install_fake_yolo(monkeypatch: pytest.MonkeyPatch, names=None, prediction_bo
             self.calls.append(kwargs)
             return [SimpleNamespace(orig_shape=(24, 32), boxes=FakeBoxes()) for _ in kwargs["source"]]
 
-    module = ModuleType("ultralytics")
-    module.YOLO = FakeYOLO
-    monkeypatch.setitem(sys.modules, "ultralytics", module)
+    def load(checkpoint, expected_names):
+        detector = FakeDetector(checkpoint)
+        if inference._names_in_order(detector.names) != list(expected_names):
+            raise ValueError("Schema class trong model không khớp registry.")
+        return detector
+
+    monkeypatch.setattr(inference, "_load_detector", load)
     monkeypatch.setattr(inference, "inference_capabilities", lambda: {
-        "available": True, "preferred_device": "cpu",
+        "available": True, "preferred_device": "directml",
     })
-    return FakeYOLO
+    return FakeDetector
 
 
 def test_predict_crops_applies_inclusive_threshold_class_filter_and_pixel_boxes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -96,7 +102,7 @@ def test_predict_crops_applies_inclusive_threshold_class_filter_and_pixel_boxes(
     )
 
     assert result["status"] == "completed"
-    assert result["device_actual"] == "cpu"
+    assert result["device_actual"] == "directml"
     assert result["results"][0]["width"] == 32
     assert result["results"][0]["height"] == 24
     assert result["results"][0]["predictions"] == [{
@@ -133,7 +139,7 @@ def test_predict_crops_skips_boxes_clipped_by_crop_edges(tmp_path: Path, monkeyp
 def test_predict_crops_rejects_unregistered_and_changed_checkpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("FRAMEFORGE_APP_DATA", str(tmp_path / "app-data"))
     image = create_image(tmp_path / "crop.jpg")
-    unregistered = tmp_path / "unregistered.pt"
+    unregistered = tmp_path / "unregistered.onnx"
     unregistered.write_bytes(b"arbitrary model")
     FakeYOLO = install_fake_yolo(monkeypatch)
 
@@ -271,18 +277,43 @@ def test_auto_label_project_does_not_rerun_edge_only_images_with_same_checkpoint
     assert third["processed_images"] == 1
 
 
-def test_inference_uses_registered_checkpoint_imgsz(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_inference_reports_the_device_the_model_runs_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("FRAMEFORGE_APP_DATA", str(tmp_path / "app-data"))
     checkpoint = register_checkpoint(tmp_path)
     image = create_image(tmp_path / "crop.jpg")
     project_path, _ = make_project(tmp_path, 1)
-    FakeYOLO = install_fake_yolo(monkeypatch)
+    FakeDetector = install_fake_yolo(monkeypatch)
+    monkeypatch.setattr(FakeDetector, "device", "directml", raising=False)
 
-    inference.predict_crops(str(checkpoint), [str(image)])
-    inference.auto_label_project(str(project_path), str(checkpoint))
+    single = inference.predict_crops(str(checkpoint), [str(image)])
+    batch = inference.auto_label_project(str(project_path), str(checkpoint))
 
-    calls = [call for instance in FakeYOLO.instances for call in instance.calls]
-    assert calls and all(call["imgsz"] == 64 for call in calls)
+    assert single["device_actual"] == batch["device_actual"] == "directml"
+
+
+def test_real_onnx_model_runs_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from onnx_fixtures import write_model
+
+    monkeypatch.setenv("FRAMEFORGE_APP_DATA", str(tmp_path / "app-data"))
+    from frameforge import onnx_detector
+
+    if not onnx_detector.gpu_available():
+        pytest.skip("cần GPU DirectML")
+    source = write_model(tmp_path / "best.onnx", [[[10, 18, 30, 38, 0.9, 1]]], names={0: "head", 1: "body"})
+    imported = models.import_yolo_checkpoint(str(source), True)
+    image = create_image(tmp_path / "crop.png")
+    project_path, _ = make_project(tmp_path, 2)
+
+    single = inference.predict_crops(imported["checkpoint_path"], [str(image)])
+    batch = inference.auto_label_project(str(project_path), imported["checkpoint_path"])
+
+    assert single["results"][0]["predictions"] == [{
+        "class_id": 1, "class_name": "body", "confidence": pytest.approx(0.9),
+        "bbox_xyxy": pytest.approx([5.0, 5.0, 15.0, 15.0]),
+    }]
+    assert batch["processed_images"] == 2 and batch["annotation_count"] == 2
+    assert all(image["annotations"][0]["x_min"] == pytest.approx(5.0) for image in load_project(str(project_path))["images"])
 
 
 def test_duplicate_boxes_of_one_object_keep_the_most_confident():
@@ -354,10 +385,10 @@ def test_delete_model_removes_registry_entry_and_only_its_own_copy(tmp_path: Pat
     outside = register_checkpoint(tmp_path)  # output_dir outside FrameForge's model folder
     inside_dir = models._model_root() / "imported" / "run-inside"
     (inside_dir / "weights").mkdir(parents=True)
-    inside = inside_dir / "weights" / "best.pt"
-    inside.write_bytes(b"inside checkpoint")
+    inside = inside_dir / "weights" / "model.onnx"
+    inside.write_bytes(b"inside model")
     models._persist_run({
-        "run_id": "run-inside", "source": "frameforge_import", "checkpoint_trusted": True, "status": "completed",
+        "run_id": "run-inside", "format": "onnx", "source": "frameforge_import", "checkpoint_trusted": True, "status": "completed",
         "class_names": ["head", "body"], "output_dir": str(inside_dir), "checkpoint_path": str(inside),
         "checkpoint_sha256": hashlib.sha256(inside.read_bytes()).hexdigest(), "requested_imgsz": 64,
         "created_at": models._now(),

@@ -228,7 +228,7 @@ export default function ManualLabeling({ projectKey, active = true, filterReques
     const model = selectedEntry;
     if (!model || modelBusy) return;
     const approved = await confirm(
-      `Xóa model "${model.model ?? "YOLO"} · ${model.display_name ?? model.run_id.slice(0, 8)}" khỏi FrameForge?\n\nBox đã gán bằng model này vẫn giữ nguyên. File .pt gốc của bạn không bị xóa.`,
+      `Xóa model "${model.model ?? "YOLO"} · ${model.display_name ?? model.run_id.slice(0, 8)}" khỏi FrameForge?\n\nBox đã gán bằng model này vẫn giữ nguyên. File .onnx gốc của bạn không bị xóa.`,
       { title: "Xóa model", kind: "warning", okLabel: "Xóa model", cancelLabel: "Hủy" },
     );
     if (!approved) return;
@@ -247,16 +247,11 @@ export default function ManualLabeling({ projectKey, active = true, filterReques
     setModelImportBusy(true);
     try {
       const selected = await open({
-        title: "Chọn checkpoint YOLO",
+        title: "Chọn model YOLO",
         multiple: false,
-        filters: [{ name: "YOLO checkpoint", extensions: ["pt"] }],
+        filters: [{ name: "YOLO ONNX", extensions: ["onnx"] }],
       });
       if (typeof selected !== "string") return;
-      const trusted = await confirm(
-        "Tệp .pt có thể chạy mã khi nạp. Chỉ nạp tệp bạn tin cậy.",
-        { title: "Xác nhận tin cậy checkpoint", kind: "warning", okLabel: "Tin cậy và nạp", cancelLabel: "Hủy" },
-      );
-      if (!trusted) return;
       setInferenceError(null);
       setInferenceMessage(null);
       const imported = await engineRequest<{
@@ -1111,7 +1106,7 @@ export default function ManualLabeling({ projectKey, active = true, filterReques
           </div>
         </div>
         <aside className="panel label-inspector-panel">
-          <div className="settings-header"><h2>Model</h2><span>{availableModels.length} checkpoint</span></div>
+          <div className="settings-header"><h2>Model</h2><span>{availableModels.length} model</span></div>
           <div className="label-inspector-scroll">
             <section className="label-tool-section" aria-label="Danh sách lớp của dự án">
               <h3>Lớp{classes.length ? ` · ${classes.length}` : ""}</h3>

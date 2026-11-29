@@ -640,7 +640,7 @@ fn require_checkpoint(
         || !checkpoint
             .extension()
             .and_then(|value| value.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("pt"))
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("onnx"))
     {
         return Err(invalid_message.to_string());
     }
@@ -770,7 +770,7 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
                 arguments,
                 "checkpoint",
                 "Thiếu checkpoint inference.",
-                "Chọn checkpoint `.pt` đã đăng ký trong FrameForge.",
+                "Chọn model `.onnx` đã đăng ký trong FrameForge.",
             )?;
             require_existing_paths(
                 arguments,
@@ -806,7 +806,7 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
                 arguments,
                 "checkpoint",
                 "Thiếu checkpoint inference.",
-                "Chọn checkpoint `.pt` đã đăng ký trong FrameForge.",
+                "Chọn model `.onnx` đã đăng ký trong FrameForge.",
             )?;
             validate_inference_thresholds(arguments)?;
             optional_bool(arguments, "replace", "Tùy chọn gợi ý lại không hợp lệ.")
@@ -888,12 +888,11 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
                 arguments,
                 "path",
                 "Thiếu đường dẫn checkpoint YOLO.",
-                "Chọn một checkpoint YOLO `.pt` hợp lệ.",
+                "Chọn một model YOLO `.onnx` hợp lệ.",
             )?;
             if arguments.get("trust_source").and_then(Value::as_bool) != Some(true) {
                 return Err(
-                    "Hãy xác nhận bạn tin cậy nguồn checkpoint trước khi nạp tệp `.pt`."
-                        .to_string(),
+                    "Hãy xác nhận bạn tin cậy nguồn model trước khi nạp tệp `.onnx`.".to_string(),
                 );
             }
             Ok(())
@@ -981,7 +980,7 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
                 arguments,
                 "checkpoint",
                 "Thiếu checkpoint inference.",
-                "Chọn checkpoint `.pt` đã đăng ký trong FrameForge.",
+                "Chọn model `.onnx` đã đăng ký trong FrameForge.",
             )?;
             if arguments
                 .get("predictions")
@@ -1284,15 +1283,10 @@ fn validate_existing_project_path(value: &str) -> Result<(), String> {
 }
 
 fn engine_binary_path(resource_dir: &Path) -> PathBuf {
-    let executable = if cfg!(target_os = "windows") {
-        "frameforge-engine.exe"
-    } else {
-        "frameforge-engine"
-    };
     resource_dir
         .join("engine-runtime")
         .join("frameforge-engine")
-        .join(executable)
+        .join("frameforge-engine.exe")
 }
 
 fn engine_invocation(app: &AppHandle) -> Result<(PathBuf, Option<PathBuf>), String> {
@@ -1316,14 +1310,11 @@ fn engine_invocation(app: &AppHandle) -> Result<(PathBuf, Option<PathBuf>), Stri
     Ok((engine_program(), Some(script)))
 }
 
-#[cfg(target_os = "windows")]
 fn configure_engine_command(command: &mut Command) {
     use std::os::windows::process::CommandExt;
+    // CREATE_NO_WINDOW: the engine runs without a console window.
     command.creation_flags(0x08000000);
 }
-
-#[cfg(not(target_os = "windows"))]
-fn configure_engine_command(_: &mut Command) {}
 
 fn project_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1337,19 +1328,11 @@ fn engine_program() -> PathBuf {
         return PathBuf::from(program);
     }
     let root = project_root();
-    let venv = if cfg!(target_os = "windows") {
-        root.join(".venv").join("Scripts").join("python.exe")
-    } else {
-        root.join(".venv").join("bin").join("python")
-    };
+    let venv = root.join(".venv").join("Scripts").join("python.exe");
     if venv.is_file() {
         return venv;
     }
-    if cfg!(target_os = "windows") {
-        PathBuf::from("python")
-    } else {
-        PathBuf::from("python3")
-    }
+    PathBuf::from("python")
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1383,14 +1366,10 @@ mod tests {
     #[test]
     fn packaged_engine_path_is_inside_app_resources() {
         let path = engine_binary_path(Path::new("/app/Resources"));
-        let executable = if cfg!(target_os = "windows") {
-            "frameforge-engine.exe"
-        } else {
-            "frameforge-engine"
-        };
         assert_eq!(
             path,
-            PathBuf::from("/app/Resources/engine-runtime/frameforge-engine").join(executable)
+            PathBuf::from("/app/Resources/engine-runtime/frameforge-engine")
+                .join("frameforge-engine.exe")
         );
     }
 
@@ -1544,8 +1523,8 @@ mod tests {
         let new_project = base.join("fresh.ffproj");
         let image = base.join("frame.png");
         std::fs::write(&image, b"png").unwrap();
-        let checkpoint = base.join("best.pt");
-        std::fs::write(&checkpoint, b"pt").unwrap();
+        let checkpoint = base.join("model.onnx");
+        std::fs::write(&checkpoint, b"onnx").unwrap();
         let text_file = base.join("note.txt");
         std::fs::write(&text_file, b"txt").unwrap();
 

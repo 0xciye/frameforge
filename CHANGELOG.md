@@ -1,5 +1,19 @@
 # Nhật ký thay đổi
 
+## 2.0.0 — 2026-11-29
+
+Gồm các mục bên dưới tới bản 1.0.0.
+
+## Model ONNX chạy GPU, bỏ PyTorch
+
+- Nhập model `.onnx` xuất từ Ultralytics thay cho `.pt` (mọi kiến trúc detection, cả model tùy biến); model `.pt` đã nhập trước đây không dùng được nữa.
+- Gợi ý box chỉ chạy trên GPU qua DirectML (RX 6600 khoảng 13 ms/ảnh 640 px). Không có GPU thì báo lỗi, không chạy CPU. YOLO26 cần xuất ONNX với `end2end=False`; bản end2end bị từ chối khi nhập.
+- App nhẹ hơn nhiều: thư mục portable 239 MB (engine 234 MB) thay vì engine 922 MB.
+
+## Chỉ hỗ trợ Windows
+
+- Gỡ macOS và Linux: CI chỉ chạy trên Windows, `pnpm build:portable` chỉ build bản Windows, bỏ icon `.icns`, Thùng rác `~/.Trash`, thư mục dữ liệu macOS và phát hiện GPU Apple (MPS).
+
 ## Chưa phát hành — Sửa lỗi sau audit giai đoạn U/D
 
 - Nút đóng cửa sổ hoạt động trở lại: hộp hỏi khi đang có tác vụ nền cần quyền đóng cửa sổ, quyền này trước đó bị thiếu nên bấm X không có tác dụng.

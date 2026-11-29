@@ -91,13 +91,13 @@ export function ModelPanel({
   const modelControls = (
     <>
       <button type="button" className="subtle-button label-ai-run-button" disabled={modelBusy} onClick={onImportModel}>
-        <Upload size={13} /> Nhập model .pt
+        <Upload size={13} /> Nhập model .onnx
       </button>
       <label className="label-ai-model">
         <span>Model</span>
         <div className="label-ai-model-row">
           <select aria-label="Checkpoint inference" value={selectedModelId} disabled={modelBusy || availableModels.length === 0} onChange={(event) => onSelectModelId(event.target.value)}>
-            <option value="">{modelsLoading ? "Đang tải checkpoint…" : "Chọn checkpoint"}</option>
+            <option value="">{modelsLoading ? "Đang tải model…" : "Chọn model"}</option>
             {availableModels.map((model) => <option key={model.run_id} value={model.run_id}>
               {model.model ?? "YOLO"} · {model.display_name ?? model.run_id.slice(0, 8)} · {model.effective_imgsz ?? model.requested_imgsz ?? "—"} px{usableModels.includes(model) ? "" : " · class khác dự án"}
             </option>)}
@@ -116,7 +116,7 @@ export function ModelPanel({
           ? <small className="label-ai-note">Lớp không khớp dự án</small>
           : <button type="button" className="subtle-button label-ai-run-button" disabled={modelBusy} onClick={() => onAdoptModelClasses(selectedMismatch)}>Dùng lớp của model</button>}
       </div>}
-      {modelImportBusy && <small className="label-ai-note">Đang xác minh checkpoint…</small>}
+      {modelImportBusy && <small className="label-ai-note">Đang xác minh model…</small>}
       {modelError && <small className="label-ai-error" role="alert">{modelError}</small>}
     </>
   );
@@ -158,7 +158,7 @@ export function ModelPanel({
           <span>Gợi ý AI</span>
         </button>
         <div className="label-ai-heading-actions">
-          <button type="button" className="label-icon-button" aria-label="Làm mới checkpoint" title="Làm mới checkpoint" disabled={modelsLoading || inferenceBusy || modelImportBusy} onClick={onRefreshModels}><RefreshCw size={12} /></button>
+          <button type="button" className="label-icon-button" aria-label="Làm mới model" title="Làm mới model" disabled={modelsLoading || inferenceBusy || modelImportBusy} onClick={onRefreshModels}><RefreshCw size={12} /></button>
         </div>
       </div>
       {modelControls}

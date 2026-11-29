@@ -10,11 +10,10 @@ permissions:
 
 jobs:
   verify:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
+    env:
+      # GitHub runners have no GPU; auto label is GPU-only, so the packaged-engine check skips inference there.
+      FRAMEFORGE_ALLOW_NO_GPU: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -29,23 +28,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Install OpenCV runtime libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes \
-            build-essential \
-            curl \
-            file \
-            libayatana-appindicator3-dev \
-            libgl1 \
-            libglib2.0-0 \
-            libssl-dev \
-            libwebkit2gtk-4.1-dev \
-            libxdo-dev \
-            librsvg2-dev \
-            wget
 
       - name: Install Rust stable and rustfmt
         uses: dtolnay/rust-toolchain@stable
@@ -62,7 +44,7 @@ jobs:
         run: pnpm test:ui
 
       - name: Install engine test dependencies
-        run: python -m pip install -e "engine[dev]"
+        run: python -m pip install -e "engine[dev,inference]"
 
       - name: Run engine tests
         run: python -m pytest engine/tests -q
@@ -71,8 +53,7 @@ jobs:
         run: python -c "from pathlib import Path; Path('engine/dist').mkdir(parents=True, exist_ok=True)"
 
       - name: Install self-contained runtime dependencies
-        if: runner.os == 'macOS' || runner.os == 'Windows'
-        run: python -m pip install -e "engine[package,inference]"
+        run: python -m pip install -e "engine[package]"
 
       - name: Check Rust formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
@@ -83,18 +64,10 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib --locked
 
-      - name: Build portable macOS or Windows app
-        if: runner.os == 'macOS' || runner.os == 'Windows'
+      - name: Build portable Windows app
         run: pnpm build:portable
 
-      - name: Verify packaged engine in macOS app bundle
-        if: runner.os == 'macOS'
-        run: >-
-          python scripts/package_engine.py --smoke-only
-          "src-tauri/target/release/bundle/macos/FrameForge.app/Contents/Resources/engine-runtime/frameforge-engine/frameforge-engine"
-
       - name: Verify packaged engine in Windows app folder
-        if: runner.os == 'Windows'
         run: >-
           python scripts/package_engine.py --smoke-only
           "src-tauri/target/release/FrameForge/engine-runtime/frameforge-engine/frameforge-engine.exe"

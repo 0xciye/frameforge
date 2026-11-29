@@ -1,4 +1,4 @@
-"""YOLO detection inference on extracted images using verified FrameForge checkpoints."""
+"""YOLO detection inference on extracted images using verified ONNX models imported into FrameForge."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import numpy as np
 
-from frameforge.models import IMAGE_EXTENSIONS, inference_capabilities, verified_checkpoint_record
+from frameforge.models import IMAGE_EXTENSIONS, MODEL_SUFFIX, inference_capabilities, verified_checkpoint_record
 from frameforge.project import _save_ai_suggestions_batch, project_images_for_inference
 
 
@@ -20,7 +20,6 @@ MAX_DETECTIONS_PER_IMAGE = 300
 CLIPPED_BOX_EDGE_MARGIN_PX = 1.0
 PROJECT_PERSIST_BATCH_SIZE = 64
 MAX_PROJECT_INFERENCE_IMAGES = 100_000
-MAX_MODEL_IMGSZ = 2048
 # Same-class boxes overlapping this much describe one object (a short and a tall body box on one person,
 # which NMS at IoU 0.7 keeps): only the most confident stays. Measured on the user's 129 val/test images with
 # the first head/body model at conf 0.35: extra boxes 34 -> 16 for one lost true box.
@@ -46,16 +45,6 @@ def _names_in_order(value: Any) -> List[str]:
     return names
 
 
-def _numpy(value: Any) -> np.ndarray:
-    if hasattr(value, "detach"):
-        value = value.detach()
-    if hasattr(value, "cpu"):
-        value = value.cpu()
-    if hasattr(value, "numpy"):
-        value = value.numpy()
-    return np.asarray(value)
-
-
 def _cancel_path(value: Any) -> Optional[Path]:
     if value is None:
         return None
@@ -71,13 +60,19 @@ def _cancel_path(value: Any) -> Optional[Path]:
     return candidate
 
 
-def _model_imgsz(run: Dict[str, Any]) -> int:
-    """Use the image size recorded for the registered checkpoint so predict matches training resolution."""
-    for key in ("effective_imgsz", "requested_imgsz"):
-        value = run.get(key)
-        if isinstance(value, int) and not isinstance(value, bool) and 32 <= value <= MAX_MODEL_IMGSZ:
-            return value
-    return 640
+def _load_detector(checkpoint: Path, expected_names: Sequence[str]) -> Any:
+    """Load the verified ONNX model once and confirm its classes still match the registry."""
+    from frameforge.onnx_detector import OnnxDetector
+
+    try:
+        detector = OnnxDetector(checkpoint)
+    except ValueError:
+        raise
+    except Exception as error:
+        raise ValueError("Không nạp được model ONNX đã xác minh: {0}".format(error)) from error
+    if _names_in_order(getattr(detector, "names", None)) != list(expected_names):
+        raise ValueError("Schema class trong model không khớp registry; dừng inference để tránh sai class ID.")
+    return detector
 
 
 def _drop_duplicate_boxes(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -111,7 +106,7 @@ def _decode_batch(
     selected_classes: Optional[Sequence[int]],
 ) -> List[Dict[str, Any]]:
     if not isinstance(predictions, (list, tuple)) or len(predictions) != len(paths):
-        raise ValueError("Ultralytics trả về số kết quả không khớp số ảnh đầu vào.")
+        raise ValueError("Model trả về số kết quả không khớp số ảnh đầu vào.")
     results = []
     for path, prediction in zip(paths, predictions):
         shape = getattr(prediction, "orig_shape", None)
@@ -124,11 +119,11 @@ def _decode_batch(
         items: List[Dict[str, Any]] = []
         skipped_large_objects = 0
         if boxes is not None:
-            xyxy = _numpy(getattr(boxes, "xyxy", np.empty((0, 4)))).reshape(-1, 4)
-            scores = _numpy(getattr(boxes, "conf", np.empty((0,)))).reshape(-1)
-            classes = _numpy(getattr(boxes, "cls", np.empty((0,)))).reshape(-1)
+            xyxy = np.asarray(getattr(boxes, "xyxy", np.empty((0, 4)))).reshape(-1, 4)
+            scores = np.asarray(getattr(boxes, "conf", np.empty((0,)))).reshape(-1)
+            classes = np.asarray(getattr(boxes, "cls", np.empty((0,)))).reshape(-1)
             if not (len(xyxy) == len(scores) == len(classes)):
-                raise ValueError("Tensor box/confidence/class từ Ultralytics không đồng bộ.")
+                raise ValueError("Tensor box/confidence/class từ model không đồng bộ.")
             for coordinates, score_value, class_value in zip(xyxy, scores, classes):
                 score = float(score_value)
                 class_number = float(class_value)
@@ -177,10 +172,10 @@ def predict_crops(
     cancel_file: Any = None,
     progress: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
-    """Run Ultralytics inference and return pixel-space detections per crop.
+    """Run the ONNX model and return pixel-space detections per crop.
 
-    Ultralytics performs its normal NMS once. FrameForge applies the confidence
-    and class filters again to guarantee its public filtering semantics.
+    End2end exports are already de-duplicated by the model; raw exports get one NMS pass. FrameForge applies
+    the confidence and class filters again to guarantee its public filtering semantics.
     """
     if not isinstance(checkpoint_value, str) or not checkpoint_value:
         raise ValueError("Chọn checkpoint YOLO đã đăng ký.")
@@ -188,8 +183,8 @@ def predict_crops(
         checkpoint = Path(checkpoint_value).expanduser().resolve(strict=True)
     except (OSError, ValueError) as error:
         raise ValueError("Checkpoint không tồn tại.") from error
-    if not checkpoint.is_file() or checkpoint.suffix.casefold() != ".pt":
-        raise ValueError("Inference chỉ nhận checkpoint `.pt` nội bộ đã xác minh.")
+    if not checkpoint.is_file() or checkpoint.suffix.casefold() != MODEL_SUFFIX:
+        raise ValueError("Inference chỉ nhận model `.onnx` nội bộ đã xác minh.")
     run = verified_checkpoint_record(checkpoint)
     if run is None:
         raise ValueError("Checkpoint chưa được xác minh trong registry FrameForge hoặc checksum đã thay đổi.")
@@ -244,29 +239,16 @@ def predict_crops(
     cancel_path = _cancel_path(cancel_file)
     capabilities = inference_capabilities()
     if not capabilities.get("available"):
-        raise ValueError("Inference cần PyTorch và Ultralytics trong Python engine.")
-    device = capabilities.get("preferred_device", "cpu")
-    imgsz = _model_imgsz(run)
+        raise ValueError(capabilities.get("gpu_error") or "Inference cần onnxruntime-directml trong Python engine.")
+    model = _load_detector(checkpoint, expected_names)
+    device = model.device
     emit = progress or (lambda _event: None)
     emit({
         "stage": "inference_started",
         "total_images": len(paths),
         "checkpoint_run_id": run["run_id"],
         "device_selected": device,
-        "imgsz": imgsz,
     })
-
-    try:
-        from ultralytics import YOLO
-
-        model = YOLO(str(checkpoint), task="detect")
-        actual_names = _names_in_order(getattr(model, "names", None))
-        if actual_names != expected_names:
-            raise ValueError("Schema class trong checkpoint không khớp registry; dừng inference để tránh sai class ID.")
-    except ValueError:
-        raise
-    except Exception as error:
-        raise ValueError("Không nạp được checkpoint YOLO đã xác minh: {0}".format(error)) from error
 
     results: List[Dict[str, Any]] = []
     cancelled = False
@@ -280,17 +262,11 @@ def predict_crops(
                 source=[str(path) for path in batch_paths],
                 conf=max(0.0, confidence - 1e-9),
                 iou=iou,
-                imgsz=imgsz,
                 classes=selected_classes,
-                device=device,
-                batch=len(batch_paths),
                 max_det=MAX_DETECTIONS_PER_IMAGE,
-                verbose=False,
-                stream=False,
-                save=False,
             )
         except Exception as error:
-            raise ValueError("YOLO inference thất bại: {0}".format(error)) from error
+            raise ValueError("Inference thất bại: {0}".format(error)) from error
         if cancel_path and cancel_path.exists():
             cancelled = True
             break
@@ -339,8 +315,8 @@ def auto_label_project(
         checkpoint = Path(checkpoint_value).expanduser().resolve(strict=True)
     except (OSError, ValueError) as error:
         raise ValueError("Checkpoint không tồn tại.") from error
-    if not checkpoint.is_file() or checkpoint.suffix.casefold() != ".pt":
-        raise ValueError("Inference chỉ nhận checkpoint `.pt` nội bộ đã xác minh.")
+    if not checkpoint.is_file() or checkpoint.suffix.casefold() != MODEL_SUFFIX:
+        raise ValueError("Inference chỉ nhận model `.onnx` nội bộ đã xác minh.")
     run = verified_checkpoint_record(checkpoint)
     if run is None:
         raise ValueError("Checkpoint chưa được xác minh trong registry FrameForge hoặc checksum đã thay đổi.")
@@ -367,9 +343,8 @@ def auto_label_project(
     emit = progress or (lambda _event: None)
     device_info = inference_capabilities()
     if not device_info.get("available"):
-        raise ValueError("Inference cần PyTorch và Ultralytics trong Python engine.")
-    device = device_info.get("preferred_device", "cpu")
-    imgsz = _model_imgsz(run)
+        raise ValueError(device_info.get("gpu_error") or "Inference cần onnxruntime-directml trong Python engine.")
+    device = device_info["preferred_device"]
 
     image_rows = []
     skipped_changed = 0
@@ -411,16 +386,8 @@ def auto_label_project(
             "skipped_changed": skipped_changed, "skipped_duplicate": 0, "skipped_attempted": skipped_attempted,
         }
 
-    try:
-        from ultralytics import YOLO
-
-        model = YOLO(str(checkpoint), task="detect")
-        if _names_in_order(getattr(model, "names", None)) != expected_names:
-            raise ValueError("Schema class trong checkpoint không khớp registry; dừng inference để tránh sai class ID.")
-    except ValueError:
-        raise
-    except Exception as error:
-        raise ValueError("Không nạp được checkpoint YOLO đã xác minh: {0}".format(error)) from error
+    model = _load_detector(checkpoint, expected_names)
+    device = getattr(model, "device", device)
 
     checkpoint_stat = checkpoint.stat()
     checkpoint_signature = (checkpoint_stat.st_ino, checkpoint_stat.st_size, checkpoint_stat.st_mtime_ns)
@@ -473,16 +440,10 @@ def auto_label_project(
                 source=[str(path) for path in paths],
                 conf=max(0.0, confidence - 1e-9),
                 iou=iou,
-                imgsz=imgsz,
-                device=device,
-                batch=len(paths),
                 max_det=MAX_DETECTIONS_PER_IMAGE,
-                verbose=False,
-                stream=False,
-                save=False,
             )
         except Exception as error:
-            raise ValueError("YOLO inference thất bại: {0}".format(error)) from error
+            raise ValueError("Inference thất bại: {0}".format(error)) from error
         decoded = _decode_batch(raw_predictions, paths, expected_names, confidence, None)
         for row, result in zip(batch, decoded):
             completed += 1

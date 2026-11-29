@@ -234,7 +234,7 @@ def save_ai_suggestions(
         checkpoint = Path(checkpoint_value).expanduser().resolve(strict=True)
     except (OSError, ValueError) as error:
         raise ValueError("Checkpoint không còn được xác minh hoặc checksum đã thay đổi.") from error
-    if not checkpoint.is_file() or checkpoint.suffix.casefold() != ".pt":
+    if not checkpoint.is_file() or checkpoint.suffix.casefold() != ".onnx":
         raise ValueError("Inference chỉ nhận checkpoint YOLO nội bộ đã xác minh.")
     from frameforge.models import verified_checkpoint_record
 
