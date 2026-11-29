@@ -33,7 +33,7 @@
 * { box-sizing: border-box; }
 
 html, body, #root { width: 100%; height: 100%; margin: 0; }
-body { min-width: 1024px; min-height: 700px; overflow: hidden; background: var(--app); zoom: 1.12; }
+body { min-width: calc(1024px / 1.12); min-height: calc(700px / 1.12); overflow: hidden; background: var(--app); zoom: 1.12; }
 button, input, select { font: inherit; }
 button { color: inherit; }
 button:focus-visible, input:focus-visible, select:focus-visible {
@@ -47,8 +47,8 @@ input[type="range"] { accent-color: var(--blue); caret-color: var(--blue); }
 .app-shell {
   width: 100%;
   height: 100%;
-  min-width: 1024px;
-  min-height: 700px;
+  min-width: calc(1024px / 1.12);
+  min-height: calc(700px / 1.12);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -180,7 +180,7 @@ input[type="range"] { accent-color: var(--blue); caret-color: var(--blue); }
   flex: 1 1 auto;
   display: grid;
   grid-template-columns: minmax(180px, min(var(--source-width), 25vw)) 6px minmax(320px, 1fr) 6px minmax(260px, min(var(--settings-width), 31vw));
-  grid-template-rows: minmax(330px, 1fr) 6px minmax(110px, var(--gallery-height));
+  grid-template-rows: minmax(280px, 1fr) 6px minmax(110px, var(--gallery-height));
   min-height: 0;
   overflow: hidden;
   padding: 7px 8px 8px;
@@ -415,10 +415,11 @@ input[type="color"] { width: 100%; height: 27px; padding: 3px 5px; border: 1px s
 ::-webkit-scrollbar-thumb:hover { background: #5a5e66; }
 
 @media (max-width: 1240px) {
-  .topbar { gap: 10px; padding: 0 11px; }
-  .brand-lockup { min-width: 138px; }
+  .topbar { gap: 8px; padding: 0 10px; }
+  .brand-lockup { min-width: 124px; }
+  .project-name-block { min-width: 90px; flex-basis: 170px; }
   .tool-button { gap: 5px; padding: 0 6px; font-size: 11.5px; }
-  .workspace-layout { grid-template-columns: minmax(180px, min(var(--source-width), 24vw)) 6px minmax(320px, 1fr) 6px minmax(260px, min(var(--settings-width), 31vw)); }
+  .workspace-layout { grid-template-columns: minmax(170px, min(var(--source-width), 24vw)) 6px minmax(280px, 1fr) 6px minmax(250px, min(var(--settings-width), 31vw)); }
   .player-controls { gap: 4px; padding: 0 6px; }
   .frame-counter { max-width: 87px; overflow: hidden; text-overflow: ellipsis; }
   .time-counter { min-width: 57px; }
