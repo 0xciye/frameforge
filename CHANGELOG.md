@@ -1,5 +1,16 @@
 # Nhật ký thay đổi
 
+## Chưa phát hành — Cải thiện UX giai đoạn U1 và đồng bộ môi trường
+
+- Đồng bộ ngưỡng confidence mặc định 35% ở UI, engine, Rust và tài liệu (user decision 2026-11-29).
+- Thêm script `pnpm test:rust`/`pnpm check:rust` (tạo placeholder `engine/dist` cục bộ chỉ cho check/test), bộ test frontend Vitest (`pnpm test:ui`) và test tự động đối chiếu command giữa Rust và Python.
+- Chuyển tab không còn làm mất trạng thái Gán nhãn/Lọc ảnh hoặc hủy âm thầm batch inference; cảnh báo khi đóng app hoặc đổi dự án lúc tác vụ nền đang chạy.
+- Cách ly state tab Lọc ảnh và Dataset theo dự án (`key={projectPath}`), tránh giữ kết quả quét hoặc thư mục xuất của dự án trước.
+- Nút `<`/`>` trên canvas Gán nhãn duyệt theo danh sách đang lọc (thống nhất với `A`/`D`) và sửa số thứ tự box ở dòng tọa độ khi có gợi ý AI đã loại.
+- Sửa cắt giao diện ở cửa sổ tối thiểu 1024×700 khi `body` đặt `zoom: 1.12`.
+- Thanh tiến độ trích xuất tính theo khung hình thực của từng video (`frame_start`/`frame_end`) thay vì nhảy thẳng 100% khi trích 1 video.
+- Rút gọn giữa đường dẫn thư mục xuất ở tab Dataset bằng JS (`direction: ltr`), thêm chip `Tùy chỉnh` cho Ảnh trống tối đa, bỏ chú thích ngoặc còn sót ở thanh kết quả trích xuất.
+
 ## Chưa phát hành — Sửa lỗi sau audit
 
 - Thumbnail trong tab Lọc ảnh không còn kẹt ở trạng thái đang tải.

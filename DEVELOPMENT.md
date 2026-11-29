@@ -163,6 +163,14 @@ Response cuối có `id`, `ok` và `data` hoặc `error`; progress là các resp
 
 ## Nhật ký công việc
 
+### 2026-11-29 — Giai đoạn A, B, C và U1 (môi trường Windows, đồng bộ tài liệu, nền test UI, sửa lỗi UX)
+
+- **A1–A3:** Dựng `.venv` Python 3.12.16 (`engine[dev]`), cài `pnpm 9.15.9` + `node_modules` từ lockfile; thêm `scripts/rust-check.mjs` (`pnpm test:rust`, `pnpm check:rust`) tạo placeholder `engine/dist` cục bộ cho check/test; tách 35 file làm dở trước đó thành 4 commit theo chủ đề trên nhánh `feat/ux-improvements`.
+- **B1–B3:** Đồng bộ ngưỡng confidence mặc định `0.35` (35%) ở `engine/frameforge/inference.py`, `engine/frameforge_engine.py`, `src-tauri/src/lib.rs`, `src/ManualLabeling.tsx` và tài liệu; cập nhật tài liệu cũ (`README.md`, `DEVELOPMENT.md`, `AGENTS.md`) kèm các quyết định Q1–Q6 (user decision 2026-11-29); chuyển dispatcher sang `COMMAND_HANDLERS` và thêm `engine/tests/test_commands.py` đối chiếu command giữa Rust và Python.
+- **C1–C3:** Gom IPC vào `src/engine.ts`, tách hàm thuần Gán nhãn sang `src/labeling/geometry.ts` và `src/labeling/filters.ts`, cài `vitest@5.1.2` (`pnpm test:ui`) và nối vào `.github/workflows/ci.yml`.
+- **U1.1–U1.9:** Giữ `ManualLabeling` và `ImageCleanup` mounted khi chuyển tab (khóa phím/preview lúc ẩn, hỏi xác nhận khi đổi dự án hoặc đóng app lúc tác vụ nền đang chạy); cách ly state `ImageCleanup`/`DatasetManager` theo dự án (`key`); nút `<`/`>` tuân theo bộ lọc; sửa `min-width`/`min-height` theo `zoom: 1.12`; thêm `frame_start`/`frame_end` vào progress `extract_frames` để tính % theo frame; sửa chỉ số box ở dòng tọa độ; rút gọn giữa đường dẫn lưu Dataset bằng `src/paths.ts`; thêm chip `Tùy chỉnh` cho Ảnh trống tối đa; bỏ chú thích trong ngoặc ở thanh kết quả trích xuất.
+- **Kiểm chứng:** `pnpm test:engine` (117 passed), `pnpm test:ui` (16 passed), `pnpm build` (pass), `cargo fmt --check` (pass), `pnpm test:rust` (6 passed). Chưa click-through trong cửa sổ desktop đóng gói (chờ người dùng kiểm tra, gồm xác nhận bố cục ở 1024×700).
+
 ### 2026-11-18 — Video 4K UHD, crop giữ pixel và lớp theo dự án
 
 - Import, preview và extraction nhận video tối đa 3840×2160. Crop tâm/lưới giữ pixel đã giải mã, dùng PNG mặc định và đo độ nét trên crop gốc. Ô lưới được tạo lần lượt để giới hạn bộ nhớ tạm.

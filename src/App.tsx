@@ -1766,7 +1766,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
             <div><h2>Ảnh trong dự án</h2><span>{project.images.length} ảnh</span></div>
             <div className="gallery-summary">
               {progress && <span><Check size={13} /> {progress.exported_images} ảnh xuất</span>}
-              {progress && progress.duplicate_crops > 0 && <span>{progress.duplicate_crops} crop gần giống đã gộp (giữ ảnh nét nhất)</span>}
+              {progress && progress.duplicate_crops > 0 && <span>{progress.duplicate_crops} crop gần giống đã gộp</span>}
               {progress && progress.blurry_crops > 0 && <span>{progress.blurry_crops} crop mờ</span>}
               {progress && <span>{progress.elapsed_seconds}s</span>}
             </div>
