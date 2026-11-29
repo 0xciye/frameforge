@@ -45,6 +45,7 @@ input::selection { background: #286bb0; }
 input[type="range"] { accent-color: var(--blue); caret-color: var(--blue); }
 
 .app-shell {
+  position: relative;
   width: 100%;
   height: 100%;
   min-width: calc(1024px / 1.12);
@@ -88,6 +89,42 @@ input[type="range"] { accent-color: var(--blue); caret-color: var(--blue); }
 .project-name i { color: #e8b35c; font-size: 17px; font-style: normal; }
 .project-location { overflow: hidden; color: #858b96; font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
 .toolbar-actions { display: flex; flex: 1 1 auto; align-items: center; gap: 3px; min-width: 0; }
+.open-project-group { position: relative; display: inline-flex; align-items: center; }
+.tool-button-chevron { padding: 0 5px; margin-left: -2px; }
+.recent-projects-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 30;
+  width: 300px;
+  max-height: 320px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  border: 1px solid #3c424d;
+  border-radius: 7px;
+  background: #1a1d22;
+  box-shadow: 0 12px 28px #000a;
+}
+.recent-project-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--text);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.recent-project-item:hover { border-color: #39557a; background: #222a34; }
+.recent-project-item.current { border-color: #2f5a88; background: var(--blue-soft); }
+.recent-project-item strong { overflow: hidden; font-size: 12px; font-weight: 570; text-overflow: ellipsis; white-space: nowrap; }
+.recent-project-item small { overflow: hidden; color: var(--text-muted); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
 .toolbar-divider { height: 20px; width: 1px; flex: 0 0 auto; margin: 0 5px; background: #3a3c41; }
 .tool-button {
   height: 31px;
@@ -187,7 +224,7 @@ input[type="range"] { accent-color: var(--blue); caret-color: var(--blue); }
   padding: 7px 8px 8px;
 }
 .drop-active > .panel { border-color: #376da6; }
-.drop-overlay { position: absolute; z-index: 5; inset: 7px 8px 8px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 9px; border: 2px dashed #63a8f9; border-radius: 8px; color: #cfe5ff; background: #111a26ee; pointer-events: none; text-align: center; }
+.drop-overlay { position: absolute; z-index: 25; inset: 7px 8px 8px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 9px; border: 2px dashed #63a8f9; border-radius: 8px; color: #cfe5ff; background: #111a26ee; pointer-events: none; text-align: center; }
 .drop-overlay > svg { color: #76b4ff; }
 .drop-overlay strong { font-size: 14px; font-weight: 600; }
 .drop-overlay span { color: #a6c7ec; font-size: 11.5px; }
@@ -424,6 +461,7 @@ input[type="color"] { width: 100%; height: 27px; padding: 3px 5px; border: 1px s
 .status-right { flex: 0 1 58%; justify-content: flex-end; overflow: hidden; white-space: nowrap; }
 .status-right > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .status-separator { color: #676d76; }
+.status-saved { display: inline-flex; align-items: center; gap: 4px; color: var(--ok); }
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 

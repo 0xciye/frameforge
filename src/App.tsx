@@ -40,6 +40,7 @@ import ProjectGallery, { type GalleryImage } from "./ProjectGallery";
 import ManualLabeling, { type Annotation, type InferenceAttempt, type NegativeCandidate } from "./ManualLabeling";
 import { gridCropRects } from "./extractGrid";
 import type { ImageFilter } from "./labeling/filters";
+import { shortenMiddlePath } from "./paths";
 import { DEFAULT_SHARPNESS_THRESHOLD, SHARPNESS_MAX, SHARPNESS_MIN, SHARPNESS_STEP } from "./sharpness";
 
 type MediaSource = {
@@ -245,13 +246,44 @@ function formatBytes(bytes: number) {
 }
 
 const LAST_PROJECT_KEY = "frameforge.last-project.v1";
+const RECENT_PROJECTS_KEY = "frameforge.recent-projects.v1";
+const MAX_RECENT_PROJECTS = 8;
 
-function rememberProject(path: string) {
-  try { localStorage.setItem(LAST_PROJECT_KEY, path); } catch { /* per-device convenience only */ }
+function readRecentProjects(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RECENT_PROJECTS_KEY) ?? "null") as unknown;
+    const list = Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+    const last = localStorage.getItem(LAST_PROJECT_KEY);
+    if (last && !list.includes(last)) return [last, ...list].slice(0, MAX_RECENT_PROJECTS);
+    return list.slice(0, MAX_RECENT_PROJECTS);
+  } catch {
+    return [];
+  }
+}
+
+function writeRecentProjects(paths: string[]) {
+  try {
+    const next = paths.slice(0, MAX_RECENT_PROJECTS);
+    localStorage.setItem(RECENT_PROJECTS_KEY, JSON.stringify(next));
+    if (next[0]) localStorage.setItem(LAST_PROJECT_KEY, next[0]);
+    else localStorage.removeItem(LAST_PROJECT_KEY);
+  } catch { /* per-device convenience only */ }
+}
+
+function rememberProject(path: string): string[] {
+  const next = [path, ...readRecentProjects().filter((item) => item !== path)].slice(0, MAX_RECENT_PROJECTS);
+  writeRecentProjects(next);
+  return next;
+}
+
+function forgetProject(path: string): string[] {
+  const next = readRecentProjects().filter((item) => item !== path);
+  writeRecentProjects(next);
+  return next;
 }
 
 function lastProject() {
-  try { return localStorage.getItem(LAST_PROJECT_KEY); } catch { return null; }
+  return readRecentProjects()[0] ?? null;
 }
 
 function projectNameFromPath(path: string) {
@@ -289,6 +321,11 @@ function App() {
   const [sessionReady, setSessionReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dropActive, setDropActive] = useState(false);
+  const [recentProjects, setRecentProjects] = useState<string[]>(readRecentProjects);
+  const [recentMenuOpen, setRecentMenuOpen] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const savedNoticeTimer = useRef<number | null>(null);
+  const recentMenuRef = useRef<HTMLDivElement | null>(null);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("extract");
   const [mountedTabs, setMountedTabs] = useState<{ label: boolean; clean: boolean }>({ label: false, clean: false });
   const [labelFilterRequest, setLabelFilterRequest] = useState<{ filter: ImageFilter; token: number } | null>(null);
@@ -648,7 +685,8 @@ function App() {
             try {
               await openProjectPath(previous);
             } catch {
-              // The last project moved or was deleted: start empty.
+              // The last project moved or was deleted: prune it and start empty.
+              setRecentProjects(forgetProject(previous));
             }
           }
           return;
@@ -697,7 +735,7 @@ function App() {
         setFrameIndex(restoredFrame);
         setOutputDirectory(typeof snapshot.session.output_directory === "string" ? snapshot.session.output_directory : "");
         setActiveTab("extract");
-        if (originalIsSafeToResume) rememberProject(requestedProjectPath);
+        if (originalIsSafeToResume) setRecentProjects(rememberProject(requestedProjectPath));
         setGalleryThumbnails({});
         annotationSaveFailed.current = false;
       } catch (reason) {
@@ -1080,7 +1118,7 @@ function App() {
       };
       setProject(empty);
       setProjectPath(path);
-      rememberProject(path);
+      setRecentProjects(rememberProject(path));
       setMountedTabs({ label: activeTab === "label", clean: activeTab === "clean" });
       setOptions(DEFAULT_OPTIONS);
       setSelectedPaths([]);
@@ -1159,7 +1197,19 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     setGalleryThumbnails({});
     setDirty(settingsMigrated);
     setError(null);
-    rememberProject(path);
+    setRecentProjects(rememberProject(path));
+  }
+
+  async function openRecentProject(path: string) {
+    setRecentMenuOpen(false);
+    if (path === projectPath) return;
+    if (!(await mayReplaceCurrentProject())) return;
+    try {
+      await openProjectPath(path);
+    } catch (reason) {
+      setRecentProjects(forgetProject(path));
+      setError(`Không mở được dự án "${projectNameFromPath(path)}": ${String(reason)}`);
+    }
   }
 
   async function saveProject(): Promise<string | null> {
@@ -1194,9 +1244,12 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
         settings: options,
       }));
       setProjectPath(path);
-      rememberProject(path);
+      setRecentProjects(rememberProject(path));
       setDirty(false);
       setError(null);
+      setSavedNotice(true);
+      if (savedNoticeTimer.current !== null) window.clearTimeout(savedNoticeTimer.current);
+      savedNoticeTimer.current = window.setTimeout(() => setSavedNotice(false), 2000);
       return path;
     } catch (reason) {
       setError(String(reason));
@@ -1546,8 +1599,28 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     return () => window.removeEventListener("keydown", onExtractKeyDown);
   }, []);
 
+  useEffect(() => {
+    if (!recentMenuOpen) return;
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      if (!recentMenuRef.current?.contains(event.target as Node)) setRecentMenuOpen(false);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setRecentMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [recentMenuOpen]);
+
+  useEffect(() => () => {
+    if (savedNoticeTimer.current !== null) window.clearTimeout(savedNoticeTimer.current);
+  }, []);
+
   return (
-    <main className="app-shell">
+    <main className={`app-shell${dropActive ? " drop-active" : ""}`}>
       <header className="topbar">
         <div className="brand-lockup">
           <div className="brand-mark" aria-hidden="true"><span /><span /><span /></div>
@@ -1562,9 +1635,40 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
           <button className="tool-button" type="button" onClick={() => void createProject()} title="Tạo dự án mới">
             <Plus size={15} /><span>Mới</span>
           </button>
-          <button className="tool-button" type="button" onClick={() => void openProject()} title="Mở dự án">
-            <FolderOpen size={15} /><span>Mở</span>
-          </button>
+          <div className="open-project-group" ref={recentMenuRef}>
+            <button className="tool-button" type="button" onClick={() => void openProject()} title="Mở dự án (Ctrl+O)">
+              <FolderOpen size={15} /><span>Mở</span>
+            </button>
+            {recentProjects.length > 0 && (
+              <button
+                className="tool-button tool-button-chevron"
+                type="button"
+                aria-label="Dự án gần đây"
+                aria-expanded={recentMenuOpen}
+                title="Dự án gần đây"
+                onClick={() => setRecentMenuOpen((current) => !current)}
+              >
+                <ChevronDown size={13} />
+              </button>
+            )}
+            {recentMenuOpen && recentProjects.length > 0 && (
+              <div className="recent-projects-menu" role="menu" aria-label="Dự án gần đây">
+                {recentProjects.map((path) => (
+                  <button
+                    key={path}
+                    type="button"
+                    role="menuitem"
+                    className={`recent-project-item${path === projectPath ? " current" : ""}`}
+                    title={path}
+                    onClick={() => { void openRecentProject(path); }}
+                  >
+                    <strong>{projectNameFromPath(path)}</strong>
+                    <small>{shortenMiddlePath(path, 44)}</small>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <button className="tool-button" type="button" onClick={() => void saveProject()} title="Lưu dự án">
             <SaveIcon size={15} /><span>Lưu</span>
           </button>
@@ -1725,8 +1829,6 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
             ) : null}
           </div>
         </aside>
-
-        {dropActive && <div className="drop-overlay" aria-live="polite"><FolderPlus size={25} /><strong>Thả video hoặc ảnh để thêm vào dự án</strong><span>FrameForge chỉ đọc tệp trên máy này</span></div>}
 
         <div className="split-handle split-handle-vertical split-source" {...splitterProps("source", "Điều chỉnh chiều rộng danh sách nguồn")} />
 
@@ -1972,7 +2074,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
           <span className={`status-light ${engineStatus}`} />
           <span>{extracting ? "Đang trích xuất" : engineStatus === "ready" ? "Sẵn sàng" : engineStatus === "checking" ? "Đang kết nối engine" : "Engine không khả dụng"}</span>
           {selectedSource && <><span className="status-separator">/</span><span>{selectedSource.kind === "video" ? `${selectedSource.fps?.toFixed(2) ?? "—"} FPS` : "Ảnh"}</span></>}
-          {dirty && <><span className="status-separator">/</span><span>Chưa lưu</span></>}
+          {dirty ? <><span className="status-separator">/</span><span>Chưa lưu</span></> : savedNotice ? <><span className="status-separator">/</span><span className="status-saved"><Check size={12} /> Đã lưu</span></> : null}
         </div>
         <div className="status-right">
           <span>{outputDirectory || (projectPath ? `${projectNameFromPath(projectPath)}_frames cạnh dự án` : "Đầu ra chưa chọn")}</span>
@@ -1980,6 +2082,8 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
           <span>FrameForge · {activeTab === "label" ? "Gán nhãn" : activeTab === "dataset" ? "Dataset" : activeTab === "clean" ? "Lọc ảnh" : "Trích xuất"}</span>
         </div>
       </footer>
+
+      {dropActive && <div className="drop-overlay" aria-live="polite"><FolderPlus size={25} /><strong>Thả video, ảnh hoặc dự án .ffproj</strong></div>}
     </main>
   );
 }

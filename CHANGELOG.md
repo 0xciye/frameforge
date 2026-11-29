@@ -1,5 +1,13 @@
 # Nhật ký thay đổi
 
+## Chưa phát hành — Cải thiện UX giai đoạn U3 (Luồng 4 bước liền mạch)
+
+- Mở thư mục đầu ra trong Explorer an toàn qua `tauri-plugin-opener` (Rust chỉ cho phép mở thư mục đã tồn tại nằm trong thư mục dự án hoặc thư mục xuất) kèm nút Sao chép đường dẫn ở tab Dataset và Trích xuất.
+- Bấm từng dòng trong mục “Không xuất” của tab Dataset mở thẳng tab Gán nhãn với bộ lọc tương ứng (`Có gợi ý AI chờ duyệt`, `Ảnh trống chờ xác nhận`, `Chưa xong`).
+- Thêm nút hành động ngay trên màn hình trống của Lọc ảnh / Gán nhãn / Dataset; double-click (hoặc click ảnh không có video nguồn) trên Gallery mở ảnh đó ở tab Gán nhãn; thanh bước hiện số đếm thật của dự án.
+- Tab Trích xuất: nút `Tất cả` chọn/bỏ chọn nguồn, nút `Từ đây`/`Đến đây` cạnh timeline, overlay lưới mảnh khớp công thức engine ở chế độ Lưới, phím `Space`/`←`/`→` điều khiển video, khóa nút Trích xuất khi kích thước crop không hợp lệ.
+- Nhớ tối đa 8 dự án gần nhất (dropdown cạnh nút Mở, tự gỡ dự án không còn tồn tại), phủ `.drop-overlay` trên toàn cửa sổ ở mọi tab, hiện xác nhận “Đã lưu” thoáng qua trên thanh trạng thái.
+
 ## Chưa phát hành — Cải thiện UX giai đoạn U2 (Gán nhãn & Lọc ảnh)
 
 - Tách `ManualLabeling` thành các module con (`ImageList`, `LabelCanvas`, `ModelPanel`, `useAnnotationHistory`, `useLabelShortcuts`).
