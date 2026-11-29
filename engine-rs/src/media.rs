@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, UNIX_EPOCH};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -179,7 +180,10 @@ fn encode_png(img: &RgbImage, _fast: bool) -> EngineResult<Vec<u8>> {
     Ok(buf)
 }
 
-fn thumbnail_data_url(img: &RgbImage, max_edge: u32) -> EngineResult<String> {
+const THUMB_CACHE_MAX_BYTES_DEFAULT: u64 = 256 * 1024 * 1024;
+static THUMB_CACHE_WRITES: AtomicUsize = AtomicUsize::new(0);
+
+fn thumbnail_jpeg_bytes(img: &RgbImage, max_edge: u32) -> EngineResult<Vec<u8>> {
     let (w, h) = img.dimensions();
     let scale = (max_edge as f64 / w.max(h) as f64).min(1.0);
     let thumb = if scale < 1.0 {
@@ -189,8 +193,121 @@ fn thumbnail_data_url(img: &RgbImage, max_edge: u32) -> EngineResult<String> {
     } else {
         img.clone()
     };
-    let bytes = encode_jpeg(&thumb, 68)?;
+    encode_jpeg(&thumb, 68)
+}
+
+fn thumbnail_data_url(img: &RgbImage, max_edge: u32) -> EngineResult<String> {
+    let bytes = thumbnail_jpeg_bytes(img, max_edge)?;
     Ok(format!("data:image/jpeg;base64,{}", BASE64.encode(bytes)))
+}
+
+fn thumb_cache_dir() -> PathBuf {
+    crate::util::app_data_dir().join("thumb-cache")
+}
+
+fn thumb_cache_max_bytes() -> (u64, bool) {
+    if let Some(raw) = std::env::var_os("FRAMEFORGE_THUMB_CACHE_MAX_BYTES")
+        && let Ok(parsed) = raw.to_string_lossy().parse::<u64>()
+    {
+        return (parsed, true);
+    }
+    (THUMB_CACHE_MAX_BYTES_DEFAULT, false)
+}
+
+fn thumb_cache_key(path: &Path, size: u64, mtime_ns: u128) -> String {
+    sha256_bytes(
+        format!(
+            "v1|{}|{}|{}",
+            norm_case(&path.to_string_lossy()),
+            size,
+            mtime_ns
+        )
+        .as_bytes(),
+    )
+}
+
+fn cached_thumbnail_data_url(
+    path: &Path,
+    cache_dir: &Path,
+    max_edge: u32,
+) -> Option<(String, bool)> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let key = thumb_cache_key(path, meta.len(), mtime_ns);
+    let shard_dir = cache_dir.join(&key[..2]);
+    let cache_file = shard_dir.join(format!("{key}.jpg"));
+
+    if let Ok(bytes) = fs::read(&cache_file)
+        && !bytes.is_empty()
+    {
+        return Some((
+            format!("data:image/jpeg;base64,{}", BASE64.encode(bytes)),
+            false,
+        ));
+    }
+
+    let img = read_rgb_image(path)?;
+    let bytes = thumbnail_jpeg_bytes(&img, max_edge).ok()?;
+    if fs::create_dir_all(&shard_dir).is_ok() {
+        let seq = THUMB_CACHE_WRITES.fetch_add(1, Ordering::Relaxed);
+        let tmp = shard_dir.join(format!("{key}.tmp.{}.{seq}", std::process::id()));
+        if fs::write(&tmp, &bytes).is_ok() {
+            if fs::rename(&tmp, &cache_file).is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+        }
+    }
+    Some((
+        format!("data:image/jpeg;base64,{}", BASE64.encode(bytes)),
+        true,
+    ))
+}
+
+fn prune_thumb_cache(cache_dir: &Path, max_bytes: u64) {
+    let Ok(shards) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut entries: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    let mut total_bytes = 0u64;
+    for shard in shards.flatten() {
+        let Ok(files) = fs::read_dir(shard.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let p = file.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("jpg") {
+                continue;
+            }
+            let Ok(meta) = file.metadata() else {
+                continue;
+            };
+            let len = meta.len();
+            let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+            total_bytes = total_bytes.saturating_add(len);
+            entries.push((p, len, mtime));
+        }
+    }
+    if total_bytes <= max_bytes {
+        return;
+    }
+    entries.sort_by_key(|(_, _, mtime)| *mtime);
+    let target = (max_bytes / 5).saturating_mul(4);
+    for (p, len, _) in entries {
+        if total_bytes <= target {
+            break;
+        }
+        if fs::remove_file(&p).is_ok() {
+            total_bytes = total_bytes.saturating_sub(len);
+        }
+    }
 }
 
 fn candidate_paths(selected: &[String]) -> (Vec<PathBuf>, usize) {
@@ -333,21 +450,36 @@ pub fn image_thumbnails(path_values: &Value) -> EngineResult<Value> {
         };
         keys.push(s.to_string());
     }
-    let pairs: Vec<(String, Value)> = keys
+    let cache_dir = thumb_cache_dir();
+    let pairs: Vec<(String, Value, bool)> = keys
         .into_par_iter()
         .map(|s| {
             let path = crate::util::expand_user(&s);
-            let thumb = if is_image_ext(&path) && path.is_file() {
-                read_rgb_image(&path).and_then(|img| thumbnail_data_url(&img, 180).ok())
+            let (thumb, wrote) = if is_image_ext(&path) {
+                match cached_thumbnail_data_url(&path, &cache_dir, 180) {
+                    Some((url, wrote)) => (Some(url), wrote),
+                    None => (None, false),
+                }
             } else {
-                None
+                (None, false)
             };
-            (s, thumb.map(Value::String).unwrap_or(Value::Null))
+            (s, thumb.map(Value::String).unwrap_or(Value::Null), wrote)
         })
         .collect();
     let mut thumbnails = Map::with_capacity(pairs.len());
-    for (k, v) in pairs {
+    let mut new_writes = 0usize;
+    for (k, v, wrote) in pairs {
+        if wrote {
+            new_writes += 1;
+        }
         thumbnails.insert(k, v);
+    }
+    if new_writes > 0 {
+        let (max_bytes, custom_cap) = thumb_cache_max_bytes();
+        let total = THUMB_CACHE_WRITES.load(Ordering::Relaxed);
+        if custom_cap || (total % 256) < new_writes {
+            prune_thumb_cache(&cache_dir, max_bytes);
+        }
     }
     Ok(json!({ "thumbnails": Value::Object(thumbnails) }))
 }
@@ -1328,3 +1460,59 @@ pub fn extract_frames(
 
 #[allow(dead_code)]
 fn _unused_cursor(_: Cursor<Vec<u8>>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumb_cache_hits_invalidates_and_prunes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cache_dir = dir.path().join("thumb-cache");
+        let img1 = dir.path().join("a.png");
+        let img2 = dir.path().join("b.png");
+
+        let mut a = RgbImage::new(240, 240);
+        for p in a.pixels_mut() {
+            *p = Rgb([20, 120, 220]);
+        }
+        a.save(&img1).unwrap();
+
+        let mut b = RgbImage::new(240, 240);
+        for p in b.pixels_mut() {
+            *p = Rgb([220, 80, 30]);
+        }
+        b.save(&img2).unwrap();
+
+        // First call -> cache miss (wrote=true)
+        let (url1, wrote1) = cached_thumbnail_data_url(&img1, &cache_dir, 180).unwrap();
+        assert!(wrote1);
+        assert!(url1.starts_with("data:image/jpeg;base64,"));
+
+        // Second call -> cache hit (wrote=false) with identical bytes
+        let (url2, wrote2) = cached_thumbnail_data_url(&img1, &cache_dir, 180).unwrap();
+        assert!(!wrote2);
+        assert_eq!(url1, url2);
+
+        // Overwrite img1 with different content -> cache miss (wrote=true) & different thumbnail
+        b.save(&img1).unwrap();
+        let (url3, wrote3) = cached_thumbnail_data_url(&img1, &cache_dir, 180).unwrap();
+        assert!(wrote3);
+        assert_ne!(url1, url3);
+
+        // Populate second image and prune with a tiny byte limit (1 byte)
+        let (_, wrote_b) = cached_thumbnail_data_url(&img2, &cache_dir, 180).unwrap();
+        assert!(wrote_b);
+        prune_thumb_cache(&cache_dir, 1);
+
+        let mut remaining = 0usize;
+        for shard in fs::read_dir(&cache_dir).unwrap().flatten() {
+            for f in fs::read_dir(shard.path()).unwrap().flatten() {
+                if f.path().extension().and_then(|e| e.to_str()) == Some("jpg") {
+                    remaining += 1;
+                }
+            }
+        }
+        assert_eq!(remaining, 0);
+    }
+}

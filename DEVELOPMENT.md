@@ -118,6 +118,14 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
   - `review_images` (100.000 đường dẫn): **15,69 ms** (đã đạt mục tiêu < 1 s).
 - **Kết quả nghiệp vụ:** Từ chối đúng đường dẫn tương đối, đuôi không hợp lệ và tệp không tồn tại; 9/9 test Rust của `src-tauri` đều pass.
 
+### T8 — Cache thumbnail trên đĩa trong App Data (`engine-rs/src/media.rs`)
+
+- **Thay đổi:** Lưu cache JPEG 180 px của `image_thumbnails` tại `<AppData>/thumb-cache/<2-hex>/<sha256>.jpg` theo khóa `v1|<norm_case(path)>|<size>|<mtime_ns>`, ghi nguyên tử qua tệp tạm + `rename`, tự cắt dọn theo LRU (xóa tệp cũ nhất về 80% hạn mức) khi vượt giới hạn mặc định 256 MiB (`FRAMEFORGE_THUMB_CACHE_MAX_BYTES`). Thêm unit test `thumb_cache_hits_invalidates_and_prunes`.
+- **Số đo trước → sau** (i3-12100F, 64 ảnh PNG 640×640 thật trong dự án `valorant`):
+  - `image_thumbnails` ×64 (lần 1, ghi cache): **136,9 ms** → **112,0 ms** (466,7 KB).
+  - `image_thumbnails` ×64 (lần 2, trúng cache): **131,7 ms** → **2,2 ms** (nhanh hơn **60×**, vượt mục tiêu < 20 ms).
+- **Kết quả nghiệp vụ:** Trả cùng payload JPEG 466,7 KB; tự làm mới khi ảnh gốc đổi kích thước/mtime và không bao giờ ghi vào thư mục ảnh người dùng.
+
 ## Công cụ và cài đặt
 
 - Node.js, pnpm, Rust stable và toolchain MSVC của Windows. Không cần Python.
