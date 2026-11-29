@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backend;
 #[path = "../assets/icons/lucide.rs"]
 mod icons;
 mod theme;
@@ -11,6 +12,10 @@ use std::sync::Arc;
 
 use egui::{Align, Frame, Key, Layout, Margin, Stroke, ViewportBuilder, ViewportCommand};
 use egui_wgpu::{WgpuConfiguration, WgpuSetup, wgpu};
+use serde_json::json;
+
+use crate::backend::Backend;
+use crate::backend::types::{BackendEvent, EngineStatus, HealthResponse, InferenceCapabilities};
 
 use crate::theme::{
     APP_BG, DEFAULT_UI_SCALE, LINE_SOFT, MAX_UI_SCALE, MIN_UI_SCALE, STATUSBAR_HEIGHT, TEXT_MUTED,
@@ -74,6 +79,11 @@ fn load_window_icon() -> Option<Arc<egui::IconData>> {
 }
 
 struct FrameForgeApp {
+    backend: Backend,
+    engine_status: EngineStatus,
+    engine_version: Option<String>,
+    gpu_ready: bool,
+    gpu_error: Option<String>,
     active_tab: ActiveTab,
     ui_scale: f32,
     gpu_label: String,
@@ -93,6 +103,11 @@ impl FrameForgeApp {
         theme::install_fonts_and_theme(&cc.egui_ctx);
         cc.egui_ctx.set_zoom_factor(DEFAULT_UI_SCALE);
 
+        let repaint_ctx = cc.egui_ctx.clone();
+        let backend = Backend::new(Arc::new(move || repaint_ctx.request_repaint()));
+        backend.run_short("health", json!({}));
+        backend.run_short("inference_capabilities", json!({}));
+
         let gpu_label = cc
             .wgpu_render_state
             .as_ref()
@@ -103,10 +118,15 @@ impl FrameForgeApp {
             .unwrap_or_else(|| "wgpu".to_owned());
 
         Self {
+            backend,
+            engine_status: EngineStatus::Checking,
+            engine_version: None,
+            gpu_ready: false,
+            gpu_error: None,
             active_tab: launch.initial_tab,
             ui_scale: DEFAULT_UI_SCALE,
             gpu_label,
-            status_text: "Khung giao diện N1 sẵn sàng".to_owned(),
+            status_text: "Đang kiểm tra engine".to_owned(),
             error_message: None,
             extract: ExtractShellState::default(),
             label: LabelShellState::default(),
@@ -115,6 +135,56 @@ impl FrameForgeApp {
             gallery: WidgetGalleryState::default(),
             screenshot_out: launch.screenshot_out,
             frame_counter: 0,
+        }
+    }
+
+    fn poll_backend_events(&mut self) {
+        for event in self.backend.poll_events() {
+            if let BackendEvent::Finished {
+                command, result, ..
+            } = event
+            {
+                match command.as_str() {
+                    "health" => match result.and_then(|v| {
+                        serde_json::from_value::<HealthResponse>(v).map_err(|e| e.to_string())
+                    }) {
+                        Ok(info) if info.status == "ok" && info.runtime == "rust" => {
+                            self.engine_version = Some(info.engine_version.clone());
+                            self.engine_status = EngineStatus::Ready {
+                                version: info.engine_version,
+                                gpu_ready: self.gpu_ready,
+                                gpu_error: self.gpu_error.clone(),
+                            };
+                            self.status_text = "Sẵn sàng".to_owned();
+                        }
+                        Ok(_) => {
+                            self.engine_status =
+                                EngineStatus::Error("Phản hồi health không hợp lệ.".to_owned());
+                        }
+                        Err(err) => {
+                            self.engine_status = EngineStatus::Error(err.clone());
+                            self.error_message = Some(err);
+                        }
+                    },
+                    "inference_capabilities" => {
+                        if let Ok(val) = result
+                            && let Ok(caps) = serde_json::from_value::<InferenceCapabilities>(val)
+                        {
+                            self.gpu_ready = caps.available
+                                && caps.preferred_device.as_deref() == Some("directml");
+                            self.gpu_error = caps.gpu_error;
+                            if let Some(version) = self.engine_version.clone() {
+                                self.engine_status = EngineStatus::Ready {
+                                    version,
+                                    gpu_ready: self.gpu_ready,
+                                    gpu_error: self.gpu_error.clone(),
+                                };
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -188,6 +258,7 @@ impl FrameForgeApp {
 impl eframe::App for FrameForgeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.poll_backend_events();
         self.handle_global_shortcuts(&ctx);
         self.handle_screenshot(&ctx);
 
@@ -195,8 +266,12 @@ impl eframe::App for FrameForgeApp {
             .frame(Frame::new().fill(TOPBAR_BG))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                if let Some(action) = show_toolbar(ui, "Chưa lưu dự án", "Khung giao diện N1")
-                {
+                if let Some(action) = show_toolbar(
+                    ui,
+                    "Chưa lưu dự án",
+                    "Chưa mở tệp dự án",
+                    &self.engine_status,
+                ) {
                     match action {
                         ToolbarAction::NewProject => {
                             self.status_text = "Tạo dự án mới sẽ nối ở giai đoạn N3.".to_owned();

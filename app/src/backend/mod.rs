@@ -1,0 +1,294 @@
+pub mod security;
+pub mod types;
+pub mod worker;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use serde_json::{Value, json};
+
+use crate::backend::types::{BackendEvent, JobId};
+use crate::backend::worker::WorkerManager;
+
+struct Task {
+    job_id: JobId,
+    command: String,
+    arguments: Value,
+}
+
+const READ_POOL_THREADS: usize = 3;
+
+pub struct Backend {
+    next_id: AtomicU64,
+    read_tx: Sender<Task>,
+    #[allow(dead_code)]
+    write_tx: Sender<Task>,
+    event_tx: Sender<BackendEvent>,
+    event_rx: Receiver<BackendEvent>,
+    workers: WorkerManager,
+    app_data_dir: PathBuf,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Backend {
+    pub fn new(repaint: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self::with_app_data_dir(frameforge_engine::util::app_data_dir(), repaint)
+    }
+
+    pub fn with_app_data_dir(app_data_dir: PathBuf, repaint: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let (read_tx, read_rx) = unbounded::<Task>();
+        let (write_tx, write_rx) = unbounded::<Task>();
+        let (event_tx, event_rx) = unbounded::<BackendEvent>();
+
+        for idx in 0..READ_POOL_THREADS {
+            let rx = read_rx.clone();
+            let tx = event_tx.clone();
+            let rp = Arc::clone(&repaint);
+            let _ = thread::Builder::new()
+                .name(format!("ff-engine-read-{idx}"))
+                .spawn(move || run_in_process_loop(rx, tx, rp));
+        }
+
+        // Single dedicated thread serializes every .ffproj and session write in strict FIFO order.
+        {
+            let tx = event_tx.clone();
+            let rp = Arc::clone(&repaint);
+            let _ = thread::Builder::new()
+                .name("ff-engine-write".to_owned())
+                .spawn(move || run_in_process_loop(write_rx, tx, rp));
+        }
+
+        Self {
+            next_id: AtomicU64::new(1),
+            read_tx,
+            write_tx,
+            event_tx,
+            event_rx,
+            workers: WorkerManager::default(),
+            app_data_dir,
+            repaint,
+        }
+    }
+
+    fn alloc_id(&self) -> JobId {
+        JobId(self.next_id.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub fn run_short(&self, command: impl Into<String>, arguments: Value) -> JobId {
+        let job_id = self.alloc_id();
+        let _ = self.read_tx.send(Task {
+            job_id,
+            command: command.into(),
+            arguments,
+        });
+        job_id
+    }
+
+    #[allow(dead_code)]
+    pub fn run_write(&self, command: impl Into<String>, arguments: Value) -> JobId {
+        let job_id = self.alloc_id();
+        let _ = self.write_tx.send(Task {
+            job_id,
+            command: command.into(),
+            arguments,
+        });
+        job_id
+    }
+
+    #[allow(dead_code)]
+    pub fn run_worker(&self, command: impl Into<String>, arguments: Value) -> JobId {
+        let job_id = self.alloc_id();
+        self.workers.spawn_job(
+            job_id,
+            command.into(),
+            arguments,
+            self.app_data_dir.clone(),
+            self.event_tx.clone(),
+            Arc::clone(&self.repaint),
+        );
+        job_id
+    }
+
+    #[allow(dead_code)]
+    pub fn cancel_worker(&self, job_id: JobId) -> Result<bool, String> {
+        self.workers.cancel(job_id)
+    }
+
+    #[allow(dead_code)]
+    pub fn cancel_all_workers(&self) {
+        self.workers.cancel_all();
+    }
+
+    #[allow(dead_code)]
+    pub fn has_active_worker_jobs(&self) -> bool {
+        self.workers.has_active_jobs()
+    }
+
+    pub fn poll_events(&self) -> Vec<BackendEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.event_rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    #[allow(dead_code)]
+    pub fn app_data_dir(&self) -> &PathBuf {
+        &self.app_data_dir
+    }
+}
+
+fn run_in_process_loop(
+    rx: Receiver<Task>,
+    tx: Sender<BackendEvent>,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+) {
+    while let Ok(task) = rx.recv() {
+        let job_id = task.job_id;
+        let command = task.command;
+        let req = json!({
+            "id": format!("job-{}", job_id.0),
+            "command": command,
+            "arguments": task.arguments,
+        });
+        let progress_tx = tx.clone();
+        let progress_cmd = command.clone();
+        let progress_rp = Arc::clone(&repaint);
+        let mut on_progress = move |payload: Value| {
+            let _ = progress_tx.send(BackendEvent::Progress {
+                job_id,
+                command: progress_cmd.clone(),
+                payload,
+            });
+            progress_rp();
+        };
+
+        let raw = frameforge_engine::handle_request(req, Some(&mut on_progress));
+        let result = parse_engine_response(raw);
+        let _ = tx.send(BackendEvent::Finished {
+            job_id,
+            command,
+            result,
+        });
+        repaint();
+    }
+}
+
+fn parse_engine_response(raw: Value) -> Result<Value, String> {
+    if raw.get("ok").and_then(Value::as_bool) == Some(true) {
+        Ok(raw.get("data").cloned().unwrap_or(Value::Null))
+    } else {
+        let msg = raw
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("Lệnh engine thất bại.");
+        Err(msg.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn noop_repaint() -> Arc<dyn Fn() + Send + Sync> {
+        Arc::new(|| {})
+    }
+
+    fn wait_for_n(backend: &Backend, count: usize, timeout: Duration) -> Vec<BackendEvent> {
+        let start = Instant::now();
+        let mut out = Vec::new();
+        while out.len() < count && start.elapsed() < timeout {
+            out.extend(backend.poll_events());
+            if out.len() < count {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn write_queue_preserves_strict_fifo_order() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let backend = Backend::with_app_data_dir(dir.path().to_path_buf(), noop_repaint());
+        let proj = dir.path().join("fifo.ffproj");
+        let proj_str = proj.to_string_lossy().into_owned();
+
+        let id1 = backend.run_write(
+            "create_project",
+            json!({ "path": proj_str, "name": "FIFO" }),
+        );
+        let id2 = backend.run_write(
+            "set_project_classes",
+            json!({ "path": proj_str, "class_names": ["head"] }),
+        );
+        let id3 = backend.run_write(
+            "set_project_classes",
+            json!({ "path": proj_str, "class_names": ["head", "body"] }),
+        );
+
+        let events = wait_for_n(&backend, 3, Duration::from_secs(5));
+        assert_eq!(events.len(), 3);
+        let ids: Vec<JobId> = events
+            .iter()
+            .map(|e| match e {
+                BackendEvent::Finished { job_id, result, .. } => {
+                    assert!(result.is_ok(), "Write failed: {result:?}");
+                    *job_id
+                }
+                _ => panic!("Unexpected progress event"),
+            })
+            .collect();
+        assert_eq!(ids, vec![id1, id2, id3]);
+    }
+
+    #[test]
+    fn engine_error_returns_vietnamese_message() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let backend = Backend::with_app_data_dir(dir.path().to_path_buf(), noop_repaint());
+        let missing = dir.path().join("khong_ton_tai.ffproj");
+        backend.run_short("load_project", json!({ "path": missing.to_string_lossy() }));
+
+        let events = wait_for_n(&backend, 1, Duration::from_secs(5));
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            BackendEvent::Finished {
+                result: Err(msg), ..
+            } => {
+                assert!(!msg.is_empty());
+            }
+            other => panic!("Expected Vietnamese error, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn health_and_inference_capabilities_run_in_process() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let backend = Backend::with_app_data_dir(dir.path().to_path_buf(), noop_repaint());
+        backend.run_short("health", json!({}));
+        backend.run_short("inference_capabilities", json!({}));
+
+        let events = wait_for_n(&backend, 2, Duration::from_secs(5));
+        assert_eq!(events.len(), 2);
+        for ev in events {
+            match ev {
+                BackendEvent::Finished {
+                    command, result, ..
+                } => {
+                    let data = result.unwrap_or_else(|e| panic!("{command} failed: {e}"));
+                    if command == "health" {
+                        assert_eq!(data["status"], "ok");
+                        assert_eq!(data["runtime"], "rust");
+                    } else if command == "inference_capabilities" {
+                        assert!(data["providers"].is_array());
+                    }
+                }
+                _ => panic!("Unexpected event"),
+            }
+        }
+    }
+}

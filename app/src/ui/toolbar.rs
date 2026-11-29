@@ -1,7 +1,8 @@
 use egui::{Align, Frame, Id, Layout, Margin, Popup, PopupCloseBehavior, Stroke, Ui};
 
+use crate::backend::types::EngineStatus;
 use crate::icons;
-use crate::theme::{self, LINE_SOFT, TEXT, TEXT_MUTED, TOPBAR_BG, TOPBAR_HEIGHT, WARN};
+use crate::theme::{self, DANGER, LINE_SOFT, OK, TEXT, TEXT_MUTED, TOPBAR_BG, TOPBAR_HEIGHT, WARN};
 use crate::ui::widgets::{
     ButtonTone, draw_brand_mark, icon_button, status_dot, styled_button, toolbar_divider,
 };
@@ -28,6 +29,7 @@ pub fn show_toolbar(
     ui: &mut Ui,
     project_name: &str,
     project_location: &str,
+    engine_status: &EngineStatus,
 ) -> Option<ToolbarAction> {
     let mut action = None;
     Frame::new()
@@ -154,12 +156,42 @@ pub fn show_toolbar(
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 7.0;
-                    ui.label(
-                        egui::RichText::new("Chờ nối engine")
+                    let (dot_color, badge_label, tooltip) = match engine_status {
+                        EngineStatus::Checking => (
+                            WARN,
+                            "Đang kết nối".to_owned(),
+                            "Đang kiểm tra engine và GPU DirectML".to_owned(),
+                        ),
+                        EngineStatus::Ready {
+                            version,
+                            gpu_ready,
+                            gpu_error,
+                        } => {
+                            if *gpu_ready {
+                                (
+                                    OK,
+                                    "Engine sẵn sàng · DirectML".to_owned(),
+                                    format!("Engine Rust v{version} · GPU DirectML sẵn sàng"),
+                                )
+                            } else {
+                                (
+                                    WARN,
+                                    "Engine sẵn sàng · Chưa có GPU".to_owned(),
+                                    gpu_error.clone().unwrap_or_else(|| {
+                                        "Không phát hiện GPU DirectML".to_owned()
+                                    }),
+                                )
+                            }
+                        }
+                        EngineStatus::Error(msg) => (DANGER, "Engine lỗi".to_owned(), msg.clone()),
+                    };
+                    let lbl = ui.label(
+                        egui::RichText::new(badge_label)
                             .size(11.5)
                             .color(TEXT_MUTED),
                     );
-                    status_dot(ui, WARN);
+                    lbl.on_hover_text(tooltip);
+                    status_dot(ui, dot_color);
                 });
             });
         });
