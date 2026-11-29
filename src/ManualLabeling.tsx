@@ -1,124 +1,57 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { confirm, open } from "@tauri-apps/plugin-dialog";
 import {
-  ArrowLeft,
-  ArrowRight,
   Ban,
   Check,
-  CheckCheck,
   CheckCircle2,
   FileImage,
   Hand,
-  LoaderCircle,
-  Maximize2,
   MousePointer2,
-  RefreshCw,
   Redo2,
-  Sparkles,
   Trash2,
-  Upload,
   Undo2,
-  X,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
 import "./ManualLabeling.css";
 import { cancelEngineRequest, engineRequest, makeRequestId } from "./engine";
 import { classShortcuts, matchesFilter, type ImageFilter } from "./labeling/filters";
 import { boxesAt, clamp, moveBox, resizeBox, type Point, type ResizeHandle } from "./labeling/geometry";
+import { ImageList } from "./labeling/ImageList";
+import { LabelCanvas } from "./labeling/LabelCanvas";
+import { ModelPanel } from "./labeling/ModelPanel";
+import {
+  classColor,
+  classNameFor,
+  DEFAULT_CONFIDENCE,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  ZOOM_STEP,
+  type Annotation,
+  type BatchInferenceResult,
+  type Gesture,
+  type InferenceAttempt,
+  type InferenceProgress,
+  type InferenceResult,
+  type LabelImage,
+  type LabelPreview,
+  type NegativeCandidate,
+  type Prediction,
+  type RegisteredModel,
+  type SaveState,
+  type SaveSuggestionsResult,
+  type Tool,
+} from "./labeling/types";
+import { useAnnotationHistory } from "./labeling/useAnnotationHistory";
+import { useLabelShortcuts } from "./labeling/useLabelShortcuts";
 
-export type Annotation = {
-  id: string;
-  class_id: number;
-  x_min: number;
-  y_min: number;
-  x_max: number;
-  y_max: number;
-  confidence: number | null;
-  source: "manual" | "ai";
-  review_status: "unreviewed" | "needs_review" | "reviewed" | "rejected";
-  source_model_id?: string | null;
-  checkpoint_sha256?: string | null;
-};
-
-type LabelImage = {
-  path: string;
-  width: number;
-  height: number;
-  status: string;
-  annotations?: Annotation[];
-  negative_candidates?: NegativeCandidate[];
-  inference_attempts?: InferenceAttempt[];
-};
-
-export type InferenceAttempt = {
-  source_model_id: string;
-  checkpoint_sha256: string;
-  image_fingerprint: string;
-  skipped_large_objects: number;
-  created_at?: string;
-};
-
-export type NegativeCandidate = {
-  id: string;
-  source_model_id: string;
-  checkpoint_sha256: string;
-  image_fingerprint: string;
-  review_status: "needs_review" | "confirmed_negative" | "rejected";
-  created_at: string;
-  reviewed_at?: string | null;
-};
-
-type LabelPreview = {
-  data_url: string;
-  width: number;
-  height: number;
-  image_fingerprint?: string;
-};
+export type { Annotation, InferenceAttempt, NegativeCandidate };
 
 type SaveImage = (path: string, annotations: Annotation[], status: "ready" | "reviewed", fingerprint: string) => Promise<Annotation[]>;
 type LoadPreview = (path: string) => Promise<LabelPreview>;
-type RegisteredModel = {
-  run_id: string;
-  source?: string;
-  display_name?: string;
-  model?: string;
-  architecture?: string;
-  checkpoint_path?: string | null;
-  checkpoint_usable?: boolean;
-  checkpoint_sha256?: string | null;
-  class_names?: string[];
-  effective_imgsz?: number;
-  requested_imgsz?: number;
-};
-type Prediction = { class_id: number; confidence: number; bbox_xyxy: number[] };
-type InferenceProgress = { stage: string; completed_images?: number; total_images?: number; eligible_images?: number; saved_images?: number };
-type InferenceResult = { status: string; results: { predictions: Prediction[]; skipped_large_objects?: number }[] };
-type BatchInferenceResult = {
-  status: string;
-  processed_images: number;
-  images_with_detections: number;
-  candidate_negative_count: number;
-  annotation_count: number;
-  skipped_changed: number;
-  skipped_large_objects: number;
-  skipped_attempted?: number;
-};
-type SaveSuggestionsResult = { annotations: Annotation[]; negative_candidate?: NegativeCandidate | null };
 type SaveSuggestions = (path: string, predictions: Prediction[], checkpoint: string, fingerprint: string, skippedLargeObjects: number, replace: boolean) => Promise<SaveSuggestionsResult>;
 type ReviewNegativeCandidate = (candidateId: string, action: "confirmed_negative" | "rejected", fingerprint?: string) => Promise<void>;
 type RunBatchInference = (checkpoint: string, requestId: string, confidence: number, replace: boolean) => Promise<BatchInferenceResult>;
 type ApplyProjectClasses = (classNames: string[]) => Promise<void>;
-type Tool = { kind: "draw"; classId: number } | { kind: "select" } | { kind: "pan" };
-type Gesture =
-  | { kind: "draw"; pointerId: number; start: Point; current: Point; classId: number; clickBoxId?: string; startScreen?: Point }
-  | { kind: "move"; pointerId: number; start: Point; current: Point; box: Annotation; startScreen?: Point; cycleId?: string }
-  | { kind: "resize"; pointerId: number; start: Point; current: Point; box: Annotation; handle: ResizeHandle }
-  | { kind: "pan"; pointerId: number; start: Point; pan: Point };
-type Snapshot = { annotations: Annotation[]; status: "ready" | "reviewed" };
-type History = { past: Snapshot[]; future: Snapshot[] };
-type SaveState = { status: "saving" | "saved" | "error"; message?: string };
 
 type Props = {
   images: LabelImage[];
@@ -140,25 +73,6 @@ type Props = {
   reviewImages?: (paths: string[]) => Promise<string | null>;
 };
 
-const DEFAULT_CONFIDENCE = 0.35;
-
-function imageName(path: string) {
-  return path.split(/[\\/]/).pop() || path;
-}
-
-function classNameFor(classNames: string[], classId: number) {
-  const name = classNames[classId] ?? `Lớp ${classId}`;
-  return `${name.charAt(0).toLocaleUpperCase("vi-VN")}${name.slice(1)}`;
-}
-
-function classColor(classId: number) {
-  return `hsl(${(213 + 137.5 * classId) % 360} 75% 70%)`;
-}
-
-function copyAnnotations(annotations: Annotation[]): Annotation[] {
-  return annotations.map((annotation) => ({ ...annotation }));
-}
-
 function pointFromPointer(event: PointerEvent<SVGSVGElement>, width: number, height: number): Point {
   const bounds = event.currentTarget.getBoundingClientRect();
   if (!bounds.width || !bounds.height) return { x: 0, y: 0 };
@@ -167,13 +81,6 @@ function pointFromPointer(event: PointerEvent<SVGSVGElement>, width: number, hei
     y: clamp((event.clientY - bounds.top) / bounds.height * height, 0, height),
   };
 }
-
-const MIN_ZOOM = 0.25;
-const MAX_ZOOM = 32;
-const ZOOM_STEP = 1.25;
-// Image list rows have a fixed height so only the rows in view are rendered (projects reach 100 000+ images).
-const IMAGE_ROW_HEIGHT = 49;
-const IMAGE_ROW_OVERSCAN = 12;
 
 function lastImageKey(projectKey?: string | null) {
   return projectKey ? `frameforge.last-image.v1:${projectKey}` : null;
@@ -196,8 +103,6 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
   const [resuggestLabeled, setResuggestLabeled] = useState(false);
   const [bulkReviewing, setBulkReviewing] = useState(false);
   const [bulkReviewMessage, setBulkReviewMessage] = useState<string | null>(null);
-  const imageListRef = useRef<HTMLDivElement | null>(null);
-  const [listScroll, setListScroll] = useState({ top: 0, height: 600 });
   const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>({ kind: "select" });
   const [preview, setPreview] = useState<LabelPreview | null>(null);
@@ -231,8 +136,9 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
   const previewSequence = useRef(0);
   const loadedPreviewPath = useRef<string | null>(null);
   const activeInferenceId = useRef<string | null>(null);
-  const histories = useRef(new Map<string, History>());
+  const annotationHistory = useAnnotationHistory();
   const saveRevisions = useRef(new Map<string, number>());
+
   const availableModels = useMemo(() => models.filter((model) => (
     model.checkpoint_usable && typeof model.checkpoint_path === "string" && (model.class_names?.length ?? 0) > 0
   )), [models]);
@@ -249,8 +155,6 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
   const visibleImages = useMemo(() => images.filter((item) => matchesFilter(item, imageFilter)), [images, imageFilter]);
   const reviewedCount = useMemo(() => images.filter((item) => item.status === "reviewed").length, [images]);
   const imagePosition = useMemo(() => new Map(images.map((item, index) => [item.path, index])), [images]);
-  const firstRow = Math.max(0, Math.floor(listScroll.top / IMAGE_ROW_HEIGHT) - IMAGE_ROW_OVERSCAN);
-  const lastRow = Math.min(visibleImages.length, Math.ceil((listScroll.top + listScroll.height) / IMAGE_ROW_HEIGHT) + IMAGE_ROW_OVERSCAN);
   const annotations = image?.annotations ?? [];
   const activeAnnotations = useMemo(() => annotations.filter((item) => item.review_status !== "rejected"), [annotations]);
   const pendingSuggestions = annotations.filter((item) => item.source === "ai" && item.review_status === "needs_review");
@@ -278,6 +182,7 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
   }, [preview, stageSize, zoom]);
   const handleSize = fitSize ? 12 / fitSize.scale : 12;
   const strokeWidth = fitSize ? 2 / fitSize.scale : 2;
+  const modelBusy = modelsLoading || inferenceBusy || modelImportBusy || applyingClasses;
 
   const refreshModels = useCallback(async () => {
     setModelsLoading(true);
@@ -411,7 +316,6 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
 
   useEffect(() => {
     if (images.some((item) => item.path === activePath)) return;
-    // Images arrived later or the project changed: go back to the last image worked on, else the first.
     const saved = readLastImage(projectKey);
     setActivePath(saved && images.some((item) => item.path === saved) ? saved : images[0]?.path ?? "");
   }, [activePath, images, projectKey]);
@@ -510,7 +414,6 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
 
   async function startInference() {
     if (!image || !preview?.image_fingerprint || !selectedModel?.checkpoint_path || inferenceBusy) return;
-    // Suggesting again on an image that already has boxes or a candidate replaces them all.
     const replace = activeAnnotations.length > 0 || negativeCandidates.some((item) => item.review_status !== "rejected")
       || (image.inference_attempts ?? []).length > 0;
     if (replace && activeAnnotations.length > 0 && !(await confirm(
@@ -542,7 +445,7 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
       const predictions = result.results[0]?.predictions ?? [];
       const skippedLargeObjects = result.results[0]?.skipped_large_objects ?? 0;
       const saved = await saveSuggestions(image.path, predictions, selectedModel.checkpoint_path, preview.image_fingerprint, skippedLargeObjects, replace);
-      if (replace) histories.current.delete(image.path);
+      if (replace) annotationHistory.deleteForPath(image.path);
       if (skippedLargeObjects > 0 && predictions.length === 0) {
         setInferenceMessage(`Bỏ qua ${skippedLargeObjects} box chạm biên crop.`);
         return;
@@ -565,7 +468,7 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
       `Gợi ý lại ${images.length} ảnh sẽ xóa mọi box hiện có (kể cả box đã duyệt hoặc tự vẽ) của các ảnh đó.`,
       { title: "Gợi ý lại tất cả", kind: "warning", okLabel: "Gợi ý lại", cancelLabel: "Hủy" },
     ))) return;
-    if (resuggestLabeled) histories.current.clear();
+    if (resuggestLabeled) annotationHistory.clearAll();
     setInferenceBusy(true);
     setInferenceCancelling(false);
     setInferenceProgress(null);
@@ -635,11 +538,7 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
    */
   function commit(nextAnnotations: Annotation[], requestedStatus?: "ready" | "reviewed") {
     if (!image || !canEdit || !preview) return;
-    const history = histories.current.get(image.path) ?? { past: [], future: [] };
-    history.past.push({ annotations: copyAnnotations(annotations), status: image.status === "reviewed" ? "reviewed" : "ready" });
-    if (history.past.length > 100) history.past.shift();
-    history.future = [];
-    histories.current.set(image.path, history);
+    annotationHistory.push(image.path, annotations, image.status === "reviewed" ? "reviewed" : "ready");
     const previousById = new Map(annotations.map((annotation) => [annotation.id, annotation]));
     const next = nextAnnotations.map((annotation) => {
       const previous = previousById.get(annotation.id);
@@ -677,21 +576,15 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
 
   function undo() {
     if (!image || !canEdit || !preview) return;
-    const history = histories.current.get(image.path);
-    const snapshot = history?.past.pop();
-    if (!history || !snapshot) return;
-    history.future.push({ annotations: copyAnnotations(annotations), status: image.status === "reviewed" ? "reviewed" : "ready" });
-    histories.current.set(image.path, history);
+    const snapshot = annotationHistory.popUndo(image.path, annotations, image.status === "reviewed" ? "reviewed" : "ready");
+    if (!snapshot) return;
     persist(image.path, snapshot.annotations, snapshot.status, preview.image_fingerprint);
   }
 
   function redo() {
     if (!image || !canEdit || !preview) return;
-    const history = histories.current.get(image.path);
-    const snapshot = history?.future.pop();
-    if (!history || !snapshot) return;
-    history.past.push({ annotations: copyAnnotations(annotations), status: image.status === "reviewed" ? "reviewed" : "ready" });
-    histories.current.set(image.path, history);
+    const snapshot = annotationHistory.popRedo(image.path, annotations, image.status === "reviewed" ? "reviewed" : "ready");
+    if (!snapshot) return;
     persist(image.path, snapshot.annotations, snapshot.status, preview.image_fingerprint);
   }
 
@@ -702,30 +595,6 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
       : annotations.filter((annotation) => annotation.id !== selectedAnnotation.id));
     setSelectedAnnotationId(null);
   }
-
-  useEffect(() => {
-    const list = imageListRef.current;
-    if (!list) return;
-    const update = () => setListScroll({ top: list.scrollTop, height: list.clientHeight });
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(list);
-    list.addEventListener("scroll", update, { passive: true });
-    return () => {
-      observer.disconnect();
-      list.removeEventListener("scroll", update);
-    };
-  }, []);
-
-  useEffect(() => {
-    // Keep the current image's row in view (it may not be rendered yet).
-    const list = imageListRef.current;
-    const index = visibleImages.findIndex((item) => item.path === activePath);
-    if (!list || index < 0) return;
-    const top = index * IMAGE_ROW_HEIGHT;
-    if (top < list.scrollTop) list.scrollTop = top;
-    else if (top + IMAGE_ROW_HEIGHT > list.scrollTop + list.clientHeight) list.scrollTop = top + IMAGE_ROW_HEIGHT - list.clientHeight;
-  }, [activePath, imageFilter, visibleImages]);
 
   /** Moves through the filtered list; ``onlyTodo`` skips images already reviewed. */
   function stepImage(direction: 1 | -1, onlyTodo = false) {
@@ -760,7 +629,6 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
 
   async function deleteCurrentImage() {
     if (!image || !deleteImage || inferenceBusy) return;
-    // Continue with the next image in the current list (or the previous one at the end).
     const list = visibleImages.length ? visibleImages : images;
     const index = list.findIndex((item) => item.path === image.path);
     const next = list[index + 1] ?? list[index - 1] ?? null;
@@ -834,31 +702,6 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
     return () => stage.removeEventListener("wheel", onWheel);
   });
 
-  useEffect(() => {
-    if (!active) {
-      setSpaceHeld(false);
-      return;
-    }
-    // Hold Space to drag the image with the left button.
-    const typing = (event: globalThis.KeyboardEvent) => (event.target as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable='true']");
-    const down = (event: globalThis.KeyboardEvent) => {
-      if (event.code === "Space" && !typing(event)) {
-        event.preventDefault();
-        setSpaceHeld(true);
-      }
-    };
-    const up = (event: globalThis.KeyboardEvent) => { if (event.code === "Space") setSpaceHeld(false); };
-    const blur = () => setSpaceHeld(false);
-    window.addEventListener("keydown", down);
-    window.addEventListener("keyup", up);
-    window.addEventListener("blur", blur);
-    return () => {
-      window.removeEventListener("keydown", down);
-      window.removeEventListener("keyup", up);
-      window.removeEventListener("blur", blur);
-    };
-  }, [active]);
-
   function retrySave() {
     if (!image || !preview) return;
     persist(image.path, annotations, image.status === "reviewed" ? "reviewed" : "ready", preview.image_fingerprint);
@@ -867,7 +710,6 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
   function onPointerDown(event: PointerEvent<SVGSVGElement>) {
     if (!image || !preview) return;
     if (event.button === 2 || event.button === 1 || (event.button === 0 && spaceHeld)) {
-      // Right or middle button, or Space + left drag, pans at any zoom without touching boxes.
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
       setCurrentGesture({ kind: "pan", pointerId: event.pointerId, start: { x: event.clientX, y: event.clientY }, pan });
@@ -879,8 +721,6 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
     const handleElement = target.closest("[data-handle]") as SVGElement | null;
     const handleBoxId = (target.closest("[data-annotation-id]") as SVGElement | null)?.dataset.annotationId;
     const handleBox = handleElement ? annotations.find((annotation) => annotation.id === handleBoxId) : undefined;
-    // Hit-test geometrically instead of taking the SVG element on top: overlapping boxes are all candidates,
-    // the smallest wins, and clicking again on the selected one cycles to the next box under the pointer.
     const bounds = event.currentTarget.getBoundingClientRect();
     const tolerance = 2 * preview.width / Math.max(1, bounds.width);
     const candidates = boxesAt(activeAnnotations, point, tolerance);
@@ -897,12 +737,8 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
       setSelectedAnnotationId(handleBox.id);
       setCurrentGesture({ kind: "resize", pointerId: event.pointerId, start: point, current: point, box: handleBox, handle: handleElement.dataset.handle as ResizeHandle });
     } else if (selectedHit) {
-      // Dragging inside the selected box moves the whole box, in any tool; a plain click selects the next
-      // box under the pointer.
       setCurrentGesture({ kind: "move", pointerId: event.pointerId, start: point, current: point, box: selectedHit, startScreen, cycleId });
     } else if (tool.kind === "draw" && classes[tool.classId] !== undefined) {
-      // A drag draws a new box, even inside another box (a head inside a body box); a plain click on a
-      // box selects it so its handles can resize it right away.
       setSelectedAnnotationId(null);
       setCurrentGesture({
         kind: "draw", pointerId: event.pointerId, start: point, current: point, classId: tool.classId,
@@ -974,16 +810,9 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
     setCurrentGesture(null);
   }
 
-  const keyHandler = useRef<(event: globalThis.KeyboardEvent) => void>(() => undefined);
-  useEffect(() => {
-    const listener = (event: globalThis.KeyboardEvent) => keyHandler.current(event);
-    window.addEventListener("keydown", listener);
-    return () => window.removeEventListener("keydown", listener);
-  }, []);
-
   function onKeyDown(event: globalThis.KeyboardEvent) {
     if (!active) return;
-    if (event.defaultPrevented) return;  // Arrow keys already moved the selected box on the canvas.
+    if (event.defaultPrevented) return;
     const target = (event.target instanceof Element ? event.target : document.body) as HTMLElement;
     if (target.closest("input, textarea, select, [contenteditable='true'], [role='dialog']")) return;
     const command = event.metaKey || event.ctrlKey;
@@ -1019,7 +848,6 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
       return;
     }
     if (!command && !event.altKey && !gesture && event.key === "Enter") {
-      // Accept this image (and its pending AI suggestions) and move on to the next one that still needs work.
       event.preventDefault();
       if (image && image.status !== "reviewed") {
         if (!canEdit || pendingNegativeCandidates.length > 0) return;
@@ -1046,7 +874,6 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
       setCurrentGesture(null);
       setTool({ kind: "select" });
     } else if (!command && !event.altKey && shortcuts.has(event.key.toLocaleLowerCase("vi-VN"))) {
-      // Class key: re-class the selected box, otherwise draw the next box with that class.
       const classId = shortcuts.get(event.key.toLocaleLowerCase("vi-VN"))!;
       if (!canEdit || event.repeat) return;
       event.preventDefault();
@@ -1059,7 +886,7 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
     }
   }
 
-  keyHandler.current = onKeyDown;
+  useLabelShortcuts({ active, onKeyDown, onSpaceHeldChange: setSpaceHeld });
 
   function onCanvasKeyDown(event: KeyboardEvent<SVGSVGElement>) {
     if (!selectedAnnotation || !preview || !canEdit || !event.key.startsWith("Arrow")) return;
@@ -1099,7 +926,7 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
     )));
   }
 
-  const history = image ? histories.current.get(image.path) : undefined;
+  const history = annotationHistory.get(image?.path);
   const visibleAnnotations = useMemo(() => {
     if (!gesture || gesture.kind === "draw" || gesture.kind === "pan") return activeAnnotations;
     const updated = gesture.kind === "move"
@@ -1115,7 +942,6 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
     class_id: gesture.classId,
   } : null;
 
-  const modelBusy = modelsLoading || inferenceBusy || modelImportBusy || applyingClasses;
   const classControls = (
     <>
       {classDraft === null ? (
@@ -1138,39 +964,41 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
       )}
     </>
   );
-  const selectedMismatch = selectedEntry && !selectedModel ? selectedEntry : null;
-  const modelControls = (
-    <>
-      <button type="button" className="subtle-button label-ai-run-button" disabled={modelBusy} onClick={() => void importModelCheckpoint()}>
-        <Upload size={13} /> Nhập model .pt
-      </button>
-      <label className="label-ai-model">
-        <span>Model</span>
-        <div className="label-ai-model-row">
-          <select aria-label="Checkpoint inference" value={selectedModelId} disabled={modelBusy || availableModels.length === 0} onChange={(event) => setSelectedModelId(event.target.value)}>
-            <option value="">{modelsLoading ? "Đang tải checkpoint…" : "Chọn checkpoint"}</option>
-            {availableModels.map((model) => <option key={model.run_id} value={model.run_id}>
-              {model.model ?? "YOLO"} · {model.display_name ?? model.run_id.slice(0, 8)} · {model.effective_imgsz ?? model.requested_imgsz ?? "—"} px{usableModels.includes(model) ? "" : " · class khác dự án"}
-            </option>)}
-          </select>
-          <button type="button" className="label-icon-button" aria-label="Xóa model đang chọn" title="Xóa model đang chọn" disabled={modelBusy || !selectedEntry} onClick={() => void deleteSelectedModel()}><Trash2 size={12} /></button>
-        </div>
-      </label>
-      <label className="label-ai-model">
-        <span>Ngưỡng tin cậy %</span>
-        <input type="number" min="1" max="99" step="1" value={confidencePercent} disabled={inferenceBusy} aria-invalid={!confidenceValid} onChange={(event) => setConfidencePercent(Number(event.target.value))} />
-      </label>
-      {!confidenceValid && <small className="label-ai-error" role="alert">Từ 1 đến 99</small>}
-      {selectedMismatch && <div className="label-ai-class-mismatch">
-        <small>Model: {(selectedMismatch.class_names ?? []).join(", ")}<br />Dự án: {classes.join(", ") || "Chưa khai báo lớp"}</small>
-        {projectHasLabels
-          ? <small className="label-ai-note">Lớp không khớp dự án</small>
-          : <button type="button" className="subtle-button label-ai-run-button" disabled={modelBusy} onClick={() => void adoptModelClasses(selectedMismatch)}>Dùng lớp của model</button>}
-      </div>}
-      {modelImportBusy && <small className="label-ai-note">Đang xác minh checkpoint…</small>}
-      {modelError && <small className="label-ai-error" role="alert">{modelError}</small>}
-    </>
-  );
+
+  const modelPanelProps = {
+    availableModels,
+    usableModels,
+    selectedModelId,
+    selectedEntry,
+    selectedModel,
+    classes,
+    projectHasLabels,
+    confidencePercent,
+    confidenceValid,
+    modelsLoading,
+    modelImportBusy,
+    applyingClasses,
+    modelError,
+    inferenceBusy,
+    inferenceCancelling,
+    inferenceProgress,
+    inferenceMessage,
+    inferenceError,
+    resuggestLabeled,
+    batchCount,
+    imageHasSuggestionState,
+    canEdit,
+    onSelectModelId: setSelectedModelId,
+    onConfidenceChange: setConfidencePercent,
+    onImportModel: () => { void importModelCheckpoint(); },
+    onDeleteModel: () => { void deleteSelectedModel(); },
+    onAdoptModelClasses: (model: RegisteredModel) => { void adoptModelClasses(model); },
+    onRefreshModels: () => { void refreshModels(); },
+    onStartInference: () => { void startInference(); },
+    onStartBatchInference: () => { void startBatchInference(); },
+    onCancelInference: () => { void cancelInference(); },
+    onResuggestLabeledChange: setResuggestLabeled,
+  };
 
   if (!image) {
     return (
@@ -1186,10 +1014,7 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
               <h3>Lớp{classes.length ? ` · ${classes.length}` : ""}</h3>
               {classControls}
             </section>
-            <section className="label-tool-section label-ai-section" aria-label="Nhập và chọn model">
-              {modelControls}
-              {inferenceMessage && <small className="label-ai-note" aria-live="polite">{inferenceMessage}</small>}
-            </section>
+            <ModelPanel {...modelPanelProps} hasImage={false} />
           </div>
         </aside>
       </section>
@@ -1198,190 +1023,68 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
 
   return (
     <section className="label-workspace" aria-label="Không gian gán nhãn">
-      <aside className="panel label-images-panel">
-        <div className="panel-heading">
-          <div><h1>Ảnh trong dự án</h1><span>{images.length} ảnh · {reviewedCount} đã review · {images.length - reviewedCount} chưa xong</span></div>
-        </div>
-        <div className="label-image-filter">
-          <select aria-label="Lọc danh sách ảnh" value={imageFilter} onChange={(event) => setImageFilter(event.target.value as ImageFilter)}>
-            <option value="all">Tất cả ảnh</option>
-            <option value="todo">Chưa xong</option>
-            <option value="reviewed">Đã review</option>
-            <option value="pending">Có gợi ý AI chờ duyệt</option>
-            {classes.map((name, classId) => <option key={`${classId}-${name}`} value={`class:${classId}`}>Có box {name}</option>)}
-          </select>
-          <small>{visibleImages.length} ảnh</small>
-        </div>
-        {reviewImages && <div className="label-bulk-review">
-          <button type="button" disabled={bulkReviewing || visibleImages.length === 0} onClick={() => void reviewVisibleImages()} title="Duyệt toàn bộ ảnh">
-            {bulkReviewing ? <LoaderCircle className="spin" size={12} /> : <CheckCheck size={12} />}
-            {bulkReviewing ? "Đang duyệt…" : `Duyệt ${visibleImages.length} ảnh`}
-          </button>
-          {bulkReviewMessage && <small role="status">{bulkReviewMessage}</small>}
-        </div>}
-        <div className="label-image-list" role="list" aria-label="Danh sách ảnh cần gán nhãn" ref={imageListRef}>
-          {visibleImages.length === 0 ? <p className="label-image-empty">Không có ảnh nào khớp bộ lọc.</p> : null}
-          <div style={{ height: firstRow * IMAGE_ROW_HEIGHT }} aria-hidden="true" />
-          {visibleImages.slice(firstRow, lastRow).map((item) => {
-            const index = imagePosition.get(item.path) ?? 0;
-            const count = item.annotations?.filter((annotation) => annotation.review_status !== "rejected").length ?? 0;
-            const pendingCount = (item.annotations?.filter((annotation) => annotation.source === "ai" && annotation.review_status === "needs_review").length ?? 0)
-              + (item.negative_candidates?.filter((candidate) => candidate.review_status === "needs_review").length ?? 0);
-            const current = item.path === image.path;
-            return (
-              <div role="listitem" key={item.path} data-path={item.path}>
-                <button
-                  className={`label-image-row${current ? " selected" : ""}`}
-                  type="button"
-                  aria-current={current ? "true" : undefined}
-                  disabled={inferenceBusy}
-                  onClick={() => selectImage(item.path)}
-                >
-                  <span className={`label-review-dot${pendingCount ? " needs-review" : item.status === "reviewed" ? " reviewed" : ""}`} aria-label={pendingCount ? `${pendingCount} mục AI cần duyệt` : item.status === "reviewed" ? "Đã review" : "Chưa review"} />
-                  <span className="label-image-copy"><strong>{imageName(item.path)}</strong><small>{item.width} × {item.height} · {count} box{pendingCount ? ` · ${pendingCount} AI chờ duyệt` : ""}</small></span>
-                  <small className="label-image-index">{index + 1}</small>
-                </button>
-              </div>
-            );
-          })}
-          <div style={{ height: Math.max(0, visibleImages.length - lastRow) * IMAGE_ROW_HEIGHT }} aria-hidden="true" />
-        </div>
-      </aside>
+      <ImageList
+        images={images}
+        visibleImages={visibleImages}
+        reviewedCount={reviewedCount}
+        imagePosition={imagePosition}
+        activePath={image.path}
+        classes={classes}
+        imageFilter={imageFilter}
+        onImageFilterChange={setImageFilter}
+        inferenceBusy={inferenceBusy}
+        onSelectImage={selectImage}
+        canBulkReview={Boolean(reviewImages)}
+        bulkReviewing={bulkReviewing}
+        bulkReviewMessage={bulkReviewMessage}
+        onBulkReview={() => { void reviewVisibleImages(); }}
+      />
 
-      <section className="panel label-canvas-panel" aria-label={`Ảnh đang gán nhãn ${imageName(image.path)}`}>
-        <div className="label-canvas-toolbar">
-          <div className="label-image-navigation">
-            <button type="button" className="label-icon-button" aria-label="Ảnh trước" title="Ảnh trước (A)" disabled={!canStepVisible} onClick={() => stepImage(-1)}><ArrowLeft size={14} /></button>
-            <span>{visibleIndex >= 0 ? visibleIndex + 1 : "—"} / {visibleImages.length}</span>
-            <button type="button" className="label-icon-button" aria-label="Ảnh tiếp theo" title="Ảnh tiếp theo (D)" disabled={!canStepVisible} onClick={() => stepImage(1)}><ArrowRight size={14} /></button>
-          </div>
-          {deleteImage && <button type="button" className="label-icon-button label-delete-image" aria-label="Xóa ảnh" title="Xóa ảnh này và file .json của nó (vào Thùng rác) · Shift+Delete" disabled={inferenceBusy} onClick={() => void deleteCurrentImage()}><Trash2 size={14} /></button>}
-          <div className="label-canvas-zoom" role="group" aria-label="Tỷ lệ ảnh">
-            <button type="button" className="label-icon-button" aria-label="Thu nhỏ" title="Thu nhỏ (-, lăn chuột)" disabled={zoom <= MIN_ZOOM} onClick={() => zoomAt(zoom / ZOOM_STEP)}><ZoomOut size={14} /></button>
-            <span title="Lăn chuột để zoom quanh con trỏ · Chuột phải, chuột giữa hoặc Space + kéo để di chuyển ảnh">{Math.round(zoom * 100)}%</span>
-            <button type="button" className="label-icon-button" aria-label="Phóng to" title="Phóng to (+, lăn chuột)" disabled={zoom >= MAX_ZOOM} onClick={() => zoomAt(zoom * ZOOM_STEP)}><ZoomIn size={14} /></button>
-            <button type="button" className="label-icon-button" aria-label="Vừa khung" title="Vừa khung (0)" onClick={fitView}><Maximize2 size={14} /></button>
-          </div>
-        </div>
-
-        <div onContextMenu={(event) => event.preventDefault()} className={`label-canvas-stage${spaceHeld || tool.kind === "pan" || gesture?.kind === "pan" ? " panning" : tool.kind === "draw" ? " drawing" : ""}`} ref={stageRef}>
-          {previewLoading && <div className="label-canvas-state"><LoaderCircle className="spin" size={20} /><span>Đang tải ảnh thật…</span></div>}
-          {!previewLoading && previewError && <div className="label-canvas-state label-canvas-error" role="alert"><FileImage size={22} /><strong>Không đọc được ảnh này</strong><span>{previewError}</span><button type="button" className="subtle-button" onClick={refreshPreview}>Thử tải lại</button></div>}
-          {!previewLoading && !previewError && preview && fitSize && (
-            <div className="label-image-transform" style={{ width: fitSize.width * zoom, height: fitSize.height * zoom, transform: `translate(-50%, -50%) translate(${pan.x}px, ${pan.y}px)` } as CSSProperties}>
-              <img src={preview.data_url} style={{ imageRendering: fitSize.scale >= 1 ? "pixelated" : "auto" }} alt={`${imageName(image.path)}, ${preview.width} × ${preview.height} px`} draggable={false} />
-              {!sizeMismatch && <svg
-                className="label-annotation-canvas"
-                viewBox={`0 0 ${preview.width} ${preview.height}`}
-                preserveAspectRatio="none"
-                role="application"
-                aria-label="Canvas gán nhãn. Dùng công cụ hiển thị để vẽ, chọn, di chuyển và sửa box. Mũi tên di chuyển box, Alt cùng mũi tên đổi kích thước."
-                tabIndex={0}
-                onPointerDown={onPointerDown}
-                onPointerMove={onPointerMove}
-                onPointerUp={onPointerUp}
-                onPointerCancel={() => setCurrentGesture(null)}
-                onKeyDown={onCanvasKeyDown}
-              >
-                {visibleAnnotations.map((annotation, index) => {
-                  const color = classColor(annotation.class_id);
-                  const selected = annotation.id === selectedAnnotationId;
-                  const labelHeight = 22 / (fitSize.scale || 1);
-                  const labelWidth = Math.max(54, classNameFor(classes, annotation.class_id).length * 8) / (fitSize.scale || 1);
-                  const x = annotation.x_min;
-                  const y = annotation.y_min;
-                  const w = annotation.x_max - annotation.x_min;
-                  const h = annotation.y_max - annotation.y_min;
-                  const aiStroke = annotation.source === "ai" ? `${8 / (fitSize.scale || 1)} ${5 / (fitSize.scale || 1)}` : undefined;
-                  return (
-                    <g key={annotation.id} className={`label-box-group${annotation.source === "ai" ? " ai-suggestion" : ""}`} data-class-id={annotation.class_id}>
-                      <rect data-annotation-id={annotation.id} x={x} y={y} width={w} height={h} fill={color} fillOpacity={selected ? 0.16 : 0.05} stroke={color} strokeWidth={strokeWidth} strokeDasharray={aiStroke} />
-                      <rect className="label-box-title-bg" x={x} y={Math.max(0, y - labelHeight)} width={labelWidth} height={labelHeight} fill={color} pointerEvents="none" />
-                      <text className="label-box-title" x={x + 6 / (fitSize.scale || 1)} y={Math.max(labelHeight * 0.72, y - labelHeight * 0.28)} fontSize={11 / (fitSize.scale || 1)} pointerEvents="none">{classNameFor(classes, annotation.class_id)}</text>
-                      <title>{`${index + 1}. ${classNameFor(classes, annotation.class_id)}${annotation.source === "ai" ? ` · Gợi ý AI · ${annotation.review_status === "needs_review" ? "cần duyệt" : annotation.review_status === "rejected" ? "đã loại" : "đã duyệt"} · ${annotation.confidence == null ? "confidence không rõ" : `${Math.round(annotation.confidence * 100)}%`}` : ""} · ${Math.round(w)} × ${Math.round(h)} px`}</title>
-                    </g>
-                  );
-                })}
-                {visibleAnnotations.filter((annotation) => annotation.id === selectedAnnotationId).map((annotation) => {
-                  const color = classColor(annotation.class_id);
-                  const x = annotation.x_min;
-                  const y = annotation.y_min;
-                  const w = annotation.x_max - annotation.x_min;
-                  const h = annotation.y_max - annotation.y_min;
-                  const handles: { name: ResizeHandle; x: number; y: number }[] = [
-                    { name: "nw", x, y }, { name: "n", x: x + w / 2, y }, { name: "ne", x: x + w, y },
-                    { name: "e", x: x + w, y: y + h / 2 }, { name: "se", x: x + w, y: y + h },
-                    { name: "s", x: x + w / 2, y: y + h }, { name: "sw", x, y: y + h }, { name: "w", x, y: y + h / 2 },
-                  ];
-                  return <g key={`handles-${annotation.id}`} className="label-box-handles">{handles.map((handle) => <rect
-                    key={handle.name}
-                    data-handle={handle.name}
-                    data-annotation-id={annotation.id}
-                    x={handle.x - handleSize / 2}
-                    y={handle.y - handleSize / 2}
-                    width={handleSize}
-                    height={handleSize}
-                    rx={2 / (fitSize.scale || 1)}
-                    fill="#f7f9fc"
-                    stroke={color}
-                    strokeWidth={strokeWidth}
-                  />)}</g>;
-                })}
-                {draft && <rect x={draft.x_min} y={draft.y_min} width={draft.x_max - draft.x_min} height={draft.y_max - draft.y_min} fill="#68a9ff" fillOpacity="0.12" stroke="#68a9ff" strokeWidth={strokeWidth} strokeDasharray={`${8 / (fitSize.scale || 1)} ${5 / (fitSize.scale || 1)}`} pointerEvents="none" />}
-              </svg>}
-            </div>
-          )}
-          {sizeMismatch && <div className="label-canvas-warning" role="alert">Kích thước ảnh trên đĩa đã đổi từ {image.width} × {image.height} sang {preview?.width} × {preview?.height}. Box cũ được giữ nguyên nhưng tạm khóa để tránh lệch tọa độ. Hãy dùng ảnh đã trích xuất ban đầu.</div>}
-        </div>
-
-        <div className="label-canvas-footer">
-          <span>{preview ? `${preview.width} × ${preview.height} px` : imageName(image.path)}</span>
-          <span>{activeAnnotations.length} box{pendingSuggestions.length ? ` · ${pendingSuggestions.length} AI chờ duyệt` : ""}{pendingNegativeCandidates.length ? ` · ${pendingNegativeCandidates.length} candidate trống` : ""}</span>
-          <span className={`label-save-status ${saveState.status}`} aria-live="polite">
-            {saveState.status === "saving" ? <><LoaderCircle className="spin" size={12} /> Đang lưu…</> : saveState.status === "error" ? "Chưa lưu" : <><Check size={12} /> Đã tự lưu</>}
-          </span>
-        </div>
-        {saveState.status === "error" && <div className="label-save-error" role="alert">
-          <span>{saveState.message}</span>
-          <button type="button" className="subtle-button" onClick={refreshPreview}>Tải lại ảnh</button>
-          {preview?.image_fingerprint && !sizeMismatch && <button type="button" className="subtle-button" onClick={retrySave}>Thử lưu lại</button>}
-        </div>}
-      </section>
+      <LabelCanvas
+        image={image}
+        visibleIndex={visibleIndex}
+        visibleCount={visibleImages.length}
+        canStepVisible={canStepVisible}
+        onStepImage={stepImage}
+        canDeleteImage={Boolean(deleteImage)}
+        inferenceBusy={inferenceBusy}
+        onDeleteImage={() => { void deleteCurrentImage(); }}
+        zoom={zoom}
+        pan={pan}
+        onZoomAt={(nextZoom) => zoomAt(nextZoom)}
+        onFitView={fitView}
+        stageRef={stageRef}
+        spaceHeld={spaceHeld}
+        tool={tool}
+        gesture={gesture}
+        previewLoading={previewLoading}
+        previewError={previewError}
+        preview={preview}
+        fitSize={fitSize}
+        sizeMismatch={sizeMismatch}
+        classes={classes}
+        visibleAnnotations={visibleAnnotations}
+        selectedAnnotationId={selectedAnnotationId}
+        handleSize={handleSize}
+        strokeWidth={strokeWidth}
+        draft={draft}
+        activeAnnotationCount={activeAnnotations.length}
+        pendingSuggestionCount={pendingSuggestions.length}
+        pendingNegativeCount={pendingNegativeCandidates.length}
+        saveState={saveState}
+        onRefreshPreview={refreshPreview}
+        onRetrySave={retrySave}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={() => setCurrentGesture(null)}
+        onCanvasKeyDown={onCanvasKeyDown}
+      />
 
       <aside className="panel label-inspector-panel">
         <div className="settings-header"><h2>Công cụ gán nhãn</h2><span>{activeAnnotations.length} box</span></div>
         <div className="label-inspector-scroll">
-          <section className="label-tool-section label-ai-section" aria-label="Gợi ý nhãn bằng AI">
-            <div className="label-ai-heading">
-              <h3><Sparkles size={13} /> Gợi ý AI</h3>
-              <div className="label-ai-heading-actions">
-                <button type="button" className="label-icon-button" aria-label="Làm mới checkpoint" title="Làm mới checkpoint" disabled={modelsLoading || inferenceBusy || modelImportBusy} onClick={() => void refreshModels()}><RefreshCw size={12} /></button>
-              </div>
-            </div>
-            {modelControls}
-            {inferenceBusy ? (
-              <button type="button" className="subtle-button label-ai-run-button" disabled={inferenceCancelling} onClick={() => void cancelInference()}>
-                <X size={13} /> {inferenceCancelling ? "Đang dừng…" : "Dừng inference"}
-              </button>
-            ) : (
-              <>
-                <button type="button" className="label-ai-run-button" disabled={!canEdit || !selectedModel || !confidenceValid} onClick={() => void startInference()}>
-                  <Sparkles size={13} /> {imageHasSuggestionState ? "Gợi ý lại ảnh này" : "Gợi ý ảnh này"}
-                </button>
-                <button type="button" className="label-ai-run-button label-ai-batch-button" disabled={!selectedModel || batchCount === 0 || !confidenceValid} onClick={() => void startBatchInference()}>
-                  <Sparkles size={13} /> {resuggestLabeled ? `Gợi ý lại ${batchCount} ảnh` : `Gợi ý ${batchCount} ảnh chưa xử lý`}
-                </button>
-                <label className="label-ai-replace"><input type="checkbox" checked={resuggestLabeled} onChange={(event) => setResuggestLabeled(event.target.checked)} /> Gợi ý lại cả ảnh đã có box</label>
-              </>
-            )}
-            {inferenceBusy && <small className="label-ai-progress" aria-live="polite"><LoaderCircle className="spin" size={12} /> {inferenceCancelling
-              ? "Đang dừng an toàn và lưu phần đã xử lý…"
-              : inferenceProgress?.stage?.startsWith("project_")
-                ? `Đang xử lý project: ${inferenceProgress.completed_images ?? 0}/${inferenceProgress.total_images ?? inferenceProgress.eligible_images ?? 0} ảnh${inferenceProgress.saved_images ? ` · đã lưu ${inferenceProgress.saved_images}` : ""}`
-                : inferenceProgress?.stage === "inference_started" ? "Đang chạy YOLO trên ảnh hiện tại…" : "Đang khởi tạo inference…"}</small>}
-            {inferenceMessage && <small className="label-ai-note" aria-live="polite">{inferenceMessage}</small>}
-            {inferenceError && <small className="label-ai-error" role="alert">Inference chưa hoàn tất: {inferenceError}</small>}
-          </section>
+          <ModelPanel {...modelPanelProps} hasImage />
 
           <section className="label-tool-section" aria-label="Chọn class để vẽ box">
             <h3>Lớp cần vẽ</h3>
