@@ -160,6 +160,8 @@ export default function ManualLabeling({ projectKey, active = true, filterReques
   const [reviewingCandidateId, setReviewingCandidateId] = useState<string | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
+  const moveRafRef = useRef<number | null>(null);
+  const pendingMoveRef = useRef<{ pan?: Point; gesture?: Gesture } | null>(null);
   const previewSequence = useRef(0);
   const loadedPreviewPath = useRef<string | null>(null);
   const activeInferenceId = useRef<string | null>(null);
@@ -175,28 +177,33 @@ export default function ManualLabeling({ projectKey, active = true, filterReques
   )), [availableModels, classes]);
   const selectedEntry = availableModels.find((model) => model.run_id === selectedModelId) ?? null;
   const selectedModel = usableModels.find((model) => model.run_id === selectedModelId) ?? null;
-  const projectHasLabels = images.some((item) => (item.annotations?.length ?? 0) > 0 || (item.negative_candidates?.length ?? 0) > 0);
+  const projectHasLabels = useMemo(
+    () => images.some((item) => (item.annotations?.length ?? 0) > 0 || (item.negative_candidates?.length ?? 0) > 0),
+    [images],
+  );
   const confidenceValid = Number.isFinite(confidencePercent) && confidencePercent >= 1 && confidencePercent <= 99;
   const confidence = confidenceValid ? confidencePercent / 100 : DEFAULT_CONFIDENCE;
-  const image = images.find((item) => item.path === activePath) ?? images[0] ?? null;
-  const visibleImages = useMemo(() => filterImages(images, imageFilter, searchQuery), [images, imageFilter, searchQuery]);
-  const reviewedCount = useMemo(() => images.filter((item) => item.status === "reviewed").length, [images]);
   const imagePosition = useMemo(() => new Map(images.map((item, index) => [item.path, index])), [images]);
+  const activePos = imagePosition.get(activePath);
+  const image = (activePos !== undefined ? images[activePos] : images[0]) ?? null;
+  const visibleImages = useMemo(() => filterImages(images, imageFilter, searchQuery), [images, imageFilter, searchQuery]);
+  const visiblePosition = useMemo(() => new Map(visibleImages.map((item, index) => [item.path, index])), [visibleImages]);
+  const reviewedCount = useMemo(() => images.filter((item) => item.status === "reviewed").length, [images]);
   const annotations = image?.annotations ?? [];
   const activeAnnotations = useMemo(() => annotations.filter((item) => item.review_status !== "rejected"), [annotations]);
   const pendingSuggestions = annotations.filter((item) => item.source === "ai" && item.review_status === "needs_review");
   const negativeCandidates = image?.negative_candidates ?? [];
   const pendingNegativeCandidates = negativeCandidates.filter((item) => item.review_status === "needs_review");
-  const inferenceQueue = images.filter((item) => (
+  const inferenceQueue = useMemo(() => images.filter((item) => (
     item.status !== "reviewed"
     && !(item.annotations ?? []).some((annotation) => annotation.source === "manual" || annotation.review_status !== "rejected")
     && !(item.negative_candidates ?? []).some((candidate) => candidate.review_status !== "rejected")
     && !(selectedModel && (item.inference_attempts ?? []).some((attempt) => attempt.checkpoint_sha256 === selectedModel.checkpoint_sha256))
-  ));
+  )), [images, selectedModel]);
   const batchCount = resuggestLabeled ? images.length : inferenceQueue.length;
   const imageHasSuggestionState = Boolean(image && (activeAnnotations.length > 0
     || negativeCandidates.some((item) => item.review_status !== "rejected") || (image.inference_attempts ?? []).length > 0));
-  const visibleIndex = image ? visibleImages.findIndex((item) => item.path === image.path) : -1;
+  const visibleIndex = image ? (visiblePosition.get(image.path) ?? -1) : -1;
   const canStepVisible = !inferenceBusy && visibleImages.length > 0 && !(visibleImages.length === 1 && visibleIndex === 0);
   const selectedAnnotation = activeAnnotations.find((item) => item.id === selectedAnnotationId) ?? null;
   const saveState = image ? saveStates[image.path] ?? { status: "saved" as const } : { status: "saved" as const };
@@ -807,6 +814,29 @@ export default function ManualLabeling({ projectKey, active = true, filterReques
     }
   }
 
+  function flushScheduledMove() {
+    moveRafRef.current = null;
+    const pending = pendingMoveRef.current;
+    pendingMoveRef.current = null;
+    if (!pending) return;
+    if (pending.pan) {
+      setPan(pending.pan);
+    }
+    if (pending.gesture) {
+      setCurrentGesture(pending.gesture);
+    }
+  }
+
+  function cancelScheduledMove() {
+    if (moveRafRef.current !== null) {
+      cancelAnimationFrame(moveRafRef.current);
+      moveRafRef.current = null;
+    }
+    pendingMoveRef.current = null;
+  }
+
+  useEffect(() => () => cancelScheduledMove(), []);
+
   function onPointerMove(event: PointerEvent<SVGSVGElement>) {
     const current = gestureRef.current;
     if (!current || current.pointerId !== event.pointerId) return;
@@ -816,14 +846,23 @@ export default function ManualLabeling({ projectKey, active = true, filterReques
         y: current.pan.y + event.clientY - current.start.y,
       };
       view.current = { zoom: view.current.zoom, pan: next };
-      setPan(next);
+      pendingMoveRef.current = { pan: next };
+      if (moveRafRef.current === null) {
+        moveRafRef.current = requestAnimationFrame(flushScheduledMove);
+      }
       return;
     }
     const point = pointFromPointer(event, preview?.width ?? 0, preview?.height ?? 0);
-    setCurrentGesture({ ...current, current: point });
+    const nextGesture = { ...current, current: point };
+    gestureRef.current = nextGesture;
+    pendingMoveRef.current = { gesture: nextGesture };
+    if (moveRafRef.current === null) {
+      moveRafRef.current = requestAnimationFrame(flushScheduledMove);
+    }
   }
 
   function onPointerUp(event: PointerEvent<SVGSVGElement>) {
+    cancelScheduledMove();
     const current = gestureRef.current;
     if (!current || current.pointerId !== event.pointerId || !image || !preview) return;
     const clicked = (current.kind === "draw" || current.kind === "move") && current.startScreen
@@ -1223,7 +1262,7 @@ export default function ManualLabeling({ projectKey, active = true, filterReques
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={() => setCurrentGesture(null)}
+        onPointerCancel={() => { cancelScheduledMove(); setCurrentGesture(null); }}
       />
 
       <aside className="panel label-inspector-panel">

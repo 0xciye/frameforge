@@ -81,6 +81,13 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
   - Sự kiện tiến độ đầu tiên: **6.624 ms** (cuối cùng) → **15 ms** (35 sự kiện đều đặn mỗi ~3%).
 - **Thay đổi nghiệp vụ có chủ đích:** chữ ký đổi từ `Triangle` về trung bình khối `INTER_AREA` khớp với ngưỡng 5% đã hiệu chỉnh ở bản Python; trên 4.215 ảnh mẫu, số nhóm gom đổi từ 229 (bản `26b3c91`) sang 179 (số ảnh mờ giữ nguyên 2).
 
+### T3 — Loại bỏ phép O(n) trên mỗi lần di chuột trong `ManualLabeling.tsx`
+
+- **Thay đổi:** Bọc `useMemo` cho `projectHasLabels`, `inferenceQueue` và `visiblePosition`; thay `images.find` và `visibleImages.findIndex` bằng tra cứu O(1) qua `imagePosition`/`visiblePosition`; gom các cập nhật `onPointerMove` (kéo vẽ/di chuyển/resize/pan) bằng `requestAnimationFrame` trong `src/ManualLabeling.tsx`. Thêm test đo hiệu năng `src/labeling/perf.test.ts`.
+- **Số đo trước → sau** (Vitest + `performance.now()` trên dự án tổng hợp 100.000 ảnh):
+  - Phép tính trong thân render mỗi lần di chuột: **11,57 ms** (O(n) trên 100.000 ảnh) → **0,0007 ms** (O(1) qua `Map`, mục tiêu < 2 ms).
+- **Kết quả nghiệp vụ:** Giữ nguyên hoàn toàn phím tắt, undo/redo và autosave.
+
 ## Công cụ và cài đặt
 
 - Node.js, pnpm, Rust stable và toolchain MSVC của Windows. Không cần Python.
