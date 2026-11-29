@@ -35,16 +35,27 @@ FrameForge chỉ gán box: thủ công, hoặc bằng checkpoint YOLO nhập qua
 
 ## Bắt đầu
 
-Cần Node.js, pnpm, Rust stable/toolchain desktop và Python 3.10+. Từ thư mục repository:
+Cần Node.js, pnpm, Rust stable/toolchain desktop và Python 3.10+ (khuyến nghị 3.12). Từ thư mục repository:
+
+Windows (PowerShell):
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip install -e "engine[dev]"
+pnpm install --frozen-lockfile
+pnpm tauri dev
+```
+
+macOS / Linux:
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -e "engine[dev]"
-pnpm install
+pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-Để chạy inference, cài thêm `.venv/bin/python -m pip install -e "engine[inference]"` (PyTorch + Ultralytics). Có thể đặt `FRAMEFORGE_PYTHON` để chọn interpreter khác. Trên Windows, dùng `.venv\Scripts\python.exe`; hỗ trợ Windows/DirectML/RX 6600 chưa được xác minh.
+Để chạy inference, cài thêm `.venv\Scripts\python.exe -m pip install -e "engine[inference]"` (Windows) hoặc `.venv/bin/python -m pip install -e "engine[inference]"` (macOS/Linux) để có PyTorch + Ultralytics. Có thể đặt `FRAMEFORGE_PYTHON` để chọn interpreter khác. Hỗ trợ Windows/DirectML/RX 6600 chưa được xác minh.
 
 ## Phát triển
 
@@ -57,7 +68,7 @@ pnpm test:rust
 pnpm tauri build
 ```
 
-UI dùng React/TypeScript được đóng gói vào app Tauri; chỉ chế độ phát triển `pnpm tauri dev` mới chạy Vite tại localhost. Tauri gọi Python engine qua JSON-lines. Bản Windows portable nằm tại `src-tauri/target/release/FrameForge/`; mở `frameforge.exe` trong thư mục đó. Xem trạng thái và giới hạn xác minh trong [DEVELOPMENT.md](DEVELOPMENT.md).
+UI dùng React/TypeScript được đóng gói vào `dist` và nạp trực tiếp qua Tauri custom protocol (kể cả khi chạy `pnpm tauri dev`, không có Vite dev server hay localhost). Tauri gọi Python engine qua JSON-lines. Bản Windows portable nằm tại `src-tauri/target/release/FrameForge/`; mở `frameforge.exe` trong thư mục đó. Xem trạng thái và giới hạn xác minh trong [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Trạng thái
 
