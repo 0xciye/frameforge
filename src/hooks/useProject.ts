@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { confirm, message, open, save } from "@tauri-apps/plugin-dialog";
 import { engineRequest } from "../engine";
+import { hydrateLoadedProject } from "../projectHydrate";
 import type { Annotation, InferenceAttempt, NegativeCandidate } from "../ManualLabeling";
 import {
   DEFAULT_OPTIONS,
@@ -76,7 +77,7 @@ export function useProject({
   ), []);
 
   const reloadLabels = useCallback(async (path: string) => {
-    const loaded = await serializeProjectWrite(() => engineRequest<ProjectState>("load_project", { path }));
+    const loaded = hydrateLoadedProject(await serializeProjectWrite(() => engineRequest<ProjectState>("load_project", { path, compact: true })));
     if (projectPathRef.current !== path) return;
     const savedImages = new Map(loaded.images.map((image) => [image.path, image]));
     setProject((current) => ({
@@ -369,7 +370,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
 
   async function openProjectPath(path: string) {
     await relocateProjectImages(path);
-    const loaded = await engineRequest<ProjectState>("load_project", { path });
+    const loaded = hydrateLoadedProject(await engineRequest<ProjectState>("load_project", { path, compact: true }));
     const nextOptions = { ...DEFAULT_OPTIONS, ...(loaded.settings as Partial<ExtractionOptions>) };
     const settingsMigrated = loaded.settings_migrated === true;
     setProject({
@@ -527,7 +528,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
         paths,
         mark_reviewed: markReviewed,
       }));
-      const loaded = await serializeProjectWrite(() => engineRequest<ProjectState>("load_project", { path: projectFile }));
+      const loaded = hydrateLoadedProject(await serializeProjectWrite(() => engineRequest<ProjectState>("load_project", { path: projectFile, compact: true })));
       if (projectPathRef.current === projectFile || projectPath === projectFile) {
         setProject((current) => ({ ...current, images: loaded.images, class_names: loaded.class_names }));
       }

@@ -131,13 +131,22 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
 - **Thay đổi:** Thêm `engine-rs/tests/business_rules.rs` (6 test tích hợp) kiểm chứng các bất biến trong `AGENTS.md`: chia tập dataset theo nguồn và khóa ảnh trùng byte cùng split; negative sampling có seed và loại ảnh trùng; loại gợi ý AI chờ duyệt và candidate âm tính chưa xác nhận khỏi dataset; đồng bộ JSON sidecar LabelMe (file sửa bên ngoài thắng và bảo toàn shape lạ); quy tắc đổi/nối lớp `set_project_classes`; từ chối checkpoint ONNX chưa tin cậy/không hợp lệ và `inference_capabilities` không bao giờ báo fallback CPU.
 - **Kết quả kiểm thử:** Tổng số test của `engine-rs` tăng từ 5 (trước loạt tối ưu) lên **15 test** (5 unit + 4 tích hợp + 6 nghiệp vụ), chạy hết trong ~1,5 s.
 
-### T9 (đo đạc, chưa đổi giao thức) & T10 — Giãn debounce snapshot phiên cho dự án lớn chưa lưu (`src/hooks/useSession.ts`)
+### T9 — Nén payload không mất dữ liệu `compact-v1` cho `load_project` (`project_store.rs`, `src/projectHydrate.ts`)
 
-- **Đo đạc T9 (`load_project` trên `valorant.ffproj`, 4.215 ảnh, 2,84 MB JSON):**
-  - `images`: **1.852,4 KB** (63,6%), gồm `source_path` 424,0 KB (14,6%), `path` 395,2 KB (13,6%), `source_id` 304,6 KB (10,5%), các mảng/trường rỗng (`timestamp_seconds`, `negative_candidates`, `inference_attempts`, `sharpness_score`, `annotations`) ~446 KB (15,3%).
-  - `sources`: **1.057,9 KB** (36,3%) — chiếm hơn 1 MB do mỗi ảnh nhập qua `import_images` có một bản ghi nguồn riêng.
-  - Giữ nguyên giao thức hiện tại, chờ người dùng duyệt phương án tối ưu payload T9 trước khi đổi.
-- **Thay đổi T10:** Đo `JSON.stringify` trên 10.000 ảnh chưa lưu mất 9,6 ms (4,71 MB JSON mỗi lượt gửi IPC). Thêm `sessionSaveDebounceMs(imageCount, light)` trong `src/hooks/useSession.ts`: giữ 900 ms cho snapshot `light` hoặc `< 2.000` ảnh, tăng lên 2.500 ms (2.000–9.999 ảnh chưa lưu) và 5.000 ms (≥ 10.000 ảnh chưa lưu) để tránh đóng gói/ghi hàng chục MB mỗi 900 ms khi dự án lớn đang `dirty`. Thêm unit test `src/hooks/useSession.test.ts`.
+- **Thay đổi:**
+  - `engine-rs/src/project_store.rs` (`load_project_wire`) và `engine-rs/src/lib.rs`, `src-tauri/src/lib.rs`: thêm tùy chọn `compact: true` cho `load_project` (mặc định `false` để tương thích ngược với caller nội bộ). Định dạng `compact-v1` gom bảng chuỗi lặp (`path_prefixes`, `source_ids`, `source_paths`), bỏ các trường null/mặc định (`status="ready"`, mảng rỗng, `source_path == path`), và nén nguồn ảnh khớp `images[i]` thành cặp `[image_index, size_bytes]`.
+  - `src/projectHydrate.ts` + `src/projectHydrate.test.ts`: hàm `hydrateLoadedProject` khôi phục 100% `ProjectState` nguyên vẹn tại 3 điểm gọi `load_project` trong `src/hooks/useProject.ts`. Thêm test tích hợp `load_project_compact_wire_reconstructs_losslessly`.
+- **Số đo trước → sau** (i3-12100F, `valorant.ffproj`, 4.215 ảnh PNG 640×640):
+  - Dung lượng JSON: **2,84 MB (2.910,9 KB)** → **392,9 KB** (**giảm 86,5%**, nhỏ hơn **7,4×**).
+  - Latency (`bench.exe`): **81,6 ms** (mốc T0; bản full sau build mới 71,4 ms) → **35,5 ms**.
+  - Trung vị 10 lượt liên tiếp (engine + IPC + JS):
+    - Full: engine+IPC **67,2 ms** + `JSON.parse` **3,2 ms** = **70,4 ms**.
+    - Compact: engine+IPC **32,3 ms** + `JSON.parse + hydrate` **2,5 ms** = **34,8 ms** (**giảm 50,6%**, nhanh hơn **2,02×**; ngoài ra trong Tauri thật còn tránh parse/re-serialize 2,5 MB dư thừa qua cầu IPC).
+- **Kết quả nghiệp vụ:** Kiểm tra đối chiếu từng trường xác nhận **4.215/4.215 ảnh và 4.215/4.215 nguồn khớp 100%** sau khi giải nén.
+
+### T10 — Giãn debounce snapshot phiên cho dự án lớn chưa lưu (`src/hooks/useSession.ts`)
+
+- **Thay đổi:** Đo `JSON.stringify` trên 10.000 ảnh chưa lưu mất 9,6 ms (4,71 MB JSON mỗi lượt gửi IPC). Thêm `sessionSaveDebounceMs(imageCount, light)` trong `src/hooks/useSession.ts`: giữ 900 ms cho snapshot `light` hoặc `< 2.000` ảnh, tăng lên 2.500 ms (2.000–9.999 ảnh chưa lưu) và 5.000 ms (≥ 10.000 ảnh chưa lưu) để tránh đóng gói/ghi hàng chục MB mỗi 900 ms khi dự án lớn đang `dirty`. Thêm unit test `src/hooks/useSession.test.ts`.
 
 ## Công cụ và cài đặt
 

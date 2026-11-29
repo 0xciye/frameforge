@@ -480,7 +480,48 @@ pub fn project_images_for_inference(
     }))
 }
 
+fn split_dir_and_name(p: &str) -> Option<(&str, &str)> {
+    let pos = p.rfind(['\\', '/'])?;
+    let name = &p[pos + 1..];
+    if name.is_empty() {
+        return None;
+    }
+    Some((&p[..=pos], name))
+}
+
+fn intern_string(
+    table: &mut Vec<String>,
+    index: &mut HashMap<String, usize>,
+    value: &str,
+) -> usize {
+    if let Some(&idx) = index.get(value) {
+        return idx;
+    }
+    let idx = table.len();
+    table.push(value.to_string());
+    index.insert(value.to_string(), idx);
+    idx
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompactImageSource {
+    path: String,
+    name: String,
+    kind: String,
+    width: i64,
+    height: i64,
+    fps: Option<f64>,
+    frame_count: Option<i64>,
+    duration_seconds: Option<f64>,
+    size_bytes: Option<i64>,
+}
+
 pub fn load_project(path_value: &str) -> EngineResult<Value> {
+    load_project_wire(path_value, false)
+}
+
+pub fn load_project_wire(path_value: &str, compact: bool) -> EngineResult<Value> {
     let path = resolve_existing(path_value)?;
     if !has_ext(&path, ".ffproj") || !path.is_file() {
         return Err(EngineError::msg(
@@ -525,19 +566,6 @@ pub fn load_project(path_value: &str) -> EngineResult<Value> {
             "Phiên bản cài đặt dự án không được hỗ trợ.",
         ));
     }
-
-    let sources: Vec<Value> = {
-        let mut stmt = conn.prepare("SELECT metadata_json FROM sources ORDER BY position")?;
-        let mut out = Vec::new();
-        for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
-            let s = row?;
-            out.push(
-                serde_json::from_str(&s)
-                    .map_err(|e| EngineError::msg(format!("Không đọc được dự án: {e}")))?,
-            );
-        }
-        out
-    };
 
     let mut settings = Map::new();
     {
@@ -589,18 +617,21 @@ pub fn load_project(path_value: &str) -> EngineResult<Value> {
             obj.insert("y_min".into(), json!(r.get::<_, f64>(4)?));
             obj.insert("x_max".into(), json!(r.get::<_, f64>(5)?));
             obj.insert("y_max".into(), json!(r.get::<_, f64>(6)?));
-            obj.insert("confidence".into(), json!(r.get::<_, Option<f64>>(7)?));
+            let confidence: Option<f64> = r.get(7)?;
+            if !compact || confidence.is_some() {
+                obj.insert("confidence".into(), json!(confidence));
+            }
             obj.insert("source".into(), json!(source));
             obj.insert("review_status".into(), json!(review_status));
             if has_prov {
-                obj.insert(
-                    "source_model_id".into(),
-                    json!(r.get::<_, Option<String>>(10)?),
-                );
-                obj.insert(
-                    "checkpoint_sha256".into(),
-                    json!(r.get::<_, Option<String>>(11)?),
-                );
+                let model_id: Option<String> = r.get(10)?;
+                let ckpt_sha: Option<String> = r.get(11)?;
+                if !compact || model_id.is_some() {
+                    obj.insert("source_model_id".into(), json!(model_id));
+                }
+                if !compact || ckpt_sha.is_some() {
+                    obj.insert("checkpoint_sha256".into(), json!(ckpt_sha));
+                }
             }
             Ok((image_path, Value::Object(obj)))
         })?;
@@ -619,18 +650,18 @@ pub fn load_project(path_value: &str) -> EngineResult<Value> {
         )?;
         let rows = stmt.query_map([], |r| {
             let ip: String = r.get(1)?;
-            Ok((
-                ip,
-                json!({
-                    "id": r.get::<_, String>(0)?,
-                    "source_model_id": r.get::<_, String>(2)?,
-                    "checkpoint_sha256": r.get::<_, String>(3)?,
-                    "image_fingerprint": r.get::<_, String>(4)?,
-                    "review_status": r.get::<_, String>(5)?,
-                    "created_at": r.get::<_, String>(6)?,
-                    "reviewed_at": r.get::<_, Option<String>>(7)?,
-                }),
-            ))
+            let mut obj = Map::new();
+            obj.insert("id".into(), json!(r.get::<_, String>(0)?));
+            obj.insert("source_model_id".into(), json!(r.get::<_, String>(2)?));
+            obj.insert("checkpoint_sha256".into(), json!(r.get::<_, String>(3)?));
+            obj.insert("image_fingerprint".into(), json!(r.get::<_, String>(4)?));
+            obj.insert("review_status".into(), json!(r.get::<_, String>(5)?));
+            obj.insert("created_at".into(), json!(r.get::<_, String>(6)?));
+            let reviewed_at: Option<String> = r.get(7)?;
+            if !compact || reviewed_at.is_some() {
+                obj.insert("reviewed_at".into(), json!(reviewed_at));
+            }
+            Ok((ip, Value::Object(obj)))
         })?;
         for r in rows {
             let (ip, val) = r?;
@@ -685,55 +716,168 @@ pub fn load_project(path_value: &str) -> EngineResult<Value> {
          FROM images"
     };
 
+    let mut path_prefixes: Vec<String> = Vec::new();
+    let mut prefix_index: HashMap<String, usize> = HashMap::new();
+    let mut source_ids: Vec<String> = Vec::new();
+    let mut source_id_index: HashMap<String, usize> = HashMap::new();
+    let mut source_paths: Vec<String> = Vec::new();
+    let mut source_path_index: HashMap<String, usize> = HashMap::new();
+    let mut image_index_by_path: HashMap<String, (usize, i64, i64)> = HashMap::new();
+
     let mut images = Vec::new();
     {
         let mut stmt = conn.prepare(img_sql)?;
         let rows = stmt.query_map([], |r| {
-            let ip: String = r.get(0)?;
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<f64>>(7)?,
+                r.get::<_, Option<f64>>(8)?,
+                r.get::<_, Option<String>>(9)?,
+                r.get::<_, Option<String>>(10)?,
+            ))
+        })?;
+        for r in rows {
+            let (ip, sp, fi, w, h, status, sid, ts, sharp, cr, es) = r?;
+            let img_idx = images.len();
+            if compact {
+                image_index_by_path.insert(ip.clone(), (img_idx, w, h));
+            }
             let mut obj = Map::new();
-            obj.insert("path".into(), json!(ip));
-            obj.insert("source_path".into(), json!(r.get::<_, Option<String>>(1)?));
-            obj.insert("frame_index".into(), json!(r.get::<_, Option<i64>>(2)?));
-            obj.insert("width".into(), json!(r.get::<_, i64>(3)?));
-            obj.insert("height".into(), json!(r.get::<_, i64>(4)?));
-            obj.insert("status".into(), json!(r.get::<_, String>(5)?));
-            if has_v2 {
-                obj.insert("source_id".into(), json!(r.get::<_, Option<String>>(6)?));
-                obj.insert(
-                    "timestamp_seconds".into(),
-                    json!(r.get::<_, Option<f64>>(7)?),
-                );
-                obj.insert("sharpness_score".into(), json!(r.get::<_, Option<f64>>(8)?));
-                if let Some(cr) = r.get::<_, Option<String>>(9)? {
-                    if let Ok(v) = serde_json::from_str::<Value>(&cr) {
-                        obj.insert("crop_rect".into(), v);
+            if compact {
+                if let Some((dir, name)) = split_dir_and_name(&ip) {
+                    let d = intern_string(&mut path_prefixes, &mut prefix_index, dir);
+                    obj.insert("d".into(), json!(d));
+                    obj.insert("f".into(), json!(name));
+                } else {
+                    obj.insert("path".into(), json!(ip));
+                }
+                match sp {
+                    Some(ref s) if s == &ip => {}
+                    Some(ref s) => {
+                        let spi = intern_string(&mut source_paths, &mut source_path_index, s);
+                        obj.insert("sp".into(), json!(spi));
+                    }
+                    None => {
+                        obj.insert("source_path".into(), Value::Null);
                     }
                 }
-                if let Some(es) = r.get::<_, Option<String>>(10)? {
-                    if let Ok(v) = serde_json::from_str::<Value>(&es) {
+                if let Some(fi_val) = fi {
+                    obj.insert("frame_index".into(), json!(fi_val));
+                }
+                obj.insert("w".into(), json!(w));
+                obj.insert("h".into(), json!(h));
+                if status != "ready" {
+                    obj.insert("status".into(), json!(status));
+                }
+                if has_v2 {
+                    if let Some(ref sid_val) = sid {
+                        let sidi = intern_string(&mut source_ids, &mut source_id_index, sid_val);
+                        obj.insert("sid".into(), json!(sidi));
+                    }
+                    if let Some(ts_val) = ts {
+                        obj.insert("timestamp_seconds".into(), json!(ts_val));
+                    }
+                    if let Some(sharp_val) = sharp {
+                        obj.insert("sharpness_score".into(), json!(sharp_val));
+                    }
+                    if let Some(cr_str) = cr
+                        && let Ok(v) = serde_json::from_str::<Value>(&cr_str)
+                    {
+                        obj.insert("crop_rect".into(), v);
+                    }
+                    if let Some(es_str) = es
+                        && let Ok(v) = serde_json::from_str::<Value>(&es_str)
+                    {
                         obj.insert("extraction_settings".into(), v);
                     }
                 }
+                if let Some(anns) = annotations.remove(&ip)
+                    && !anns.is_empty()
+                {
+                    obj.insert("annotations".into(), Value::Array(anns));
+                }
+                if let Some(cands) = negative_candidates.remove(&ip)
+                    && !cands.is_empty()
+                {
+                    obj.insert("negative_candidates".into(), Value::Array(cands));
+                }
+                if let Some(atts) = inference_attempts.remove(&ip)
+                    && !atts.is_empty()
+                {
+                    obj.insert("inference_attempts".into(), Value::Array(atts));
+                }
+            } else {
+                obj.insert("path".into(), json!(ip));
+                obj.insert("source_path".into(), json!(sp));
+                obj.insert("frame_index".into(), json!(fi));
+                obj.insert("width".into(), json!(w));
+                obj.insert("height".into(), json!(h));
+                obj.insert("status".into(), json!(status));
+                if has_v2 {
+                    obj.insert("source_id".into(), json!(sid));
+                    obj.insert("timestamp_seconds".into(), json!(ts));
+                    obj.insert("sharpness_score".into(), json!(sharp));
+                    if let Some(cr_str) = cr
+                        && let Ok(v) = serde_json::from_str::<Value>(&cr_str)
+                    {
+                        obj.insert("crop_rect".into(), v);
+                    }
+                    if let Some(es_str) = es
+                        && let Ok(v) = serde_json::from_str::<Value>(&es_str)
+                    {
+                        obj.insert("extraction_settings".into(), v);
+                    }
+                }
+                obj.insert(
+                    "annotations".into(),
+                    Value::Array(annotations.remove(&ip).unwrap_or_default()),
+                );
+                obj.insert(
+                    "negative_candidates".into(),
+                    Value::Array(negative_candidates.remove(&ip).unwrap_or_default()),
+                );
+                obj.insert(
+                    "inference_attempts".into(),
+                    Value::Array(inference_attempts.remove(&ip).unwrap_or_default()),
+                );
             }
-            Ok((ip, obj))
-        })?;
-        for r in rows {
-            let (ip, mut obj) = r?;
-            obj.insert(
-                "annotations".into(),
-                Value::Array(annotations.remove(&ip).unwrap_or_default()),
-            );
-            obj.insert(
-                "negative_candidates".into(),
-                Value::Array(negative_candidates.remove(&ip).unwrap_or_default()),
-            );
-            obj.insert(
-                "inference_attempts".into(),
-                Value::Array(inference_attempts.remove(&ip).unwrap_or_default()),
-            );
             images.push(Value::Object(obj));
         }
     }
+
+    let sources: Vec<Value> = {
+        let mut stmt = conn.prepare("SELECT metadata_json FROM sources ORDER BY position")?;
+        let mut out = Vec::new();
+        for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            let s = row?;
+            if compact
+                && let Ok(src) = serde_json::from_str::<CompactImageSource>(&s)
+                && src.kind == "image"
+                && src.fps.is_none()
+                && src.frame_count == Some(1)
+                && src.duration_seconds == Some(0.0)
+                && let Some(size_bytes) = src.size_bytes
+                && let Some(&(img_idx, iw, ih)) = image_index_by_path.get(&src.path)
+                && iw == src.width
+                && ih == src.height
+                && split_dir_and_name(&src.path).map(|(_, f)| f) == Some(src.name.as_str())
+            {
+                out.push(json!([img_idx, size_bytes]));
+                continue;
+            }
+            out.push(
+                serde_json::from_str(&s)
+                    .map_err(|e| EngineError::msg(format!("Không đọc được dự án: {e}")))?,
+            );
+        }
+        out
+    };
 
     let class_names: Vec<String> = {
         let mut stmt = conn.prepare("SELECT name FROM classes ORDER BY class_id")?;
@@ -748,18 +892,24 @@ pub fn load_project(path_value: &str) -> EngineResult<Value> {
         .get("name")
         .ok_or_else(|| EngineError::msg("Không đọc được dự án: thiếu name"))?;
 
-    Ok(json!({
-        "id": project_id,
-        "name": project_name,
-        "created_at": meta.get("created_at"),
-        "modified_at": meta.get("modified_at"),
-        "settings_version": settings_version,
-        "settings_migrated": settings_migrated,
-        "sources": sources,
-        "settings": Value::Object(settings),
-        "images": images,
-        "class_names": class_names,
-    }))
+    let mut result = Map::new();
+    result.insert("id".into(), json!(project_id));
+    result.insert("name".into(), json!(project_name));
+    result.insert("created_at".into(), json!(meta.get("created_at")));
+    result.insert("modified_at".into(), json!(meta.get("modified_at")));
+    result.insert("settings_version".into(), json!(settings_version));
+    result.insert("settings_migrated".into(), json!(settings_migrated));
+    result.insert("sources".into(), Value::Array(sources));
+    result.insert("settings".into(), Value::Object(settings));
+    result.insert("images".into(), Value::Array(images));
+    result.insert("class_names".into(), json!(class_names));
+    if compact {
+        result.insert("wire_format".into(), json!("compact-v1"));
+        result.insert("path_prefixes".into(), json!(path_prefixes));
+        result.insert("source_ids".into(), json!(source_ids));
+        result.insert("source_paths".into(), json!(source_paths));
+    }
+    Ok(Value::Object(result))
 }
 
 pub fn set_project_classes(path_value: &str, class_names: &Value) -> EngineResult<Value> {

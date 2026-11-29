@@ -13,6 +13,7 @@
 - Cache thumbnail 180 px trên đĩa trong `<AppData>/thumb-cache` (hạn mức 256 MiB, tự dọn LRU, khóa theo đường dẫn/kích thước/mtime), giảm `image_thumbnails` ×64 lần 2 từ 131,7 ms xuống 2,2 ms (T8).
 - Bổ sung bộ test Rust nghiệp vụ (`engine-rs/tests/business_rules.rs`) cho chia tập dataset theo nhóm/trùng byte, negative sampling, loại AI pending, đồng bộ sidecar LabelMe, quy tắc class dự án và kiểm tra ONNX GPU-only (T11).
 - Giãn chu kỳ debounce lưu snapshot phiên theo số ảnh khi dự án lớn đang có thay đổi chưa lưu (`2,5 s` từ 2.000 ảnh, `5 s` từ 10.000 ảnh), giữ nguyên `900 ms` cho snapshot nhẹ (T10).
+- Nén payload không mất dữ liệu `compact-v1` cho `load_project` (gom bảng tiền tố thư mục/`source_id`/`source_path`, bỏ trường mặc định/rỗng, nén nguồn ảnh khớp `images`), giảm payload trên 4.215 ảnh từ 2,84 MB xuống 392,9 KB (-86,5%) và latency trung vị từ 70,4 ms xuống 34,8 ms (T9).
 - Engine xử lý chuyển từ Python sang Rust; app không còn cần Python. Đã xóa engine Python cùng bộ test và script đóng gói của nó.
 - App portable nhẹ hơn nhiều: 51 MB thay vì 239 MB.
 - Trích một đoạn ở giữa video không còn phải giải mã từ đầu (ví dụ 3 giây ở phút 2:30 của video 4K: 69 s → 2 s); giải mã video trên GPU, cả video nhanh hơn khoảng 20%.

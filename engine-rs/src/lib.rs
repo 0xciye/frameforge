@@ -320,7 +320,8 @@ fn dispatch(
         }
         "load_project" => {
             let path = req_str(args, "path")?;
-            project_store::load_project(path)
+            let compact = opt_bool(args, "compact", false)?;
+            project_store::load_project_wire(path, compact)
         }
         "save_session" => {
             let project = req_val(args, "project")?;

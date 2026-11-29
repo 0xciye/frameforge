@@ -1288,7 +1288,10 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             }
             Ok(())
         }
-        "load_project" => require_project(arguments),
+        "load_project" => {
+            require_project(arguments)?;
+            optional_bool(arguments, "compact", "Tùy chọn tải dự án không hợp lệ.")
+        }
         _ => Err("Lệnh engine không được phép.".to_string()),
     }
 }
@@ -1892,6 +1895,12 @@ mod tests {
 
         // load_project
         assert!(validate_request("load_project", &json!({"path": proj_s})).is_ok());
+        assert!(
+            validate_request("load_project", &json!({"path": proj_s, "compact": true})).is_ok()
+        );
+        assert!(
+            validate_request("load_project", &json!({"path": proj_s, "compact": "yes"})).is_err()
+        );
         assert!(validate_request("load_project", &json!({"path": txt_s})).is_err());
 
         let _ = std::fs::remove_dir_all(base);

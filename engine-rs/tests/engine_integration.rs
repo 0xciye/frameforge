@@ -361,3 +361,80 @@ fn preview_frame_lossless_png_returns_exact_source_bytes() {
         .unwrap();
     assert_eq!(decoded, raw_bytes);
 }
+
+#[test]
+fn load_project_compact_wire_reconstructs_losslessly() {
+    let dir = TempDir::new().unwrap();
+    let img_path = dir.path().join("frame_001.png");
+    write_test_png(&img_path, 320, 240, 11);
+    let img_str = dunce::canonicalize(&img_path)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let file_size = fs::metadata(&img_path).unwrap().len() as i64;
+
+    let proj_path = dir.path().join("compact_test.ffproj");
+    let proj_str = proj_path.to_string_lossy().into_owned();
+    assert_eq!(
+        req(
+            "create_project",
+            json!({ "path": proj_str, "name": "CompactTest" })
+        )["ok"],
+        true
+    );
+    assert_eq!(
+        req(
+            "set_project_classes",
+            json!({ "path": proj_str, "class_names": ["head"] })
+        )["ok"],
+        true
+    );
+
+    let mut project = req("load_project", json!({ "path": proj_str }))["data"].clone();
+    project["sources"] = json!([{
+        "path": img_str,
+        "name": "frame_001.png",
+        "kind": "image",
+        "width": 320,
+        "height": 240,
+        "fps": null,
+        "frame_count": 1,
+        "duration_seconds": 0,
+        "size_bytes": file_size
+    }]);
+    project["images"] = json!([{
+        "path": img_str,
+        "source_path": img_str,
+        "source_id": "src-cluster-1",
+        "width": 320,
+        "height": 240,
+        "status": "ready",
+        "annotations": [],
+        "negative_candidates": []
+    }]);
+    assert_eq!(
+        req(
+            "save_project",
+            json!({ "path": proj_str, "project": project })
+        )["ok"],
+        true
+    );
+
+    let full = req("load_project", json!({ "path": proj_str }));
+    let compact = req("load_project", json!({ "path": proj_str, "compact": true }));
+    assert_eq!(full["ok"], true, "{full}");
+    assert_eq!(compact["ok"], true, "{compact}");
+    assert_eq!(compact["data"]["wire_format"], "compact-v1");
+    assert_eq!(compact["data"]["sources"][0], json!([0, file_size]));
+    assert!(compact["data"]["images"][0].get("annotations").is_none());
+    assert!(compact["data"]["images"][0].get("source_path").is_none());
+
+    let prefix = compact["data"]["path_prefixes"][0].as_str().unwrap();
+    let fname = compact["data"]["images"][0]["f"].as_str().unwrap();
+    assert_eq!(format!("{prefix}{fname}"), img_str);
+    assert_eq!(
+        compact["data"]["source_ids"]
+            [compact["data"]["images"][0]["sid"].as_u64().unwrap() as usize],
+        "src-cluster-1"
+    );
+}

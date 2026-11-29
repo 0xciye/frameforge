@@ -254,10 +254,18 @@ fn main() -> Result<(), String> {
         }
         if should_run(&cfg, "load_project") {
             println!(
-                "| `load_project` ({} ảnh) | {} | {} JSON |",
+                "| `load_project` full ({} ảnh) | {} | {} JSON |",
                 image_paths.len(),
                 fmt_ms(loaded.elapsed),
                 fmt_bytes(loaded.response_bytes)
+            );
+            let loaded_compact =
+                engine.call("load_project", json!({ "path": copy_str, "compact": true }))?;
+            println!(
+                "| `load_project` compact ({} ảnh) | {} | {} JSON |",
+                image_paths.len(),
+                fmt_ms(loaded_compact.elapsed),
+                fmt_bytes(loaded_compact.response_bytes)
             );
         }
 
