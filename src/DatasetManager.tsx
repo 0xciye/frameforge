@@ -102,6 +102,7 @@ function rememberOutput(projectPath: string | null, directory: string) {
 export default function DatasetManager({ projectPath, imageCount, classNames }: Props) {
   const [config, setConfig] = useState(DEFAULT_CONFIG);
   const [customSplit, setCustomSplit] = useState(false);
+  const [customNegative, setCustomNegative] = useState(false);
   const [outputDirectory, setOutputDirectory] = useState(() => rememberedOutput(projectPath));
   const [report, setReport] = useState<DatasetReport | null>(null);
   const [validatedKey, setValidatedKey] = useState("");
@@ -226,6 +227,8 @@ export default function DatasetManager({ projectPath, imageCount, classNames }: 
   }
 
   const presetIndex = SPLIT_PRESETS.findIndex(([train, val, test]) => train === config.train && val === config.val && test === config.test);
+  const negativePresetIndex = NEGATIVE_PRESETS.findIndex((value) => value === config.negativeRatio);
+  const isCustomNegative = customNegative || negativePresetIndex < 0;
   const excluded = report ? [
     { count: report.pending_ai_image_excluded_count, label: "ảnh còn gợi ý AI chờ duyệt" },
     { count: report.candidate_negative_excluded_count, label: "ảnh chưa gán nhãn" },
@@ -271,11 +274,26 @@ export default function DatasetManager({ projectPath, imageCount, classNames }: 
             <h2>Ảnh trống tối đa</h2>
             <div className="dataset-chips" role="group" aria-label="Tỷ lệ ảnh trống tối đa">
               {NEGATIVE_PRESETS.map((value) => (
-                <button key={value} type="button" className={config.negativeRatio === value ? "selected" : ""} aria-pressed={config.negativeRatio === value} onClick={() => updateConfig({ negativeRatio: value })}>
+                <button key={value} type="button" className={!isCustomNegative && config.negativeRatio === value ? "selected" : ""} aria-pressed={!isCustomNegative && config.negativeRatio === value} onClick={() => { setCustomNegative(false); updateConfig({ negativeRatio: value }); }}>
                   {value === 100 ? "Tất cả" : `${value}%`}
                 </button>
               ))}
+              <button type="button" className={isCustomNegative ? "selected" : ""} aria-pressed={isCustomNegative} onClick={() => setCustomNegative(true)}>
+                {negativePresetIndex < 0 && negativeValid ? `Tùy chỉnh · ${config.negativeRatio}%` : "Tùy chỉnh"}
+              </button>
             </div>
+            {isCustomNegative && (
+              <div className="dataset-negative-custom">
+                <label>
+                  <span>Tỷ lệ tối đa</span>
+                  <span className="dataset-suffix-input">
+                    <input type="number" min="0" max="100" step="1" value={config.negativeRatio} aria-invalid={!negativeValid} onChange={(event) => updateConfig({ negativeRatio: Number(event.target.value) })} />
+                    <em>%</em>
+                  </span>
+                </label>
+                {!negativeValid && <small className="dataset-field-error" role="alert">Từ 0 đến 100%</small>}
+              </div>
+            )}
           </section>
 
           {classNames.length > 0 && (
