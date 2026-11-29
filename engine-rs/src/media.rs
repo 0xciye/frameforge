@@ -360,24 +360,66 @@ pub fn preview_frame(
 ) -> EngineResult<Value> {
     let source_path = resolve_existing(path_value)?;
     let is_image = is_image_ext(&source_path);
-    let fp_before = if is_image {
-        Some(sha256_bytes(&fs::read(&source_path)?))
-    } else {
-        None
-    };
     let fi = frame_index.max(0) as u64;
-    let mut frame = read_frame(&source_path, fi)?;
-    let fp_after = if is_image {
-        Some(sha256_bytes(&fs::read(&source_path)?))
-    } else {
-        None
-    };
-    if fp_before != fp_after {
-        return Err(EngineError::msg(
-            "Ảnh đang được thay đổi; hãy mở preview lại sau khi cập nhật xong.",
-        ));
+
+    if is_image {
+        // Read file once: compute fingerprint and serve original PNG/JPEG bytes directly without
+        // decoding and re-encoding when the format and dimensions already satisfy the request.
+        let raw_bytes = fs::read(&source_path)?;
+        if raw_bytes.is_empty() {
+            return Err(EngineError::msg("Không đọc được ảnh nguồn."));
+        }
+        let image_fingerprint = sha256_bytes(&raw_bytes);
+        let (width, height) = image::ImageReader::new(Cursor::new(&raw_bytes))
+            .with_guessed_format()
+            .map_err(|_| EngineError::msg("Không đọc được ảnh nguồn."))?
+            .into_dimensions()
+            .map_err(|_| EngineError::msg("Không đọc được ảnh nguồn."))?;
+        if width == 0 || height == 0 {
+            return Err(EngineError::msg("Không đọc được ảnh nguồn."));
+        }
+
+        let is_png = raw_bytes.len() >= 8 && &raw_bytes[..8] == b"\x89PNG\r\n\x1a\n";
+        let is_jpeg = raw_bytes.len() >= 2 && raw_bytes[0] == 0xFF && raw_bytes[1] == 0xD8;
+
+        let (encoded, mime) = if lossless && is_png {
+            (raw_bytes, "image/png")
+        } else if !lossless && is_jpeg && width.max(height) <= max_edge {
+            (raw_bytes, "image/jpeg")
+        } else {
+            let mut frame = if let Some(rgb) = decode_png_fast_rgb(&raw_bytes) {
+                rgb
+            } else {
+                image::load_from_memory(&raw_bytes)
+                    .map_err(|_| EngineError::msg("Không đọc được ảnh nguồn."))?
+                    .to_rgb8()
+            };
+            if lossless {
+                (encode_png(&frame, true)?, "image/png")
+            } else {
+                let scale = (max_edge as f64 / width.max(height) as f64).min(1.0);
+                if scale < 1.0 {
+                    let nw = ((width as f64 * scale).round() as u32).max(1);
+                    let nh = ((height as f64 * scale).round() as u32).max(1);
+                    frame = imageops::resize(&frame, nw, nh, imageops::FilterType::Triangle);
+                }
+                (encode_jpeg(&frame, 82)?, "image/jpeg")
+            }
+        };
+
+        let data_url = format!("data:{mime};base64,{}", BASE64.encode(encoded));
+        return Ok(json!({
+            "data_url": data_url,
+            "width": width,
+            "height": height,
+            "source_width": width,
+            "source_height": height,
+            "frame_index": fi,
+            "image_fingerprint": image_fingerprint,
+        }));
     }
 
+    let mut frame = read_video_frame(&source_path, fi)?;
     let (source_width, source_height) = frame.dimensions();
     let (width, height) = frame.dimensions();
 
@@ -394,17 +436,14 @@ pub fn preview_frame(
     };
 
     let data_url = format!("data:{mime};base64,{}", BASE64.encode(encoded));
-    let mut res = Map::new();
-    res.insert("data_url".into(), json!(data_url));
-    res.insert("width".into(), json!(width));
-    res.insert("height".into(), json!(height));
-    res.insert("source_width".into(), json!(source_width));
-    res.insert("source_height".into(), json!(source_height));
-    res.insert("frame_index".into(), json!(fi));
-    if let Some(fp) = fp_after {
-        res.insert("image_fingerprint".into(), json!(fp));
-    }
-    Ok(Value::Object(res))
+    Ok(json!({
+        "data_url": data_url,
+        "width": width,
+        "height": height,
+        "source_width": source_width,
+        "source_height": source_height,
+        "frame_index": fi,
+    }))
 }
 
 fn center_crop(frame: &RgbImage, width: u32, height: u32) -> EngineResult<(RgbImage, Value)> {

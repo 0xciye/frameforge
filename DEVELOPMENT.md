@@ -103,6 +103,13 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
   - Khởi động tiến trình + `health` (3 lần liên tiếp): **13,7 / 11,4 / 10,5 ms** → **9,1 / 8,6 / 8,8 ms** (lần đầu ngay sau khi biên dịch exe mới Windows Defender quét mất 311,5 ms thay vì 371–409 ms).
   - Inference DirectML sau delay-load vẫn chạy bình thường: `predict_crops` ×200 đạt 1.183,6 ms (5,9 ms/ảnh, `results_sha256=a89777897740`).
 
+### T5 — `preview_frame` không giải mã/nén lại PNG/JPEG (`engine-rs/src/media.rs`)
+
+- **Thay đổi:** Với ảnh tĩnh, `preview_frame` đọc tệp một lần duy nhất vào `raw_bytes`, tính `image_fingerprint` (SHA-256), đọc kích thước từ header (`into_dimensions`), và mã hóa thẳng base64 từ `raw_bytes` khi `lossless=true` + PNG hoặc `lossless=false` + JPEG `max(W, H) <= max_edge` thay vì đọc tệp 3 lần rồi giải mã/nén lại PNG. Thêm test `preview_frame_lossless_png_returns_exact_source_bytes`.
+- **Số đo trước → sau** (i3-12100F, ảnh PNG 640×640 thật trong dự án `valorant`):
+  - `preview_frame` `lossless: true`: **11,5 ms** (gốc audit 19 ms) → **2,8–3,2 ms** (nhanh hơn **~4×**, đạt mục tiêu < 5 ms).
+- **Kết quả nghiệp vụ:** Trả chính xác byte PNG gốc (sắc nét 100%, cùng `image_fingerprint` và kích thước).
+
 ## Công cụ và cài đặt
 
 - Node.js, pnpm, Rust stable và toolchain MSVC của Windows. Không cần Python.

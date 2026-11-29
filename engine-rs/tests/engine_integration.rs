@@ -326,3 +326,38 @@ fn validate_dataset_cache_refreshes_when_image_changes() {
         "Expected dimension change error, got: {errs:?}"
     );
 }
+
+#[test]
+fn preview_frame_lossless_png_returns_exact_source_bytes() {
+    use base64::Engine as _;
+
+    let dir = TempDir::new().unwrap();
+    let img_path = dir.path().join("passthrough.png");
+    write_test_png(&img_path, 160, 120, 19);
+    let raw_bytes = fs::read(&img_path).unwrap();
+
+    let res = req(
+        "preview_frame",
+        json!({
+            "path": img_path.to_string_lossy(),
+            "frame_index": 0,
+            "max_edge": 1600,
+            "lossless": true
+        }),
+    );
+    assert_eq!(res["ok"], true, "{res}");
+    assert_eq!(res["data"]["width"], 160);
+    assert_eq!(res["data"]["height"], 120);
+    assert_eq!(res["data"]["source_width"], 160);
+    assert_eq!(res["data"]["source_height"], 120);
+    assert!(res["data"]["image_fingerprint"].as_str().unwrap().len() == 64);
+
+    let data_url = res["data"]["data_url"].as_str().unwrap();
+    let b64 = data_url
+        .strip_prefix("data:image/png;base64,")
+        .expect("expected PNG data URL");
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .unwrap();
+    assert_eq!(decoded, raw_bytes);
+}
