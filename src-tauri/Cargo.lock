@@ -1035,6 +1035,7 @@ dependencies = [
 name = "frameforge"
 version = "1.0.0"
 dependencies = [
+ "dunce",
  "serde",
  "serde_json",
  "tauri",

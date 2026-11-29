@@ -163,6 +163,12 @@ Response cuối có `id`, `ok` và `data` hoặc `error`; progress là các resp
 
 ## Nhật ký công việc
 
+### 2026-11-29 — Sửa lỗi sau audit giai đoạn U/D
+
+- **Đóng cửa sổ:** `onCloseRequested` (`src/hooks/useSession.ts`) làm Tauri chặn lệnh đóng gốc (`tauri` `manager/window.rs`: có JS listener thì `prevent_close`), frontend phải gọi `destroy()`; capability thiếu `core:window:allow-destroy` nên nút X không đóng được app. Thêm quyền vào `src-tauri/capabilities/default.json`.
+- **Mở thư mục:** `std::fs::canonicalize` trên Windows trả đường dẫn `\\?\C:\...` và đường dẫn này được đưa thẳng cho opener; đổi sang `dunce::canonicalize` (khai báo `dunce = "1"`, cùng bản 1.0.5 đã có trong `Cargo.lock`). Test `open_directory_only_accepts_existing_dirs_inside_allowed_roots` kiểm tra đường dẫn trả về không có tiền tố `\\?\`.
+- **Kiểm chứng:** `pnpm test:rust` (8 passed), `cargo fmt --check` (pass). Chưa bấm thử nút X và nút Mở thư mục trong cửa sổ desktop (thuộc E5).
+
 ### 2026-11-29 — Giai đoạn U2, U3 và D1–D4 (tối ưu UX Gán nhãn/Lọc ảnh, luồng 4 bước, dọn kiến trúc)
 
 - **U2.0–U2.5:** Tách `src/ManualLabeling.tsx` thành các module con (`src/labeling/types.ts`, `useAnnotationHistory.ts`, `useLabelShortcuts.ts`, `ImageList.tsx`, `LabelCanvas.tsx`, `ModelPanel.tsx`); gập gọn khối Gợi ý AI (`ModelPanel`) có nhớ trạng thái; đưa nút Đã review và Duyệt/Loại tất cả lên thanh công cụ canvas; thêm khóa zoom khi chuyển ảnh, ẩn/hiện nhãn box (`H`), đường gióng chữ thập khi vẽ; lọc tuyến tính `filterImages` + nhảy `#N` (đã test tổng hợp 100.000 ảnh bằng Vitest trong ~112 ms, không thay cho đo dự án SQLite/UI thật); kéo chỉnh rộng danh sách ảnh và rút gọn giữa tên tệp; tách bộ lọc `Ảnh trống chờ xác nhận`; thêm phím tắt toàn app (`Ctrl+S`/`Ctrl+O`/`Ctrl+N`), phím mũi tên chỉnh box toàn cục, `Backspace` xóa box, `V`/`W`/`H`/`E` và modal `?` dạng bảng phím → hành động; tab Lọc ảnh thêm lightbox ảnh sắc nét (`lossless`) kèm `←`/`→`/`Esc`, thanh hành động cố định với `Khôi phục đề xuất`/`Giữ cả nhóm`/`Bỏ hoặc Giữ tất cả ảnh mờ` và thống nhất thang độ nét `0–500` (`src/sharpness.ts`).

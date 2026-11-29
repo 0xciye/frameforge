@@ -47,7 +47,7 @@ struct AllowedOpenRoots(Arc<Mutex<HashSet<PathBuf>>>);
 
 impl AllowedOpenRoots {
     fn record_dir(&self, path: &Path) {
-        if let Ok(canonical) = std::fs::canonicalize(path)
+        if let Ok(canonical) = dunce::canonicalize(path)
             && canonical.is_dir()
             && let Ok(mut roots) = self.0.lock()
         {
@@ -76,7 +76,7 @@ fn validate_open_directory(
     if path.trim().is_empty() {
         return Err("Thiếu đường dẫn thư mục cần mở.".to_string());
     }
-    let canonical = std::fs::canonicalize(path)
+    let canonical = dunce::canonicalize(path)
         .map_err(|_| "Thư mục không tồn tại để mở trong Explorer.".to_string())?;
     if !canonical.is_dir() {
         return Err("Chỉ cho phép mở thư mục đã tồn tại.".to_string());
@@ -1520,10 +1520,12 @@ mod tests {
         std::fs::write(&file_inside, b"hi").unwrap();
 
         let mut roots = HashSet::new();
-        roots.insert(std::fs::canonicalize(&allowed_root).unwrap());
+        roots.insert(dunce::canonicalize(&allowed_root).unwrap());
 
         assert!(validate_open_directory(&allowed_root.to_string_lossy(), &roots).is_ok());
-        assert!(validate_open_directory(&child_dir.to_string_lossy(), &roots).is_ok());
+        let opened = validate_open_directory(&child_dir.to_string_lossy(), &roots).unwrap();
+        // Explorer receives this path: it must be a plain `C:\...` path, not a `\\?\` verbatim one.
+        assert!(!opened.to_string_lossy().starts_with(r"\\?\"));
         assert!(validate_open_directory(&outside_dir.to_string_lossy(), &roots).is_err());
         assert!(validate_open_directory(&file_inside.to_string_lossy(), &roots).is_err());
         assert!(

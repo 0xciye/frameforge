@@ -1,5 +1,10 @@
 # Nhật ký thay đổi
 
+## Chưa phát hành — Sửa lỗi sau audit giai đoạn U/D
+
+- Nút đóng cửa sổ hoạt động trở lại: hộp hỏi khi đang có tác vụ nền cần quyền đóng cửa sổ, quyền này trước đó bị thiếu nên bấm X không có tác dụng.
+- Nút Mở thư mục đưa cho Explorer đường dẫn Windows thường (`C:\...`) thay vì dạng `\\?\C:\...`.
+
 ## Chưa phát hành — Dọn kiến trúc & kiểm thử giai đoạn D (D1–D4)
 
 - Thêm test đặc trưng cho mọi lệnh trong allowlist của `src-tauri/src/lib.rs` và rút gọn `validate_request` bằng các hàm kiểm tra đường dẫn/tham số dùng chung (D1).
