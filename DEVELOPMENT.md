@@ -126,6 +126,11 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
   - `image_thumbnails` ×64 (lần 2, trúng cache): **131,7 ms** → **2,2 ms** (nhanh hơn **60×**, vượt mục tiêu < 20 ms).
 - **Kết quả nghiệp vụ:** Trả cùng payload JPEG 466,7 KB; tự làm mới khi ảnh gốc đổi kích thước/mtime và không bao giờ ghi vào thư mục ảnh người dùng.
 
+### T11 — Bộ test Rust cho các luật nghiệp vụ cốt lõi (`engine-rs/tests/business_rules.rs`)
+
+- **Thay đổi:** Thêm `engine-rs/tests/business_rules.rs` (6 test tích hợp) kiểm chứng các bất biến trong `AGENTS.md`: chia tập dataset theo nguồn và khóa ảnh trùng byte cùng split; negative sampling có seed và loại ảnh trùng; loại gợi ý AI chờ duyệt và candidate âm tính chưa xác nhận khỏi dataset; đồng bộ JSON sidecar LabelMe (file sửa bên ngoài thắng và bảo toàn shape lạ); quy tắc đổi/nối lớp `set_project_classes`; từ chối checkpoint ONNX chưa tin cậy/không hợp lệ và `inference_capabilities` không bao giờ báo fallback CPU.
+- **Kết quả kiểm thử:** Tổng số test của `engine-rs` tăng từ 5 (trước loạt tối ưu) lên **15 test** (5 unit + 4 tích hợp + 6 nghiệp vụ), chạy hết trong ~1,5 s.
+
 ## Công cụ và cài đặt
 
 - Node.js, pnpm, Rust stable và toolchain MSVC của Windows. Không cần Python.
