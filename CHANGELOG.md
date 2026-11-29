@@ -1,5 +1,39 @@
 # Nhật ký thay đổi
 
+## Chưa phát hành — Sửa lỗi sau audit
+
+- Thumbnail trong tab Lọc ảnh không còn kẹt ở trạng thái đang tải.
+- Khi trích cả ảnh và video, ảnh tĩnh không bị gộp nhầm với frame đầu của video.
+
+## Chưa phát hành — Nhiều loại model YOLO
+
+- Nhập được checkpoint detection YOLOv8, YOLO11 và YOLO26, mọi cỡ n/s/m/l/x (trước chỉ YOLO11n). Họ YOLO khác, RT-DETR, YOLO-World/YOLOE và model segment/pose bị từ chối.
+- Danh sách model hiện tên kiến trúc, ví dụ `YOLOv8s · best.pt · 640 px`.
+
+## 1.0.0 — 2026-11-18
+
+- Nâng phiên bản lên 1.0.0, gồm mọi thay đổi “Chưa phát hành” bên dưới.
+- Phạm vi: chạy trên máy Windows phát triển này; chưa chạy hết quy trình với model/dữ liệu thật.
+
+## Chưa phát hành — Lọc ảnh trùng/mờ và giao diện mới
+
+- Gộp frame gần giống khi trích: chuỗi crop gần như không đổi chỉ giữ một ảnh nét nhất (ngưỡng “Độ khác biệt tối thiểu”, mặc định 5%).
+- Tab mới **2 · Lọc ảnh**: quét ảnh đã có trong dự án, xem nhóm ảnh gần giống và ảnh mờ, đổi Giữ/Bỏ từng ảnh rồi chuyển ảnh bỏ vào Thùng rác. Ảnh có nhãn luôn được giữ.
+- Thanh bước quy trình đánh số, chữ to và dễ đọc hơn trên toàn app, màu nền mới.
+- Tab Dataset dễ dùng hơn: tự tính khi đổi cài đặt (bỏ bước Kiểm tra), preset tỷ lệ bằng một lần bấm, tùy chọn ít dùng gom vào Nâng cao, nút Xuất hiện ngay số ảnh, nhớ thư mục xuất.
+- Bỏ các đoạn giải thích và chú thích trong ngoặc trên toàn app.
+- Sửa lỗi “Không lưu được bản khôi phục phiên” với dự án tên tiếng Việt: engine luôn đọc/ghi pipe bằng UTF-8 trên Windows.
+
+## Chưa phát hành — Bỏ web server phát triển
+
+- Gỡ Vite dev server (`localhost:1420`, `devUrl`, script `dev`/`preview`): app chỉ chạy dạng cửa sổ desktop; `pnpm tauri dev` build frontend vào `dist` rồi nạp qua Tauri custom protocol.
+
+## Chưa phát hành — Video 4K UHD và lớp tùy chỉnh
+
+- Nhập, xem trước và trích video tối đa 3840×2160. Nút **Dùng kích thước nguồn** điền kích thước gốc.
+- Exact Center Crop và Crop lưới giữ pixel đã giải mã. Ô lưới nhỏ hơn kích thước yêu cầu được thêm viền. Đo độ nét trên crop gốc và mặc định lưu PNG.
+- Dự án mới bắt đầu với danh sách lớp trống. Khai báo lớp trong Gán nhãn hoặc lấy từ model. Thêm lớp vào cuối danh sách của dự án đã gán nhãn để giữ class ID cũ.
+
 ## Chưa phát hành — Hiệu năng dự án lớn và zoom ảnh
 
 - Mở/lưu dự án và chuyển ảnh nhanh hơn nhiều với hàng chục–trăm nghìn ảnh (engine chạy nền, index, đồng bộ JSON chỉ chạm file đổi, danh sách ảnh ảo hóa, phiên nhẹ).
