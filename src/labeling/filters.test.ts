@@ -3,15 +3,16 @@ import { classShortcuts, hasPendingAi, liveAnnotations, matchesFilter, type Filt
 
 describe("classShortcuts", () => {
   it("assigns digits 1–9 and unique non-navigation first letters", () => {
-    const shortcuts = classShortcuts(["head", "body", "arm", "drone", "neck"]);
+    const shortcuts = classShortcuts(["head", "body", "arm", "drone", "neck", "person"]);
     expect(shortcuts.get("1")).toBe(0);
     expect(shortcuts.get("2")).toBe(1);
-    expect(shortcuts.get("h")).toBe(0);
     expect(shortcuts.get("b")).toBe(1);
-    // Navigation keys a/d/n are never bound to classes.
+    expect(shortcuts.get("p")).toBe(5);
+    // Navigation & tool keys a/d/n/h are never bound to classes.
     expect(shortcuts.has("a")).toBe(false);
     expect(shortcuts.has("d")).toBe(false);
     expect(shortcuts.has("n")).toBe(false);
+    expect(shortcuts.has("h")).toBe(false);
   });
 
   it("omits ambiguous first letters and stops digit bindings at 9", () => {

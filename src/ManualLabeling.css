@@ -92,6 +92,7 @@
   cursor: pointer;
 }
 .label-icon-button:hover:not(:disabled) { border-color: #41444c; color: #f0f2f5; background: #292b30; }
+.label-icon-button.active { border-color: #457db5; color: #ddecff; background: #202d3d; }
 .label-icon-button:disabled { color: #707680; cursor: not-allowed; }
 .label-icon-button.danger { color: #e2a39c; }
 .label-icon-button.danger:hover:not(:disabled) { border-color: #754744; color: #ffd4cf; background: #382321; }

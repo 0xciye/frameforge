@@ -109,6 +109,9 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const [zoom, setZoom] = useState(1);
+  const [zoomLocked, setZoomLocked] = useState(false);
+  const [showBoxLabels, setShowBoxLabels] = useState(true);
+  const [showCrosshair, setShowCrosshair] = useState(true);
   const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
   const [spaceHeld, setSpaceHeld] = useState(false);
   const view = useRef({ zoom: 1, pan: { x: 0, y: 0 } });
@@ -642,7 +645,7 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
     if (inferenceBusy) return;
     setActivePath(path);
     setSelectedAnnotationId(null);
-    fitView();
+    if (!zoomLocked) fitView();
     setPreviewError(null);
   }
 
@@ -844,6 +847,11 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
     if (!command && !event.altKey && !gesture && key === "n") {
       event.preventDefault();
       stepImage(1, true);
+      return;
+    }
+    if (!command && !event.altKey && !gesture && key === "h") {
+      event.preventDefault();
+      setShowBoxLabels((current) => !current);
       return;
     }
     if (!command && !event.altKey && !gesture && event.key === "Enter") {
@@ -1052,6 +1060,12 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
         onMarkReviewed={markReviewed}
         onReviewAllSuggestions={reviewAllSuggestions}
         zoom={zoom}
+        zoomLocked={zoomLocked}
+        onToggleZoomLock={() => setZoomLocked((current) => !current)}
+        showBoxLabels={showBoxLabels}
+        onToggleBoxLabels={() => setShowBoxLabels((current) => !current)}
+        showCrosshair={showCrosshair}
+        onToggleCrosshair={() => setShowCrosshair((current) => !current)}
         pan={pan}
         onZoomAt={(nextZoom) => zoomAt(nextZoom)}
         onFitView={fitView}
