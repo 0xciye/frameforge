@@ -8,6 +8,7 @@ use ndarray::Array4;
 use ort::ep::{DirectML, ExecutionProvider};
 use ort::session::Session;
 use ort::value::{Tensor, TensorElementType, ValueType};
+use rayon::prelude::*;
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -510,6 +511,61 @@ pub struct OnnxDetector {
     output_name: String,
 }
 
+enum PreparedTensor {
+    F32(Array4<f32>),
+    F16(Array4<f16>),
+}
+
+struct PreparedInput {
+    orig_width: u32,
+    orig_height: u32,
+    ratio: f64,
+    left: f64,
+    top: f64,
+    tensor: PreparedTensor,
+}
+
+fn prepare_rgb_input(
+    img: &RgbImage,
+    h: usize,
+    w: usize,
+    input_float16: bool,
+) -> EngineResult<PreparedInput> {
+    let (sw, sh) = img.dimensions();
+    let (padded, ratio, left, top) = letterbox_rgb(img, h as u32, w as u32);
+    let raw = padded.as_raw();
+    let hw = h * w;
+    let tensor = if input_float16 {
+        let mut data = vec![f16::ZERO; 3 * hw];
+        for i in 0..hw {
+            data[i] = f16::from_f32(raw[i * 3] as f32 / 255.0);
+            data[hw + i] = f16::from_f32(raw[i * 3 + 1] as f32 / 255.0);
+            data[2 * hw + i] = f16::from_f32(raw[i * 3 + 2] as f32 / 255.0);
+        }
+        let arr = Array4::from_shape_vec((1, 3, h, w), data)
+            .map_err(|e| EngineError::msg(format!("Lỗi tạo tensor đầu vào: {e}")))?;
+        PreparedTensor::F16(arr)
+    } else {
+        let mut data = vec![0.0f32; 3 * hw];
+        for i in 0..hw {
+            data[i] = raw[i * 3] as f32 / 255.0;
+            data[hw + i] = raw[i * 3 + 1] as f32 / 255.0;
+            data[2 * hw + i] = raw[i * 3 + 2] as f32 / 255.0;
+        }
+        let arr = Array4::from_shape_vec((1, 3, h, w), data)
+            .map_err(|e| EngineError::msg(format!("Lỗi tạo tensor đầu vào: {e}")))?;
+        PreparedTensor::F32(arr)
+    };
+    Ok(PreparedInput {
+        orig_width: sw,
+        orig_height: sh,
+        ratio,
+        left,
+        top,
+        tensor,
+    })
+}
+
 impl OnnxDetector {
     pub fn load(path: &Path) -> EngineResult<Self> {
         let session = open_gpu_session(path)?;
@@ -523,41 +579,32 @@ impl OnnxDetector {
         })
     }
 
-    fn run_one(&mut self, img: &RgbImage) -> EngineResult<(Vec<f32>, Vec<usize>, f64, f64, f64)> {
-        let h = self.info.input_height;
-        let w = self.info.input_width;
-        let (padded, ratio, left, top) = letterbox_rgb(img, h as u32, w as u32);
-        let raw = padded.as_raw();
-        let hw = h * w;
-
-        let outputs = if self.info.input_float16 {
-            let mut data = vec![f16::ZERO; 3 * hw];
-            for i in 0..hw {
-                data[i] = f16::from_f32(raw[i * 3] as f32 / 255.0);
-                data[hw + i] = f16::from_f32(raw[i * 3 + 1] as f32 / 255.0);
-                data[2 * hw + i] = f16::from_f32(raw[i * 3 + 2] as f32 / 255.0);
+    fn run_prepared(
+        &mut self,
+        prepared: PreparedInput,
+    ) -> EngineResult<(Vec<f32>, Vec<usize>, f64, f64, f64)> {
+        let PreparedInput {
+            ratio,
+            left,
+            top,
+            tensor,
+            ..
+        } = prepared;
+        let outputs = match tensor {
+            PreparedTensor::F16(arr) => {
+                let t = Tensor::from_array(arr)
+                    .map_err(|e| EngineError::msg(format!("Lỗi tạo tensor ONNX: {e}")))?;
+                self.session
+                    .run(ort::inputs![self.info.input_name.as_str() => t])
+                    .map_err(|e| EngineError::msg(format!("Inference thất bại: {e}")))?
             }
-            let arr = Array4::from_shape_vec((1, 3, h, w), data)
-                .map_err(|e| EngineError::msg(format!("Lỗi tạo tensor đầu vào: {e}")))?;
-            let tensor = Tensor::from_array(arr)
-                .map_err(|e| EngineError::msg(format!("Lỗi tạo tensor ONNX: {e}")))?;
-            self.session
-                .run(ort::inputs![self.info.input_name.as_str() => tensor])
-                .map_err(|e| EngineError::msg(format!("Inference thất bại: {e}")))?
-        } else {
-            let mut data = vec![0.0f32; 3 * hw];
-            for i in 0..hw {
-                data[i] = raw[i * 3] as f32 / 255.0;
-                data[hw + i] = raw[i * 3 + 1] as f32 / 255.0;
-                data[2 * hw + i] = raw[i * 3 + 2] as f32 / 255.0;
+            PreparedTensor::F32(arr) => {
+                let t = Tensor::from_array(arr)
+                    .map_err(|e| EngineError::msg(format!("Lỗi tạo tensor ONNX: {e}")))?;
+                self.session
+                    .run(ort::inputs![self.info.input_name.as_str() => t])
+                    .map_err(|e| EngineError::msg(format!("Inference thất bại: {e}")))?
             }
-            let arr = Array4::from_shape_vec((1, 3, h, w), data)
-                .map_err(|e| EngineError::msg(format!("Lỗi tạo tensor đầu vào: {e}")))?;
-            let tensor = Tensor::from_array(arr)
-                .map_err(|e| EngineError::msg(format!("Lỗi tạo tensor ONNX: {e}")))?;
-            self.session
-                .run(ort::inputs![self.info.input_name.as_str() => tensor])
-                .map_err(|e| EngineError::msg(format!("Inference thất bại: {e}")))?
         };
 
         let out_val = outputs
@@ -578,16 +625,17 @@ impl OnnxDetector {
         }
     }
 
-    pub fn detect(
+    fn detect_prepared(
         &mut self,
-        img: &RgbImage,
+        prepared: PreparedInput,
         confidence: f64,
         iou: f64,
         classes: Option<&[i64]>,
         max_det: usize,
     ) -> EngineResult<ImagePrediction> {
-        let (sw, sh) = img.dimensions();
-        let (flat, dims, ratio, left, top) = self.run_one(img)?;
+        let sw = prepared.orig_width;
+        let sh = prepared.orig_height;
+        let (flat, dims, ratio, left, top) = self.run_prepared(prepared)?;
         if dims.len() != 3 || dims[0] < 1 {
             return Err(EngineError::msg("Đầu ra model không hợp lệ."));
         }
@@ -682,6 +730,23 @@ impl OnnxDetector {
         })
     }
 
+    pub fn detect(
+        &mut self,
+        img: &RgbImage,
+        confidence: f64,
+        iou: f64,
+        classes: Option<&[i64]>,
+        max_det: usize,
+    ) -> EngineResult<ImagePrediction> {
+        let prepared = prepare_rgb_input(
+            img,
+            self.info.input_height,
+            self.info.input_width,
+            self.info.input_float16,
+        )?;
+        self.detect_prepared(prepared, confidence, iou, classes, max_det)
+    }
+
     pub fn predict_paths(
         &mut self,
         paths: &[std::path::PathBuf],
@@ -690,16 +755,27 @@ impl OnnxDetector {
         classes: Option<&[i64]>,
         max_det: usize,
     ) -> EngineResult<Vec<ImagePrediction>> {
+        let h = self.info.input_height;
+        let w = self.info.input_width;
+        let is_fp16 = self.info.input_float16;
+        // Decode, letterbox and build CHW tensors in parallel on CPU threads, preserving order.
+        let prepared_batch: Vec<EngineResult<PreparedInput>> = paths
+            .par_iter()
+            .map(|p| {
+                let img = read_rgb_image(p).ok_or_else(|| {
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    EngineError::msg(format!("Không đọc được ảnh inference: {name}"))
+                })?;
+                prepare_rgb_input(&img, h, w, is_fp16)
+            })
+            .collect();
+
         let mut out = Vec::with_capacity(paths.len());
-        for p in paths {
-            let img = read_rgb_image(p).ok_or_else(|| {
-                let name = p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                EngineError::msg(format!("Không đọc được ảnh inference: {name}"))
-            })?;
-            out.push(self.detect(&img, conf, iou, classes, max_det)?);
+        for item in prepared_batch {
+            out.push(self.detect_prepared(item?, conf, iou, classes, max_det)?);
         }
         Ok(out)
     }

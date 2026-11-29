@@ -88,6 +88,14 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
   - Phép tính trong thân render mỗi lần di chuột: **11,57 ms** (O(n) trên 100.000 ảnh) → **0,0007 ms** (O(1) qua `Map`, mục tiêu < 2 ms).
 - **Kết quả nghiệp vụ:** Giữ nguyên hoàn toàn phím tắt, undo/redo và autosave.
 
+### T4 — Tiền xử lý song song trong inference ONNX (`onnx_detector.rs`)
+
+- **Thay đổi:** Tách bước giải mã ảnh, `letterbox_rgb` và dựng tensor đầu vào CHW sang `prepare_rgb_input` chạy song song bằng `rayon::par_iter` cho từng lô trong `OnnxDetector::predict_paths` (áp dụng cho cả `predict_crops` và `auto_label_project`), sau đó chạy `session.run` tuần tự trên GPU DirectML theo đúng thứ tự gốc.
+- **Số đo trước → sau** (i3-12100F + RX 6600 DirectML, model YOLO26n `best_320.onnx`, ảnh 640×640 PNG):
+  - `predict_crops` ×20: **519,4 ms** (gốc audit 588 ms) → **388,4 ms** (19,4 ms/ảnh).
+  - `predict_crops` ×200: **2.931,0 ms** (gốc audit 3.149 ms, 15,7 ms/ảnh) → **1.277,2 ms** (**6,4 ms/ảnh**, nhanh hơn **2,47×**, vượt mục tiêu < 2,0 s).
+- **Kết quả nghiệp vụ:** Giống hệt từng bit — `results_sha256=a89777897740` khớp hoàn toàn với bản gốc T0 trên cùng 200 ảnh.
+
 ## Công cụ và cài đặt
 
 - Node.js, pnpm, Rust stable và toolchain MSVC của Windows. Không cần Python.
