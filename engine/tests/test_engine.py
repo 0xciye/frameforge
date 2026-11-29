@@ -1317,3 +1317,45 @@ def test_image_thumbnails_returns_small_jpegs_and_none_for_unreadable(tmp_path: 
     assert result["thumbnails"][str(missing)] is None
     with pytest.raises(ValueError):
         media.image_thumbnails([])
+
+
+def test_extract_frames_progress_reports_frame_range_for_video(tmp_path: Path):
+    video = tmp_path / "progress.mp4"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (160, 120))
+    assert writer.isOpened()
+    try:
+        for index in range(30):
+            frame = np.full((120, 160, 3), (index * 7) % 255, dtype=np.uint8)
+            writer.write(frame)
+    finally:
+        writer.release()
+
+    events = []
+    media.extract_frames(
+        [str(video)],
+        str(tmp_path / "out"),
+        {
+            "interval": 1,
+            "interval_unit": "frames",
+            "start_seconds": 0.5,
+            "end_seconds": 2.5,
+            "crop_mode": "center",
+            "output_width": 64,
+            "output_height": 64,
+            "filter_duplicates": False,
+            "filter_blurry": False,
+        },
+        progress=events.append,
+    )
+
+    assert len(events) >= 2
+    assert events[0]["source_index"] == 1
+    assert events[0]["source_total"] == 1
+    assert events[0]["frame_start"] == 5
+    assert events[0]["frame_end"] == 25
+    assert events[0]["frame_index"] == 5
+    mid_events = [event for event in events if event["frame_index"] > 5]
+    assert mid_events
+    assert all(event["frame_start"] == 5 and event["frame_end"] == 25 for event in mid_events)
+    assert events[-1]["frame_index"] == -1
+

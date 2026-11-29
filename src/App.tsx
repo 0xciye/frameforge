@@ -143,6 +143,8 @@ type EngineProgress = {
   source_total: number;
   source_name: string;
   frame_index: number;
+  frame_start?: number;
+  frame_end?: number | null;
   elapsed_seconds: number;
   candidate_frames: number;
   accepted_frames: number;
@@ -1412,9 +1414,19 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     setProject((current) => ({ ...current, images: current.images.filter((image) => !removed.has(image.path)) }));
   }, []);
 
-  const extractionPercent = progress?.source_total
-    ? Math.min(100, Math.round((progress.source_index / progress.source_total) * 100))
-    : 0;
+  const extractionPercent = useMemo(() => {
+    if (!progress?.source_total) return 0;
+    const completedSources = Math.max(0, progress.source_index - 1);
+    let sourceFraction = 0;
+    if (progress.frame_index < 0) {
+      sourceFraction = 1;
+    } else if (progress.frame_end != null) {
+      const start = progress.frame_start ?? 0;
+      const span = progress.frame_end - start;
+      if (span > 0) sourceFraction = Math.min(1, Math.max(0, (progress.frame_index - start) / span));
+    }
+    return Math.min(100, Math.round(((completedSources + sourceFraction) / progress.source_total) * 100));
+  }, [progress]);
 
   return (
     <main className="app-shell">
@@ -1743,7 +1755,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
                 <Scissors size={16} /> Trích xuất frame <span>{selectedSources.length || "—"}</span>
               </button>
             )}
-            {extracting && <div className="extract-progress"><div className="progress-track"><span style={{ width: `${extractionPercent}%` }} /></div><small>{progress?.source_name || "Đang chuẩn bị"} · {progress?.candidate_frames ?? 0} frame</small></div>}
+            {extracting && <div className="extract-progress"><div className="progress-track"><span style={{ width: `${extractionPercent}%` }} /></div><small>{extractionPercent}% · {progress?.source_name || "Đang chuẩn bị"} · {progress?.exported_images ?? 0} ảnh</small></div>}
           </div>
         </aside>
 

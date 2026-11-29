@@ -574,13 +574,21 @@ def extract_frames(
     max_frames = max(0, int(options.get("max_frames", 0)))
     extraction_settings = dict(options)
 
-    def emit(source_index: int, source: Path, frame_index: int) -> None:
+    def emit(
+        source_index: int,
+        source: Path,
+        frame_index: int,
+        frame_start: int = 0,
+        frame_end: Optional[int] = None,
+    ) -> None:
         if progress is not None:
             progress({
                 "source_index": source_index + 1,
                 "source_total": total_sources,
                 "source_name": source.name,
                 "frame_index": frame_index,
+                "frame_start": frame_start,
+                "frame_end": frame_end,
                 "elapsed_seconds": round(time.monotonic() - started, 1),
                 **totals,
             })
@@ -634,6 +642,8 @@ def extract_frames(
         frame_index: int,
         timestamp: float,
         frame: np.ndarray,
+        frame_start: int = 0,
+        frame_end: Optional[int] = None,
     ) -> None:
         totals["candidate_frames"] += 1
         accepted_frame = False
@@ -669,22 +679,36 @@ def extract_frames(
         if accepted_frame:
             totals["accepted_frames"] += 1
         if totals["candidate_frames"] % 20 == 0:
-            emit(source_index, source, frame_index)
+            emit(source_index, source, frame_index, frame_start, frame_end)
 
     for source_index, source in enumerate(selected_paths):
         if max_frames and totals["candidate_frames"] >= max_frames:
             break
+        frame_start = 0
+        frame_end: Optional[int] = None
         try:
             info = probe_media(str(source))
             source_id = _source_identity(source)
             if info["kind"] == "image":
+                frame_start, frame_end = 0, 1
                 frame = _read_image(source, cv2.IMREAD_COLOR)
                 if frame is None:
                     raise ValueError("Không đọc được ảnh nguồn.")
-                process_frame(source_index, source, source_id, 0, 0.0, frame)
+                process_frame(source_index, source, source_id, 0, 0.0, frame, frame_start, frame_end)
             else:
                 # Still images before this video form their own groups; never merge them with its frames.
                 flush_groups()
+                fps = info.get("fps")
+                frame_count = info.get("frame_count")
+                start_seconds = max(0.0, float(options.get("start_seconds", 0)))
+                end_seconds = options.get("end_seconds")
+                frame_start = max(0, int(round(start_seconds * fps))) if fps else 0
+                if end_seconds is not None and fps:
+                    requested_end = max(frame_start + 1, int(round(float(end_seconds) * fps)))
+                    frame_end = min(frame_count, requested_end) if frame_count else requested_end
+                else:
+                    frame_end = frame_count if frame_count and frame_count > frame_start else None
+                emit(source_index, source, frame_start, frame_start, frame_end)
                 capture = cv2.VideoCapture(str(source))
                 if not capture.isOpened():
                     raise ValueError("Không mở được video nguồn.")
@@ -694,16 +718,17 @@ def extract_frames(
                         source_options["max_frames"] = max_frames - totals["candidate_frames"]
                     candidates = _sample_capture(capture, info, source_options)
                     for frame_index, timestamp, frame in candidates:
-                        process_frame(source_index, source, source_id, frame_index, timestamp, frame)
+                        process_frame(
+                            source_index, source, source_id, frame_index, timestamp, frame, frame_start, frame_end
+                        )
                     # A video's last group ends with it; consecutive still images may continue one group.
                     flush_groups()
                 finally:
                     capture.release()
-                emit(source_index, source, -1)
         except (OSError, ValueError, cv2.error) as error:
             totals["failed_sources"] += 1
             errors.append({"path": str(source), "message": str(error)})
-        emit(source_index, source, -1)
+        emit(source_index, source, -1, frame_start, frame_end)
     try:
         flush_groups()
     except (OSError, ValueError, cv2.error) as error:
