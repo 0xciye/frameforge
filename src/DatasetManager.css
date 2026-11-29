@@ -81,6 +81,22 @@
 .dataset-message small { color: inherit; font-size: 11px; opacity: .8; }
 .dataset-message.error { border: 1px solid #6b3530; color: #ffc9c1; background: #2a1917; }
 .dataset-message.success { border: 1px solid #2f5b46; color: #bfe8d2; background: #17271f; }
+.dataset-export-result { display: flex; flex: 1 1 auto; min-width: 0; flex-direction: column; gap: 8px; }
+.dataset-export-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.dataset-inline-action {
+  min-height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border: 1px solid #3c7056;
+  border-radius: 5px;
+  color: #d4f4e2;
+  background: #1d3529;
+  font-size: 11px;
+  cursor: pointer;
+}
+.dataset-inline-action:hover { border-color: #549975; background: #244434; }
 
 .dataset-empty { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 9px; color: var(--text-muted); }
 .dataset-empty strong { color: var(--text); font-size: 14px; font-weight: 600; }

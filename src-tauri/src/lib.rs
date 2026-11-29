@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_opener::OpenerExt;
 
 const UHD_WIDTH: u64 = 3840;
 const UHD_HEIGHT: u64 = 2160;
@@ -38,6 +39,87 @@ fn read_engine_diagnostics<R: Read>(mut reader: R) -> String {
 
 #[derive(Clone, Default)]
 struct EngineJobs(Arc<Mutex<HashMap<String, JobHandle>>>);
+
+/// Canonical project and output directories observed through validated engine requests.
+/// `open_directory` only reveals existing directories inside one of these roots.
+#[derive(Clone, Default)]
+struct AllowedOpenRoots(Arc<Mutex<HashSet<PathBuf>>>);
+
+impl AllowedOpenRoots {
+    fn record_dir(&self, path: &Path) {
+        if let Ok(canonical) = std::fs::canonicalize(path)
+            && canonical.is_dir()
+            && let Ok(mut roots) = self.0.lock()
+        {
+            roots.insert(canonical);
+        }
+    }
+
+    fn record_parent_of(&self, path: &Path) {
+        if let Some(parent) = path.parent() {
+            self.record_dir(parent);
+        }
+    }
+
+    fn snapshot(&self) -> Result<HashSet<PathBuf>, String> {
+        self.0
+            .lock()
+            .map(|roots| roots.clone())
+            .map_err(|_| "Không truy cập được danh sách thư mục hợp lệ.".to_string())
+    }
+}
+
+fn validate_open_directory(
+    path: &str,
+    allowed_roots: &HashSet<PathBuf>,
+) -> Result<PathBuf, String> {
+    if path.trim().is_empty() {
+        return Err("Thiếu đường dẫn thư mục cần mở.".to_string());
+    }
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|_| "Thư mục không tồn tại để mở trong Explorer.".to_string())?;
+    if !canonical.is_dir() {
+        return Err("Chỉ cho phép mở thư mục đã tồn tại.".to_string());
+    }
+    if !allowed_roots.iter().any(|root| canonical.starts_with(root)) {
+        return Err("Thư mục không nằm trong thư mục dự án hoặc thư mục xuất.".to_string());
+    }
+    Ok(canonical)
+}
+
+fn record_allowed_roots_from_request(
+    roots: &AllowedOpenRoots,
+    command: &str,
+    arguments: &Value,
+    response: Option<&Value>,
+) {
+    let Some(args) = arguments.as_object() else {
+        return;
+    };
+    if matches!(
+        command,
+        "create_project"
+            | "load_project"
+            | "save_project"
+            | "validate_dataset"
+            | "export_yolo_dataset"
+    ) && let Some(project) = args.get("path").and_then(Value::as_str)
+    {
+        roots.record_parent_of(Path::new(project));
+    }
+    if matches!(command, "extract_frames" | "export_yolo_dataset")
+        && let Some(output_dir) = args.get("output_dir").and_then(Value::as_str)
+    {
+        roots.record_dir(Path::new(output_dir));
+    }
+    if command == "export_yolo_dataset"
+        && let Some(exported_path) = response
+            .and_then(|data| data.get("path"))
+            .and_then(Value::as_str)
+    {
+        roots.record_dir(Path::new(exported_path));
+    }
+}
 
 /// Engines kept running between short requests: starting the packaged Python engine costs about
 /// 0.7 s, which every image switch, autosave and thumbnail batch otherwise paid. Cancellable jobs
@@ -235,13 +317,39 @@ async fn engine_request(
     app: AppHandle,
     jobs: tauri::State<'_, EngineJobs>,
     pool: tauri::State<'_, EnginePool>,
+    allowed_roots: tauri::State<'_, AllowedOpenRoots>,
     request: Value,
 ) -> Result<Value, String> {
     let jobs = jobs.inner().clone();
     let pool = pool.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || run_engine_request(app, jobs, pool, request))
-        .await
-        .map_err(|error| format!("Tác vụ engine bị gián đoạn: {error}"))?
+    let allowed_roots = allowed_roots.inner().clone();
+    let command = request
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let arguments = request.get("arguments").cloned().unwrap_or(Value::Null);
+    let result =
+        tauri::async_runtime::spawn_blocking(move || run_engine_request(app, jobs, pool, request))
+            .await
+            .map_err(|error| format!("Tác vụ engine bị gián đoạn: {error}"))?;
+    if let Ok(ref data) = result {
+        record_allowed_roots_from_request(&allowed_roots, &command, &arguments, Some(data));
+    }
+    result
+}
+
+#[tauri::command]
+fn open_directory(
+    app: AppHandle,
+    allowed_roots: tauri::State<'_, AllowedOpenRoots>,
+    path: String,
+) -> Result<(), String> {
+    let roots = allowed_roots.snapshot()?;
+    let target = validate_open_directory(&path, &roots)?;
+    app.opener()
+        .open_path(target.to_string_lossy().as_ref(), None::<&str>)
+        .map_err(|error| format!("Không mở được thư mục: {error}"))
 }
 
 #[tauri::command]
@@ -1334,10 +1442,13 @@ pub fn run() {
     tauri::Builder::default()
         .manage(EngineJobs::default())
         .manage(EnginePool::default())
+        .manage(AllowedOpenRoots::default())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             engine_request,
-            cancel_engine_request
+            cancel_engine_request,
+            open_directory
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -1346,9 +1457,11 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_ENGINE_DIAGNOSTIC_BYTES, engine_binary_path, read_engine_diagnostics, validate_request,
+        MAX_ENGINE_DIAGNOSTIC_BYTES, engine_binary_path, read_engine_diagnostics,
+        validate_open_directory, validate_request,
     };
     use serde_json::{Value, json};
+    use std::collections::HashSet;
     use std::io::Cursor;
     use std::path::{Path, PathBuf};
 
@@ -1478,5 +1591,30 @@ mod tests {
         );
         assert!(diagnostics.starts_with(&"x".repeat(MAX_ENGINE_DIAGNOSTIC_BYTES)));
         assert!(diagnostics.ends_with("[Đã rút gọn log engine vượt 256 KiB.]"));
+    }
+
+    #[test]
+    fn open_directory_only_accepts_existing_dirs_inside_allowed_roots() {
+        let base = std::env::temp_dir().join(format!("ff-open-dir-{}", std::process::id()));
+        let allowed_root = base.join("project_dir");
+        let child_dir = allowed_root.join("frames");
+        let outside_dir = base.join("outside");
+        std::fs::create_dir_all(&child_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let file_inside = allowed_root.join("a.txt");
+        std::fs::write(&file_inside, b"hi").unwrap();
+
+        let mut roots = HashSet::new();
+        roots.insert(std::fs::canonicalize(&allowed_root).unwrap());
+
+        assert!(validate_open_directory(&allowed_root.to_string_lossy(), &roots).is_ok());
+        assert!(validate_open_directory(&child_dir.to_string_lossy(), &roots).is_ok());
+        assert!(validate_open_directory(&outside_dir.to_string_lossy(), &roots).is_err());
+        assert!(validate_open_directory(&file_inside.to_string_lossy(), &roots).is_err());
+        assert!(
+            validate_open_directory(&allowed_root.join("missing").to_string_lossy(), &roots)
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(base);
     }
 }

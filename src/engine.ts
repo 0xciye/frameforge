@@ -17,3 +17,16 @@ export function engineRequest<T>(
 export function cancelEngineRequest(requestId: string): Promise<boolean> {
   return invoke<boolean>("cancel_engine_request", { requestId });
 }
+
+export function openDirectory(path: string): Promise<void> {
+  return invoke<void>("open_directory", { path });
+}
+
+export async function copyPathToClipboard(path: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(path);
+    return true;
+  } catch {
+    return false;
+  }
+}

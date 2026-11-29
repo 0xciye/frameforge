@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { AlertCircle, CheckCircle2, ChevronDown, Download, FolderOpen, LoaderCircle, RefreshCw } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, ChevronDown, Copy, Download, FolderOpen, LoaderCircle, RefreshCw } from "lucide-react";
 import "./DatasetManager.css";
-import { engineRequest, makeRequestId } from "./engine";
+import { copyPathToClipboard, engineRequest, makeRequestId, openDirectory } from "./engine";
 import { shortenMiddlePath } from "./paths";
 
 type DatasetConfig = {
@@ -107,6 +107,7 @@ export default function DatasetManager({ projectPath, imageCount, classNames }: 
   const [report, setReport] = useState<DatasetReport | null>(null);
   const [validatedKey, setValidatedKey] = useState("");
   const [exported, setExported] = useState<ExportResult | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
   const [busy, setBusy] = useState<"validate" | "export" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
@@ -405,7 +406,23 @@ export default function DatasetManager({ projectPath, imageCount, classNames }: 
           {exported && (
             <div className="dataset-message success" role="status">
               <CheckCircle2 size={15} />
-              <span>Đã xuất {exported.image_count.toLocaleString("vi-VN")} ảnh<small>{exported.path}</small></span>
+              <div className="dataset-export-result">
+                <span>Đã xuất {exported.image_count.toLocaleString("vi-VN")} ảnh<small>{exported.path}</small></span>
+                <div className="dataset-export-actions">
+                  <button type="button" className="dataset-inline-action" onClick={() => { void openDirectory(exported.path).catch((reason) => setError(errorText(reason))); }}>
+                    <FolderOpen size={12} /> Mở thư mục
+                  </button>
+                  <button type="button" className="dataset-inline-action" onClick={() => {
+                    void copyPathToClipboard(exported.path).then((ok) => {
+                      if (!ok) return;
+                      setCopiedPath(true);
+                      window.setTimeout(() => setCopiedPath(false), 1800);
+                    });
+                  }}>
+                    {copiedPath ? <><Check size={12} /> Đã sao chép</> : <><Copy size={12} /> Sao chép đường dẫn</>}
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </section>

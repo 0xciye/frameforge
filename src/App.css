@@ -370,6 +370,7 @@ input[type="color"] { width: 100%; height: 27px; padding: 3px 5px; border: 1px s
 .output-path-button > svg:first-child { flex: 0 0 auto; color: #91baff; }
 .output-path-button > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .output-path-button > svg:last-child { flex: 0 0 auto; color: #939aa4; }
+.output-dir-actions { display: flex; gap: 5px; margin-top: 6px; }
 .collision-field { margin-top: 9px; }
 .extract-actions { flex: 0 0 auto; padding: 10px 11px; border-top: 1px solid var(--line-soft); background: #1d1e21; }
 .extract-button { width: 100%; height: 34px; display: flex; align-items: center; justify-content: center; gap: 8px; border: 1px solid #4189d7; border-radius: 5px; color: #f2f7ff; background: #236db6; font-size: 12px; font-weight: 600; cursor: pointer; transition: background .14s ease, box-shadow .14s ease; }

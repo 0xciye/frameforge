@@ -12,6 +12,7 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Copy,
   Database,
   Download,
   FileImage,
@@ -33,7 +34,7 @@ import {
 } from "lucide-react";
 import "./App.css";
 import DatasetManager from "./DatasetManager";
-import { cancelEngineRequest, engineRequest, makeRequestId } from "./engine";
+import { cancelEngineRequest, copyPathToClipboard, engineRequest, makeRequestId, openDirectory } from "./engine";
 import { ImageCleanup } from "./ImageCleanup";
 import ProjectGallery, { type GalleryImage } from "./ProjectGallery";
 import ManualLabeling, { type Annotation, type InferenceAttempt, type NegativeCandidate } from "./ManualLabeling";
@@ -278,6 +279,7 @@ function App() {
   const [playing, setPlaying] = useState(false);
   const [options, setOptions] = useState(DEFAULT_OPTIONS);
   const [outputDirectory, setOutputDirectory] = useState("");
+  const [copiedOutputDir, setCopiedOutputDir] = useState(false);
   const [galleryThumbnails, setGalleryThumbnails] = useState<Record<string, string>>({});
   const [progress, setProgress] = useState<EngineProgress | null>(null);
   const [extracting, setExtracting] = useState(false);
@@ -1772,9 +1774,35 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
 
             <section className="settings-section output-section">
               <div className="section-title-row"><h3>Lưu vào</h3></div>
-              <button className="output-path-button" type="button" onClick={() => void chooseOutputDirectory()}>
-                <FolderOpen size={14} /><span title={outputDirectory || "Chọn thư mục lưu frame"}>{outputDirectory || (projectPath ? `${projectNameFromPath(projectPath)}_frames` : "Chọn thư mục")}</span><ChevronDown size={14} />
-              </button>
+              {(() => {
+                const defaultProjectFrames = projectPath
+                  ? `${projectPath.slice(0, projectPath.lastIndexOf(projectPath.includes("\\") ? "\\" : "/"))}${projectPath.includes("\\") ? "\\" : "/"}${projectNameFromPath(projectPath)}_frames`
+                  : "";
+                const effectiveDir = outputDirectory || defaultProjectFrames;
+                return (
+                  <>
+                    <button className="output-path-button" type="button" onClick={() => void chooseOutputDirectory()}>
+                      <FolderOpen size={14} /><span title={effectiveDir || "Chọn thư mục lưu frame"}>{outputDirectory || (projectPath ? `${projectNameFromPath(projectPath)}_frames` : "Chọn thư mục")}</span><ChevronDown size={14} />
+                    </button>
+                    {effectiveDir && (
+                      <div className="output-dir-actions">
+                        <button type="button" className="subtle-button" onClick={() => { void openDirectory(effectiveDir).catch((reason) => setError(String(reason))); }}>
+                          <FolderOpen size={12} /> Mở thư mục
+                        </button>
+                        <button type="button" className="subtle-button" onClick={() => {
+                          void copyPathToClipboard(effectiveDir).then((ok) => {
+                            if (!ok) return;
+                            setCopiedOutputDir(true);
+                            window.setTimeout(() => setCopiedOutputDir(false), 1800);
+                          });
+                        }}>
+                          {copiedOutputDir ? <><Check size={12} /> Đã sao chép</> : <><Copy size={12} /> Sao chép</>}
+                        </button>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
               <label className="field-label collision-field">Tệp đã tồn tại<select value={options.existing_file_behavior} onChange={(event) => updateOptions({ existing_file_behavior: event.target.value as ExtractionOptions["existing_file_behavior"] })}>
                 <option value="skip">Giữ tệp cũ</option><option value="rename">Đổi tên</option><option value="overwrite">Ghi đè</option>
               </select></label>
