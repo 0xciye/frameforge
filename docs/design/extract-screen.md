@@ -16,7 +16,7 @@
 
 **FIRST VIEWPORT:** 52px toolbar and 42px workflow tabs. Three columns: 226px source list, flexible preview, 320px settings at the default 1440px window. A 174px gallery spans below, followed by a 28px status line. Six-pixel splitters resize all three regions with pointer or arrow keys and persist locally. Minimum window is 1024×700; CSS reduces panel widths and keeps settings/gallery scrollable.
 
-Accept video sources only up to 1920×1080. Larger videos are rejected during import, preview, and extraction without scaling; smaller sources keep their original resolution. Crop/output dimensions are capped at FHD.
+Accept video sources only up to 3840×2160 (4K UHD). Larger videos are rejected during import, preview, and extraction without scaling; smaller sources keep their original resolution. Crop/output dimensions use the same cap. Native-size center and grid crops preserve decoded pixels. PNG is the default output.
 
 **FORM:** The user screenshot is the visual source of truth. The UI Pro Max searchable styles returned landing-page patterns and were discarded; the Operate guidance supplied accessibility and dense-control considerations. Impeccable written references guided the UI review; its CLI audit did not run because the local checksum sidecar was unavailable.
 

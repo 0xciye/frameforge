@@ -1,5 +1,79 @@
 # Nhật ký thay đổi
 
+## Chưa phát hành — Sửa lỗi sau audit giai đoạn U/D
+
+- Nút đóng cửa sổ hoạt động trở lại: hộp hỏi khi đang có tác vụ nền cần quyền đóng cửa sổ, quyền này trước đó bị thiếu nên bấm X không có tác dụng.
+- Nút Mở thư mục đưa cho Explorer đường dẫn Windows thường (`C:\...`) thay vì dạng `\\?\C:\...`.
+
+## Chưa phát hành — Dọn kiến trúc & kiểm thử giai đoạn D (D1–D4)
+
+- Thêm test đặc trưng cho mọi lệnh trong allowlist của `src-tauri/src/lib.rs` và rút gọn `validate_request` bằng các hàm kiểm tra đường dẫn/tham số dùng chung (D1).
+- Tách `engine/frameforge/project.py` thành 3 module theo trách nhiệm (`project_schema.py`, `project_store.py`, `project_annotations.py`) và giữ `project.py` làm facade re-export tương thích hoàn toàn (D2).
+- Tách bộ test `engine/tests/test_engine.py` theo miền (`test_media.py`, `test_project.py`, `test_dataset.py`, giữ test giao thức/dispatch ở `test_engine.py`) cùng `conftest.py`/`helpers.py` (117/117 test giữ nguyên, D3).
+- Tách state và side-effect khỏi `src/App.tsx` sang `src/workspaceTypes.ts` và 4 hook (`usePanelLayout`, `useProject`, `useExtraction`, `useSession`) (D4).
+
+## Chưa phát hành — Cải thiện UX giai đoạn U3 (Luồng 4 bước liền mạch)
+
+- Mở thư mục đầu ra trong Explorer an toàn qua `tauri-plugin-opener` (Rust chỉ cho phép mở thư mục đã tồn tại nằm trong thư mục dự án hoặc thư mục xuất) kèm nút Sao chép đường dẫn ở tab Dataset và Trích xuất.
+- Bấm từng dòng trong mục “Không xuất” của tab Dataset mở thẳng tab Gán nhãn với bộ lọc tương ứng (`Có gợi ý AI chờ duyệt`, `Ảnh trống chờ xác nhận`, `Chưa xong`).
+- Thêm nút hành động ngay trên màn hình trống của Lọc ảnh / Gán nhãn / Dataset; double-click (hoặc click ảnh không có video nguồn) trên Gallery mở ảnh đó ở tab Gán nhãn; thanh bước hiện số đếm thật của dự án.
+- Tab Trích xuất: nút `Tất cả` chọn/bỏ chọn nguồn, nút `Từ đây`/`Đến đây` cạnh timeline, overlay lưới mảnh khớp công thức engine ở chế độ Lưới, phím `Space`/`←`/`→` điều khiển video, khóa nút Trích xuất khi kích thước crop không hợp lệ.
+- Nhớ tối đa 8 dự án gần nhất (dropdown cạnh nút Mở, tự gỡ dự án không còn tồn tại), phủ `.drop-overlay` trên toàn cửa sổ ở mọi tab, hiện xác nhận “Đã lưu” thoáng qua trên thanh trạng thái.
+
+## Chưa phát hành — Cải thiện UX giai đoạn U2 (Gán nhãn & Lọc ảnh)
+
+- Tách `ManualLabeling` thành các module con (`ImageList`, `LabelCanvas`, `ModelPanel`, `useAnnotationHistory`, `useLabelShortcuts`).
+- Khối Gợi ý AI gập gọn thành 1 thanh (nhớ trạng thái); nút Đã review và Duyệt tất cả / Loại tất cả chuyển lên thanh công cụ canvas.
+- Thêm Khóa zoom khi chuyển ảnh, ẩn/hiện nhãn box (`H`), đường gióng chữ thập khi vẽ.
+- Danh sách ảnh tab Gán nhãn: tìm theo tên hoặc `#N`, kéo chỉnh độ rộng, rút gọn giữa tên để thấy số thứ tự, tách bộ lọc `Ảnh trống chờ xác nhận`.
+- Phím tắt toàn app (`Ctrl+S`/`Ctrl+O`/`Ctrl+N`), phím mũi tên chỉnh box hoạt động toàn cục, `Backspace` xóa box, `V` chọn, `W` vẽ lớp gần nhất, `E` xác nhận ảnh trống, nút `?` mở bảng phím tắt.
+- Tab Lọc ảnh: xem ảnh sắc nét phóng to (`lossless`) kèm chuyển `←`/`→`, thanh đáy giữ nguyên với nút Khôi phục đề xuất, nút Giữ cả nhóm và Bỏ/Giữ tất cả ảnh mờ, đồng nhất thang độ nét `0–500` với tab Trích xuất.
+
+## Chưa phát hành — Cải thiện UX giai đoạn U1 và đồng bộ môi trường
+
+- Đồng bộ ngưỡng confidence mặc định 35% ở UI, engine, Rust và tài liệu (user decision 2026-11-29).
+- Thêm script `pnpm test:rust`/`pnpm check:rust` (tạo placeholder `engine/dist` cục bộ chỉ cho check/test), bộ test frontend Vitest (`pnpm test:ui`) và test tự động đối chiếu command giữa Rust và Python.
+- Chuyển tab không còn làm mất trạng thái Gán nhãn/Lọc ảnh hoặc hủy âm thầm batch inference; cảnh báo khi đóng app hoặc đổi dự án lúc tác vụ nền đang chạy.
+- Cách ly state tab Lọc ảnh và Dataset theo dự án (`key={projectPath}`), tránh giữ kết quả quét hoặc thư mục xuất của dự án trước.
+- Nút `<`/`>` trên canvas Gán nhãn duyệt theo danh sách đang lọc (thống nhất với `A`/`D`) và sửa số thứ tự box ở dòng tọa độ khi có gợi ý AI đã loại.
+- Sửa cắt giao diện ở cửa sổ tối thiểu 1024×700 khi `body` đặt `zoom: 1.12`.
+- Thanh tiến độ trích xuất tính theo khung hình thực của từng video (`frame_start`/`frame_end`) thay vì nhảy thẳng 100% khi trích 1 video.
+- Rút gọn giữa đường dẫn thư mục xuất ở tab Dataset bằng JS (`direction: ltr`), thêm chip `Tùy chỉnh` cho Ảnh trống tối đa, bỏ chú thích ngoặc còn sót ở thanh kết quả trích xuất.
+
+## Chưa phát hành — Sửa lỗi sau audit
+
+- Thumbnail trong tab Lọc ảnh không còn kẹt ở trạng thái đang tải.
+- Khi trích cả ảnh và video, ảnh tĩnh không bị gộp nhầm với frame đầu của video.
+
+## Chưa phát hành — Nhiều loại model YOLO
+
+- Nhập được checkpoint detection YOLOv8, YOLO11 và YOLO26, mọi cỡ n/s/m/l/x (trước chỉ YOLO11n). Họ YOLO khác, RT-DETR, YOLO-World/YOLOE và model segment/pose bị từ chối.
+- Danh sách model hiện tên kiến trúc, ví dụ `YOLOv8s · best.pt · 640 px`.
+
+## 1.0.0 — 2026-11-18
+
+- Nâng phiên bản lên 1.0.0, gồm mọi thay đổi “Chưa phát hành” bên dưới.
+- Phạm vi: chạy trên máy Windows phát triển này; chưa chạy hết quy trình với model/dữ liệu thật.
+
+## Chưa phát hành — Lọc ảnh trùng/mờ và giao diện mới
+
+- Gộp frame gần giống khi trích: chuỗi crop gần như không đổi chỉ giữ một ảnh nét nhất (ngưỡng “Độ khác biệt tối thiểu”, mặc định 5%).
+- Tab mới **2 · Lọc ảnh**: quét ảnh đã có trong dự án, xem nhóm ảnh gần giống và ảnh mờ, đổi Giữ/Bỏ từng ảnh rồi chuyển ảnh bỏ vào Thùng rác. Ảnh có nhãn luôn được giữ.
+- Thanh bước quy trình đánh số, chữ to và dễ đọc hơn trên toàn app, màu nền mới.
+- Tab Dataset dễ dùng hơn: tự tính khi đổi cài đặt (bỏ bước Kiểm tra), preset tỷ lệ bằng một lần bấm, tùy chọn ít dùng gom vào Nâng cao, nút Xuất hiện ngay số ảnh, nhớ thư mục xuất.
+- Bỏ các đoạn giải thích và chú thích trong ngoặc trên toàn app.
+- Sửa lỗi “Không lưu được bản khôi phục phiên” với dự án tên tiếng Việt: engine luôn đọc/ghi pipe bằng UTF-8 trên Windows.
+
+## Chưa phát hành — Bỏ web server phát triển
+
+- Gỡ Vite dev server (`localhost:1420`, `devUrl`, script `dev`/`preview`): app chỉ chạy dạng cửa sổ desktop; `pnpm tauri dev` build frontend vào `dist` rồi nạp qua Tauri custom protocol.
+
+## Chưa phát hành — Video 4K UHD và lớp tùy chỉnh
+
+- Nhập, xem trước và trích video tối đa 3840×2160. Nút **Dùng kích thước nguồn** điền kích thước gốc.
+- Exact Center Crop và Crop lưới giữ pixel đã giải mã. Ô lưới nhỏ hơn kích thước yêu cầu được thêm viền. Đo độ nét trên crop gốc và mặc định lưu PNG.
+- Dự án mới bắt đầu với danh sách lớp trống. Khai báo lớp trong Gán nhãn hoặc lấy từ model. Thêm lớp vào cuối danh sách của dự án đã gán nhãn để giữ class ID cũ.
+
 ## Chưa phát hành — Hiệu năng dự án lớn và zoom ảnh
 
 - Mở/lưu dự án và chuyển ảnh nhanh hơn nhiều với hàng chục–trăm nghìn ảnh (engine chạy nền, index, đồng bộ JSON chỉ chạm file đổi, danh sách ảnh ảo hóa, phiên nhẹ).

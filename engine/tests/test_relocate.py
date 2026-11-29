@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 
 from frameforge.labelme import import_images
-from frameforge.project import create_project, load_project
+from frameforge.project import create_project, load_project, set_project_classes
 from frameforge.relocate import relocate_images
 from frameforge.sidecar import write_project
 
@@ -17,6 +17,7 @@ def _project_on_machine_a(tmp_path: Path) -> Path:
         cv2.imwrite(str(machine_a / "images" / folder / name), np.full((32, 32, 3), value, dtype=np.uint8))
     project = machine_a / "set.ffproj"
     create_project(str(project), "Set")
+    set_project_classes(str(project), ["object"])
     import_images(str(project), [str(machine_a / "images")], mark_reviewed=False)
     loaded = load_project(str(project))
     day1 = next(item for item in loaded["images"] if "day1" in item["path"])

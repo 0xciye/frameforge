@@ -8,16 +8,17 @@
 | Phạm vi pipeline | IMPLEMENTED | Chỉ còn nhập model → nhập ảnh/video → model gắn nhãn → người dùng duyệt/gán lại → lưu dataset. Training, fine-tune, evaluation, Champion/Challenger, lineage/replay dataset, Smart Folder Discovery và ONNX inspect đã gỡ khỏi UI, Tauri allowlist và engine. |
 | Windows portable không phụ thuộc localhost | TESTED_WINDOWS_LOCAL | `pnpm build:portable` build app với Tauri custom protocol, bundle frontend và engine; mở executable thành cửa sổ `FrameForge`, không có server nghe cổng 1420. Chưa kiểm tra trên máy sạch hoặc GPU/DirectML. |
 | Python JSON-lines IPC | TESTED_MACOS | Bản app bundle hiện tại chuyển từ `Đang kết nối` sang `Engine sẵn sàng`; health JSON-lines trực tiếp trả `status: ok` |
-| Nhập media, metadata, preview, timeline | TESTED_MACOS | Dialog, kéo thả, OpenCV đọc ảnh/video thật; video tối đa 1920×1080, nguồn lớn hơn bị từ chối; seek bằng tác vụ nền |
+| Nhập media, metadata, preview, timeline | TESTED_MACOS | Dialog, kéo thả, OpenCV đọc ảnh/video thật; video tối đa 3840×2160; seek bằng tác vụ nền |
 | Exact Center Crop, preview overlay | TESTED_MACOS | Preview dùng frame nguồn tối đa FHD và vẽ khung cam liền nét 320×320 tại tọa độ nguồn x=800, y=380 trên fixture 1920×1080 |
-| Trích frame, lọc crop, letterbox/grid, JPG/PNG | TESTED_MACOS | Fixture video; blur/dHash tính trên crop nguồn; ngưỡng dHash mặc định ≤1 bit để chỉ bỏ crop gần như trùng, so với tối đa 4.096 crop được giữ gần nhất; gallery báo số crop thực tế bị lọc; progress/hủy |
+| Trích frame, lọc crop, letterbox/grid, JPG/PNG | TESTED_ENGINE | Fixture video; blur và độ khác biệt tính trên crop nguồn; crop liên tiếp gần giống gộp nhóm, chỉ ghi crop nét nhất (`test_cleanup.py`). |
+| Tab Lọc ảnh (`find_similar_images`) | TESTED_WINDOWS_LOCAL | Nhóm ảnh liên tiếp, giữ ảnh nét nhất, bảo vệ ảnh có nhãn/đã review, liệt kê ảnh mờ. Đã quét và đổi Giữ/Bỏ trong bản debug Windows với dự án mẫu; chưa thử chuyển ảnh vào Thùng rác từ UI. |
 | Dự án SQLite `.ffproj` | TESTED_ENGINE | Create/save/load; schema v1/v2/v3 migrate lên v4 khi ghi; annotation và negative candidate AI lưu provenance/fingerprint; autosave bảo toàn provenance |
 | Migration ngưỡng dHash project/session | TESTED_ENGINE | Giá trị legacy 5 chuyển về 1 một lần; version marker giữ lựa chọn mới; `extraction_settings` của ảnh không đổi |
-| YOLO11n inference adapter | TESTED_ENGINE | Chỉ nạp checkpoint YOLO11n đã đăng ký qua trust flow, khớp SHA-256 và class schema; Ultralytics NMS một lần, confidence filter inclusive, bỏ box sát biên crop; fake-runtime test |
-| Auto-label ảnh hiện tại, batch project và candidate negative | IMPLEMENTED_UNVERIFIED | Nút Auto label trên toolbar mở tab Gán nhãn; inference ảnh hiện tại/batch project, progress, review và candidate negative dùng engine thật. Engine test batch nhiều chunk, fingerprint recheck và export; box sát biên không tạo negative. Chưa click-through inference vì registry không có checkpoint khả dụng. |
-| Gán nhãn thủ công | IMPLEMENTED | Vẽ/sửa/di chuyển/resize/xóa box Head (0), Body (1); undo/redo, review, autosave SQLite; lưu dự án trước khi chỉnh sửa |
+| YOLO detection inference adapter | TESTED_ENGINE | Chỉ nạp checkpoint YOLO detection (YOLOv8, YOLO11, YOLO26) đã đăng ký qua trust flow, khớp SHA-256 và class schema; Ultralytics NMS một lần, confidence filter inclusive (mặc định 35%), bỏ box sát biên crop; fake-runtime test |
+| Auto-label ảnh hiện tại, batch project và candidate negative | IMPLEMENTED_UNVERIFIED | Nút Auto label trên toolbar mở tab Gán nhãn; inference ảnh hiện tại/batch project, progress, review và candidate negative dùng engine thật. Engine test batch nhiều chunk, fingerprint recheck và export; box sát biên không tạo negative. Chưa click-through inference với checkpoint YOLO thật. |
+| Gán nhãn thủ công | IMPLEMENTED | Khai báo lớp theo dự án, thêm lớp với ID ổn định, vẽ/sửa/di chuyển/resize/xóa box; undo/redo, review, autosave SQLite; lưu dự án trước khi chỉnh sửa |
 | Dataset validation, negative sampling, grouped splits và YOLO export | TESTED_ENGINE | Negative sampling theo seed (mặc định 10%, 0–100%), loại ảnh gần như trùng bằng dHash ≤1; export loại box/candidate AI đang chờ hoặc bị loại |
-| Nhập model YOLO11n `.pt` | TESTED_ENGINE | Bước đầu pipeline, nút “Nhập model .pt” trong tab Gán nhãn. Native dialog cảnh báo `.pt` có thể thực thi mã và yêu cầu xác nhận; giới hạn 2 GiB, sao chép riêng và xác minh checksum trước khi nạp bản sao, kiểm tra detection/YOLO11n/class rồi xác minh lại; `imgsz` từ checkpoint/`args.yaml`/mặc định 640; fake-runtime regression tests pass |
+| Nhập model YOLO `.pt` | TESTED_ENGINE | Bước đầu pipeline, nút “Nhập model .pt” trong tab Gán nhãn. Native dialog cảnh báo `.pt` có thể thực thi mã và yêu cầu xác nhận; giới hạn 2 GiB, sao chép riêng và xác minh checksum trước khi nạp bản sao, kiểm tra detection/YOLOv8|YOLO11|YOLO26/class rồi xác minh lại; `imgsz` từ checkpoint/`args.yaml`/mặc định 640; fake-runtime regression tests pass |
 | Khôi phục phiên làm việc | TESTED_WINDOWS_LOCAL | Snapshot riêng tư lưu project và trạng thái workspace; frontend tự lưu sau debounce, tự khôi phục không hiện hộp thoại. Sửa mojibake tên project trong snapshot legacy, không ghi vào `.ffproj` gốc. Nếu dự án gốc mất hoặc checksum đổi, snapshot mở thành dự án chưa lưu. Regression test và portable app mới pass; snapshot local đã được phục hồi tên chính xác khi mở app. |
 | Windows 10/11, DirectML, RX 6600, đóng gói | TESTED_WINDOWS_LOCAL | Portable folder vừa build và mở được trên máy Windows phát triển này; UI chạy không cần localhost. Chưa kiểm tra Windows máy sạch, DirectML hoặc RX 6600. CI run `38723939528` cũng build/smoke-check thành công trên runner. |
 | CI frontend/engine/Rust đa nền tảng | PASSED_GITHUB_ACTIONS | Run `38723939528`: Ubuntu 3m44s, macOS 13m24s, Windows 15m49s đều pass, gồm build portable và engine smoke-check trên hai desktop runner. CI không xác nhận GPU/DirectML hoặc cài đặt trên máy người dùng. |
@@ -26,16 +27,16 @@
 | Python runtime và dependencies trong app portable | TESTED_MACOS | Runtime được bundle cùng app; app không yêu cầu người dùng cài Python riêng. PyTorch/Ultralytics self-check pass trên macOS hiện tại. |
 | Ký phát hành macOS/Windows | RELEASE_BLOCKER | Chưa cấu hình notarization macOS hoặc ký executable Windows; app portable chưa sẵn sàng phân phối công khai. |
 
-Thứ tự tiếp theo: dùng checkpoint YOLO11n thật đã nhập để click-through toàn pipeline nhập model → trích xuất → inference → duyệt/gán lại → xuất dataset trên app đóng gói; build lại portable app vì runtime engine đã bỏ ONNX Runtime và module training. Sau đó tiếp tục Windows validation. Video đầu vào tối đa FHD (1920×1080); nguồn lớn hơn bị từ chối, không scale hoặc thêm lựa chọn độ phân giải cao.
+Thứ tự tiếp theo: dùng checkpoint YOLO detection thật (YOLOv8, YOLO11 hoặc YOLO26) đã nhập để click-through toàn pipeline nhập model → trích xuất → inference → duyệt/gán lại → xuất dataset trên app đóng gói; build lại portable app khi thay đổi runtime engine. Sau đó tiếp tục Windows validation. Video đầu vào tối đa 4K UHD (3840×2160); video vượt giới hạn bị từ chối.
 
 ## Cổng phát hành v1.0
 
-**Trạng thái: chưa production-ready; giữ phiên bản `0.1.0`.** App portable macOS đã mở được trên máy phát triển này; Windows portable vừa mở được trên máy phát triển hiện tại, nhưng máy sạch và GPU/DirectML chưa xác minh. Trước khi gắn tag hoặc phát hành `1.0.0`, cần đóng các cổng sau:
+**Trạng thái: phiên bản `1.0.0` (user request 2026-11-18); chỉ nhắm chạy trên máy Windows phát triển này.** App portable macOS đã mở được trên máy phát triển này; Windows portable vừa mở được trên máy phát triển hiện tại, nhưng máy sạch và GPU/DirectML chưa xác minh. Trước khi gắn tag hoặc phát hành `1.0.0`, cần đóng các cổng sau:
 
 - Thử mở app portable macOS trên máy sạch, không cài Python; ký và notarize app trước khi phân phối công khai.
 - Xác minh Windows portable folder trên máy Windows sạch và làm click-through inference bằng model/dataset thật. DirectML/RX 6600 vẫn cần kiểm chứng riêng trên phần cứng đích.
 - Nhận CI xanh mới cho thay đổi hiện tại; cấu hình ký Windows portable executable trước khi phân phối tải xuống công khai.
-- Click-through nhập model/inference/review/export bằng checkpoint YOLO11n thật; không dùng fixture để kết luận chất lượng model.
+- Click-through nhập model/inference/review/export bằng checkpoint YOLO thật; không dùng fixture để kết luận chất lượng model.
 - Chạy soak extraction bằng video FHD thực, nhiều codec/nội dung và thời lượng dài hơn batch fixture tổng hợp đã ghi ở trên.
 
 Thay đổi trong lượt rà soát này: nhập checkpoint `.pt` bằng bản sao riêng đã xác minh trước khi nạp, kiểm tra lại sau khi nạp và giới hạn đọc/sao chép 2 GiB; Rust chỉ giữ tối đa 256 KiB stderr cho mỗi request nhưng vẫn drain pipe. Sửa Windows để ghi hash label trên đúng byte UTF-8 và dùng đường dẫn Unicode khi đọc/ghi ảnh. Runtime PyInstaller được bundle cho app portable, workflow CI chuyển từ build MSI sang app macOS và Windows folder. Nút Auto label mở tab Gán nhãn để dùng inference thật. Bản macOS hiện tại 1,44 GiB, engine health/training self-check pass, app mở với Engine sẵn sàng; frontend build, 110 engine tests, Rust fmt/check đều pass. Windows thật, máy Mac sạch, ký/notarize, checkpoint thật và soak footage thật vẫn là cổng mở.
@@ -57,20 +58,24 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
 
 ```sh
 pnpm tauri dev
+pnpm test:ui
 pnpm test:engine
 pnpm build
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-cargo check --manifest-path src-tauri/Cargo.toml
+pnpm check:rust
+pnpm test:rust
 pnpm tauri build
 ```
 
-Tauri chạy Vite ở cổng `1420`; giữ đồng bộ `tauri.conf.json` và `vite.config.ts` nếu đổi cổng. `pnpm test:engine` sử dụng `.venv` khi có, nếu không sẽ dùng `FRAMEFORGE_PYTHON` hoặc Python trên `PATH`.
+`pnpm check:rust` và `pnpm test:rust` chạy qua `scripts/rust-check.mjs`: tạo thư mục rỗng `engine/dist` (nếu chưa có, tương tự bước chuẩn bị trên CI) để `cargo check`/`cargo test` chạy cục bộ mà không cần đóng gói PyInstaller trước; bản build thật (`pnpm tauri build`, `pnpm build:portable`) vẫn build và kiểm tra engine đóng gói đầy đủ.
+
+App chỉ chạy dạng cửa sổ desktop, không có web server phát triển: `pnpm tauri dev` build frontend vào `dist` (`pnpm build`) rồi nạp qua Tauri custom protocol; sửa UI thì chạy lại lệnh này. `pnpm test:engine` sử dụng `.venv` khi có, nếu không sẽ dùng `FRAMEFORGE_PYTHON` hoặc Python trên `PATH`.
 
 ## Engine và IPC
 
 Rust mở trực tiếp `engine/frameforge_engine.py`, gửi một request JSON trên mỗi dòng UTF-8 qua stdin và đọc response/progress từ stdout. Chẩn đoán phải ghi ra stderr. Tiến trình chạy qua `spawn_blocking`; extraction phát `engine-progress` và có thể hủy qua `cancel_engine_request`.
 
-Các command được allowlist gồm health, inspect_sources, preview_frame, preview_center_crop, extract_frames, create_project, save_project, save_annotations, save_ai_suggestions, review_ai_negative_candidate, load_project, save_session, load_session, set_project_classes, inference_capabilities, list_models, import_yolo_checkpoint, predict_crops, auto_label_project, validate_dataset và export_yolo_dataset. Rust kiểm tra command, phần mở rộng, kích thước và đường dẫn trước khi gọi Python. Import `.pt` cần `trust_source=true`; Python (`frameforge/models.py`) giới hạn file 2 GiB, xác minh SHA-256 trước/sau khi nạp và sao chép, rồi chỉ đăng ký YOLO11n detection có class hợp lệ. Extraction và inference ảnh đơn/batch hủy theo lô.
+Các command được allowlist gồm health, inspect_sources, preview_frame, preview_center_crop, image_thumbnails, extract_frames, find_similar_images, create_project, save_project, save_annotations, save_ai_suggestions, set_project_classes, delete_images, relocate_images, review_images, import_images, import_labelme_folder, review_ai_negative_candidate, load_project, save_session, load_session, inference_capabilities, list_models, delete_model, import_yolo_checkpoint, predict_crops, auto_label_project, validate_dataset và export_yolo_dataset (được kiểm tra đối chiếu tự động giữa `validate_request` của Rust và `COMMAND_HANDLERS` của Python trong `engine/tests/test_commands.py`). Rust kiểm tra command, phần mở rộng, kích thước và đường dẫn trước khi gọi Python. Import `.pt` cần `trust_source=true`; Python (`frameforge/models.py`) giới hạn file 2 GiB, xác minh SHA-256 trước/sau khi nạp và sao chép, rồi chỉ đăng ký checkpoint detection YOLOv8, YOLO11 hoặc YOLO26 có class hợp lệ. Extraction, tìm ảnh trùng/mờ và inference ảnh đơn/batch hủy theo lô.
 
 Ví dụ:
 
@@ -83,20 +88,20 @@ Response cuối có `id`, `ok` và `data` hoặc `error`; progress là các resp
 ## Dữ liệu và giới hạn
 
 - Frame gốc không bị sửa. Ảnh đầu ra được ghi atomically qua tệp tạm; collisions có lựa chọn bỏ qua, đổi tên hoặc ghi đè.
-- Video chỉ được nhận khi chiều rộng ≤1920 và chiều cao ≤1080. Import, preview và extraction đều kiểm tra frame giải mã; video vượt một trong hai giới hạn bị từ chối và không tự scale. Video nhỏ hơn giữ nguyên độ phân giải.
+- Video chỉ được nhận khi chiều rộng ≤3840 và chiều cao ≤2160. Import, preview và extraction đều kiểm tra frame giải mã; video vượt một trong hai giới hạn bị từ chối và không tự scale. Video nhỏ hơn giữ nguyên độ phân giải.
 - Hạn mức frame áp dụng tổng trên các nguồn đã chọn. Danh sách file/thumbnail trả về cho gallery hiện giới hạn 500 ảnh mỗi request để tránh giữ lượng dữ liệu không giới hạn trong frontend.
-- Bộ lọc dHash giữ tối đa 4096 hash gần nhất trong một lần extraction; ngưỡng là khoảng cách Hamming tối đa giữa hai hash cảm nhận 64-bit (không phải số ảnh cần giữ). Mặc định ≤1 chỉ loại crop gần như trùng; ngưỡng cao hơn lọc mạnh hơn và gallery đếm số crop thực tế bị lọc;
-- Center crop dùng `floor((frame - crop) / 2)` và half-open slicing; crop vượt frame trả lỗi rõ ràng. Full-frame letterbox và grid tiếp tục resize/padding theo mode riêng.
-- Blur/Laplacian và dHash đo source crop trước output resize/padding. `candidate_crops`, `blurry_crops` và `duplicate_crops` là số liệu crop-level; `candidate_frames` giữ nghĩa frame-level.
+- Gộp trùng khi trích: mỗi ô crop giữ một nhóm (chữ ký thumbnail 32×32 của crop đầu nhóm, crop nét nhất và metadata); crop mới khác dưới `similarity_threshold`% thì vào nhóm, ngược lại nhóm cũ được ghi. Nhóm của video được ghi khi hết video; ảnh tĩnh liên tiếp có thể chung nhóm. dHash/`_RecentHashes` chỉ còn phục vụ negative sampling trong dataset.
+- Center crop dùng `floor((frame - crop) / 2)` và half-open slicing; crop vượt frame trả lỗi rõ ràng. Full-frame letterbox giữ tỷ lệ khi resize; grid giữ kích thước pixel và thêm viền khi cần. PNG mặc định cho trích xuất mới.
+- Blur/Laplacian đo trên pixel gốc của crop với bộ đệm Laplacian 16 bit. dHash đo source crop trước output resize/padding. `candidate_crops`, `blurry_crops` và `duplicate_crops` là số liệu crop-level; `candidate_frames` giữ nghĩa frame-level.
 - Mỗi ảnh lưu source identity (SHA-256 từ path/size/mtime), frame/timestamp, crop rectangle, sharpness score và extraction settings. Đây là identity fingerprint, không phải content hash.
 - SQLite schema v4 thêm provenance model/checkpoint cho annotation AI và bảng candidate âm tính có fingerprint; schema v1/v2/v3 được đọc và migrate khi người dùng ghi. Metadata crop cũ vẫn được giữ.
 - Annotation lưu tọa độ pixel ảnh gốc trong SQLite; fingerprint ngăn ghi nhãn lên file ảnh đã bị thay đổi kể từ lúc preview. Undo/redo, xóa và review đi qua cùng hàng đợi ghi dự án để giữ thứ tự autosave.
-- Dự án mới mặc định có class ổn định `head` (0) và `body` (1). Tab Gán nhãn hỗ trợ inference trên ảnh hiện tại hoặc project; thao tác cần project đã lưu.
+- Dự án mới bắt đầu với danh sách lớp trống. Dự án cũ giữ lớp và ID đã lưu. Tab Gán nhãn hỗ trợ inference trên ảnh hiện tại hoặc project; thao tác cần project đã lưu.
 - Registry model nằm ở `<App Data>/training/registry.sqlite3` (giữ tên thư mục cũ để model đã nhập vẫn dùng được); checkpoint nhập được sao chép vào `<App Data>/training/imported/<id>/weights/best.pt`. Importer đọc `imgsz` từ checkpoint, rồi `args.yaml` cạnh checkpoint, sau cùng mới dùng 640 và ghi nguồn.
-- `predict_crops` chỉ dùng checkpoint YOLO11n đã đăng ký, còn khớp SHA-256 và có class schema khớp với model. Nó trả box `xyxy` theo pixel trên ảnh gốc; NMS do Ultralytics thực hiện và confidence cuối được lọc theo `score >= threshold`. Box cách biên crop không quá 1 px bị bỏ qua vì có thể là object bị cắt hoặc lớn hơn khung.
+- `predict_crops` chỉ dùng checkpoint YOLO đã đăng ký, còn khớp SHA-256 và có class schema khớp với model. Nó trả box `xyxy` theo pixel trên ảnh gốc; NMS do Ultralytics thực hiện và confidence cuối được lọc theo `score >= threshold` (mặc định 35%). Box cách biên crop không quá 1 px bị bỏ qua vì có thể là object bị cắt hoặc lớn hơn khung.
 - `save_ai_suggestions` xác minh lại checkpoint, class schema project và fingerprint ảnh; box được lưu `needs_review` với model ID/checkpoint SHA-256/confidence. Batch project nạp model một lần, predict theo batch 16 và lưu từng chunk 64 ảnh trong transaction; fingerprint được recheck trước commit, ảnh đổi bị bỏ qua, hủy giữ phần đã lưu. Kết quả chỉ gồm box bị bỏ qua sát biên không tạo candidate âm tính; ảnh thực sự không có detection tạo candidate chờ người review.
 - Extraction trả `images` (metadata mọi ảnh đã ghi, không thumbnail) cùng `files` (tối đa `MAX_GALLERY_FILES` = 500 thumbnail). Ảnh có `overwritten=true` bị reset nhãn trong frontend.
-- `ai_inference_attempts(image_path, checkpoint_sha256)` lưu lượt inference chỉ có box chạm biên; không có foreign key nên `save_project` không xóa, fingerprint khác thì ảnh lại đủ điều kiện. `set_project_classes` từ chối khi đã có annotation/candidate.
+- `ai_inference_attempts(image_path, checkpoint_sha256)` lưu lượt inference chỉ có box chạm biên; không có foreign key nên `save_project` không xóa, fingerprint khác thì ảnh lại đủ điều kiện. `set_project_classes` chỉ cho nối thêm lớp khi đã có annotation/candidate. Khi thay toàn bộ danh sách, lệnh xóa lượt inference và đưa ảnh reviewed về ready.
 - Dataset export không còn lineage/parent manifest, replay hay đóng băng val/test; mỗi lần xuất chia lại toàn bộ ảnh đủ điều kiện theo seed.
 - Dataset validator đọc lại ảnh thật, kiểm tra kích thước so với project, class ID và box hữu hạn/còn trong biên. Chỉ box thủ công, AI `reviewed` và negative candidate được người dùng xác nhận mới được export; pending/rejected bị loại, ảnh pending không trở thành negative dù có trạng thái reviewed. Manifest ghi provenance candidate.
 - Split theo source gom toàn bộ frame/crop cùng video; split theo segment dùng timestamp hoặc frame/FPS. Ảnh có SHA-256 trùng nội dung luôn được gộp cùng nhóm split. Khi số nhóm độc lập ít hơn số split được bật, báo cảnh báo và chỉ gán các nhóm có sẵn.
@@ -157,6 +162,39 @@ Response cuối có `id`, `ok` và `data` hoặc `error`; progress là các resp
 - **Bước tiếp:** Làm dataset validation/split và YOLO export.
 
 ## Nhật ký công việc
+
+### 2026-11-29 — Sửa lỗi sau audit giai đoạn U/D
+
+- **Đóng cửa sổ:** `onCloseRequested` (`src/hooks/useSession.ts`) làm Tauri chặn lệnh đóng gốc (`tauri` `manager/window.rs`: có JS listener thì `prevent_close`), frontend phải gọi `destroy()`; capability thiếu `core:window:allow-destroy` nên nút X không đóng được app. Thêm quyền vào `src-tauri/capabilities/default.json`.
+- **Mở thư mục:** `std::fs::canonicalize` trên Windows trả đường dẫn `\\?\C:\...` và đường dẫn này được đưa thẳng cho opener; đổi sang `dunce::canonicalize` (khai báo `dunce = "1"`, cùng bản 1.0.5 đã có trong `Cargo.lock`). Test `open_directory_only_accepts_existing_dirs_inside_allowed_roots` kiểm tra đường dẫn trả về không có tiền tố `\\?\`.
+- **Kiểm chứng:** `pnpm test:rust` (8 passed), `cargo fmt --check` (pass). Chưa bấm thử nút X và nút Mở thư mục trong cửa sổ desktop (thuộc E5).
+
+### 2026-11-29 — Giai đoạn U2, U3 và D1–D4 (tối ưu UX Gán nhãn/Lọc ảnh, luồng 4 bước, dọn kiến trúc)
+
+- **U2.0–U2.5:** Tách `src/ManualLabeling.tsx` thành các module con (`src/labeling/types.ts`, `useAnnotationHistory.ts`, `useLabelShortcuts.ts`, `ImageList.tsx`, `LabelCanvas.tsx`, `ModelPanel.tsx`); gập gọn khối Gợi ý AI (`ModelPanel`) có nhớ trạng thái; đưa nút Đã review và Duyệt/Loại tất cả lên thanh công cụ canvas; thêm khóa zoom khi chuyển ảnh, ẩn/hiện nhãn box (`H`), đường gióng chữ thập khi vẽ; lọc tuyến tính `filterImages` + nhảy `#N` (đã test tổng hợp 100.000 ảnh bằng Vitest trong ~112 ms, không thay cho đo dự án SQLite/UI thật); kéo chỉnh rộng danh sách ảnh và rút gọn giữa tên tệp; tách bộ lọc `Ảnh trống chờ xác nhận`; thêm phím tắt toàn app (`Ctrl+S`/`Ctrl+O`/`Ctrl+N`), phím mũi tên chỉnh box toàn cục, `Backspace` xóa box, `V`/`W`/`H`/`E` và modal `?` dạng bảng phím → hành động; tab Lọc ảnh thêm lightbox ảnh sắc nét (`lossless`) kèm `←`/`→`/`Esc`, thanh hành động cố định với `Khôi phục đề xuất`/`Giữ cả nhóm`/`Bỏ hoặc Giữ tất cả ảnh mờ` và thống nhất thang độ nét `0–500` (`src/sharpness.ts`).
+- **U3.1–U3.5:** Thêm `tauri-plugin-opener` và lệnh `open_directory` (Rust chỉ cho phép mở thư mục đã tồn tại nằm trong thư mục dự án hoặc thư mục xuất đã quan sát, có unit test) cùng nút `Mở thư mục` / `Sao chép` ở Dataset và Trích xuất; bấm dòng trong mục `Không xuất` của Dataset mở thẳng tab Gán nhãn với bộ lọc tương ứng; thêm nút hành động ở màn hình trống, mở ảnh từ Gallery sang Gán nhãn, và hiện số đếm thật trên thanh bước; tab Trích xuất thêm nút `Tất cả`, `Từ đây`/`Đến đây`, overlay lưới (`src/extractGrid.ts`), phím `Space`/`←`/`→` và khóa nút Trích xuất khi kích thước crop không hợp lệ; thêm menu 8 dự án gần nhất, phủ `.drop-overlay` toàn cửa sổ và thông báo `Đã lưu` thoáng qua trên statusbar.
+- **D1–D4:** Thêm test đặc trưng cho toàn bộ allowlist trong `src-tauri/src/lib.rs` và rút gọn `validate_request` bằng helper; tách `engine/frameforge/project.py` thành `project_schema.py`, `project_store.py`, `project_annotations.py` (giữ `project.py` làm facade); tách `engine/tests/test_engine.py` thành `test_media.py`, `test_project.py`, `test_dataset.py` và `test_engine.py` cùng `conftest.py`/`helpers.py`; tách `src/App.tsx` sang `src/workspaceTypes.ts` và 4 hook (`usePanelLayout`, `useProject`, `useExtraction`, `useSession`).
+- **Kiểm chứng tự động:** `pnpm test:ui` (21 passed), `pnpm test:engine` (117 passed), `pnpm build` (pass), `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check` (pass), `pnpm check:rust` (pass), `pnpm test:rust` (8 passed).
+- **Còn chờ người dùng kiểm chứng thủ công / phần cứng (Giai đoạn E):**
+  - **E1:** Build bản portable (`pnpm build:portable` / `scripts/package_engine.py`) và click-through toàn pipeline trên Windows với checkpoint YOLO `.pt` thật (xác nhận PyInstaller gom đủ `project_schema`/`project_store`/`project_annotations` và pass smoke health/inference).
+  - **E2:** Thử xóa ảnh vào Thùng rác (Recycle Bin) từ tab Gán nhãn và tab Lọc ảnh trên dữ liệu mẫu rồi khôi phục thử.
+  - **E3:** Chạy soak extraction trên video thực (FHD và 4K UHD dài, nhiều codec) và đo thời gian/RAM thực tế.
+  - **E4:** Mở dự án lớn thực tế (~100.000 ảnh nếu có) để đo thời gian mở, lọc, chuyển ảnh trong app desktop.
+  - **E5:** Click-through UX các thay đổi U1–U3 trong cửa sổ desktop (gồm bố cục tối thiểu 1024×700, giữ trạng thái khi đổi tab, phím tắt `?`/`V`/`W`/`H`/`E`, mở Explorer từ Dataset/Trích xuất, kéo thả toàn cửa sổ).
+
+### 2026-11-29 — Giai đoạn A, B, C và U1 (môi trường Windows, đồng bộ tài liệu, nền test UI, sửa lỗi UX)
+
+- **A1–A3:** Dựng `.venv` Python 3.12.16 (`engine[dev]`), cài `pnpm 9.15.9` + `node_modules` từ lockfile; thêm `scripts/rust-check.mjs` (`pnpm test:rust`, `pnpm check:rust`) tạo placeholder `engine/dist` cục bộ cho check/test; tách 35 file làm dở trước đó thành 4 commit theo chủ đề trên nhánh `feat/ux-improvements`.
+- **B1–B3:** Đồng bộ ngưỡng confidence mặc định `0.35` (35%) ở `engine/frameforge/inference.py`, `engine/frameforge_engine.py`, `src-tauri/src/lib.rs`, `src/ManualLabeling.tsx` và tài liệu; cập nhật tài liệu cũ (`README.md`, `DEVELOPMENT.md`, `AGENTS.md`) kèm các quyết định Q1–Q6 (user decision 2026-11-29); chuyển dispatcher sang `COMMAND_HANDLERS` và thêm `engine/tests/test_commands.py` đối chiếu command giữa Rust và Python.
+- **C1–C3:** Gom IPC vào `src/engine.ts`, tách hàm thuần Gán nhãn sang `src/labeling/geometry.ts` và `src/labeling/filters.ts`, cài `vitest@5.1.2` (`pnpm test:ui`) và nối vào `.github/workflows/ci.yml`.
+- **U1.1–U1.9:** Giữ `ManualLabeling` và `ImageCleanup` mounted khi chuyển tab (khóa phím/preview lúc ẩn, hỏi xác nhận khi đổi dự án hoặc đóng app lúc tác vụ nền đang chạy); cách ly state `ImageCleanup`/`DatasetManager` theo dự án (`key`); nút `<`/`>` tuân theo bộ lọc; sửa `min-width`/`min-height` theo `zoom: 1.12`; thêm `frame_start`/`frame_end` vào progress `extract_frames` để tính % theo frame; sửa chỉ số box ở dòng tọa độ; rút gọn giữa đường dẫn lưu Dataset bằng `src/paths.ts`; thêm chip `Tùy chỉnh` cho Ảnh trống tối đa; bỏ chú thích trong ngoặc ở thanh kết quả trích xuất.
+- **Kiểm chứng:** `pnpm test:engine` (117 passed), `pnpm test:ui` (16 passed), `pnpm build` (pass), `cargo fmt --check` (pass), `pnpm test:rust` (6 passed). Chưa click-through trong cửa sổ desktop đóng gói (chờ người dùng kiểm tra, gồm xác nhận bố cục ở 1024×700).
+
+### 2026-11-18 — Video 4K UHD, crop giữ pixel và lớp theo dự án
+
+- Import, preview và extraction nhận video tối đa 3840×2160. Crop tâm/lưới giữ pixel đã giải mã, dùng PNG mặc định và đo độ nét trên crop gốc. Ô lưới được tạo lần lượt để giới hạn bộ nhớ tạm.
+- Dự án mới có danh sách lớp trống. Thêm lớp ở cuối giữ ID và trạng thái của nhãn hiện có; shape JSON khớp lớp mới được đưa vào dự án.
+- Xác minh trên Windows: 94 bài kiểm thử Python, 6 bài kiểm thử Rust và build frontend đều qua. Fixture MP4 H.264 tổng hợp 3840×2160 được đọc và trích PNG 641×481 lẫn 3840×2160, cả hai khớp từng pixel với frame đã giải mã. Cửa sổ Tauri dev báo engine sẵn sàng. Chưa chạy soak test 4K hoặc đóng gói portable cho lượt này.
 
 ### 2026-10-25 — Xóa ảnh cùng JSON
 
@@ -299,6 +337,33 @@ Response cuối có `id`, `ok` và `data` hoặc `error`; progress là các resp
 - **Kiểm tra:** `pnpm test:engine` — 83 passed trong 10,71 giây; `pnpm build` — thành công với TypeScript/Vite; `git diff --check` — thành công. Lệnh dùng Node và Python runtime đóng gói workspace.
 - **Giới hạn:** Kiểm tra biên là heuristic; object hợp lệ thực sự chạm mép ảnh cũng bị bỏ qua. Engine behavior được kiểm tra bằng fake YOLO runtime; chưa click-through với checkpoint thật vì registry local không có checkpoint usable.
 - **Git:** Commit local `d129744` (`fix(inference): skip crop-edge detections`). Push tới `origin/feature/manual-labeling` thất bại: `could not read Username for 'https://github.com': Device not configured`.
+
+### 2026-11-19 — Công cụ train ngoài repo (`C:\Users\CiyE\Desktop\yolo-train`)
+
+- Không thuộc repo FrameForge. Model export ghi `train_args.imgsz` đúng cỡ, nên FrameForge đọc được `imgsz` qua `overrides` khi nhập (đã kiểm bằng Ultralytics: `best-256.pt` → imgsz 256, kiến trúc `yolo11n`).
+- Đã chạy thật trên RX 6600: train auto, fine-tune, export độc lập; 24 test của công cụ pass. Chưa thử với dataset thật của người dùng.
+
+### 2026-11-18 — Audit mã nguồn và dọn build/cache
+
+- **Sửa:** tab Lọc ảnh không còn kẹt thumbnail đang tải khi cuộn/“Hiện thêm” nhanh (đường dẫn chưa tải được yêu cầu lại, lỗi tải hiện “Không đọc được”); khi trích, nhóm ảnh tĩnh được ghi trước khi mở video kế tiếp nên không bị gộp với frame video (test `test_a_still_image_never_joins_the_group_of_the_next_video`); bỏ import thừa (`inference.py`, `test_labelme.py`), CSS không còn dùng và 2 cảnh báo clippy.
+- **Kiểm thử:** `pytest engine/tests` 113 pass, `pyflakes` sạch, `cargo clippy --all-targets` 0 cảnh báo, `cargo fmt --check`, `cargo test`, `tsc`, `vite build` pass.
+- **Dọn:** xóa `dist/`, `src-tauri/target/` (~4,8 GB), `src-tauri/gen/`, `__pycache__`, `.pytest_cache`, `engine/frameforge_engine.egg-info`. Giữ `node_modules/`, `.venv/`, `.venv-train/`. Lần build tiếp theo biên dịch Rust lại từ đầu.
+
+### 2026-11-18 — Nhận nhiều loại model YOLO
+
+- **Thay đổi:** `import_yolo_checkpoint` bỏ ràng buộc YOLO11n; `yolo_architecture()` chỉ nhận YOLOv8, YOLO11, YOLO26 (cỡ n/s/m/l/x, hậu tố như `-p6`) và từ chối họ YOLO khác, RT-DETR, YOLO-World/YOLOE, task khác detect. Registry kiểm `architecture` thay vì so `YOLO11n`.
+- **Kiểm thử:** `pytest engine/tests` (có test nhận YOLOv8/11/26 và từ chối v5/v9/v10/YOLO12) pass với Ultralytics giả lập; `tsc` pass. Chưa nạp checkpoint thật của từng họ model vì `.venv` phát triển không có Ultralytics và máy không có file `.pt`.
+
+### 2026-11-18 — Tab Dataset tự kiểm tra, bỏ chữ giải thích
+
+- **Thay đổi:** `DatasetManager` viết lại: tự gọi `validate_dataset` khi đổi cài đặt, preset dạng chip, mục Nâng cao, tổng kết dính, thư mục xuất nhớ theo dự án. Bỏ ghi chú/ngoặc ở Trích xuất, Lọc ảnh, Gán nhãn; bỏ dòng crop Object-centered/Thủ công chưa khả dụng.
+- **Kiểm thử:** `tsc`, `vite build`; xem trong bản debug Windows với dự án mẫu (Dataset tự tính 1 ảnh, mục Không xuất, cảnh báo gập, Nâng cao). Chưa bấm xuất thật từ UI vì hộp chọn thư mục không cho tự động gõ đường dẫn; engine export không đổi và đã có test.
+
+### 2026-11-18 — Rework lọc ảnh trùng/mờ và giao diện
+
+- **Thay đổi:** Lọc trùng khi trích chuyển từ dHash ≤1 bit (gần như không bắt được frame vật thể dịch chuyển nhẹ) sang gộp nhóm theo độ khác biệt thumbnail và giữ crop nét nhất. Thêm `find_similar_images` và tab Lọc ảnh cho ảnh đã có. Gỡ Vite dev server/localhost. Thanh bước đánh số, tăng cỡ chữ toàn app, tinh chỉnh màu nền.
+- **Kiểm thử:** `pytest engine/tests` (101 test) pass; `tsc`, `vite build`, `cargo test` pass. Đã mở bản debug trên Windows với dự án mẫu 12 ảnh: bốn tab hiển thị đúng; tab Lọc ảnh quét ra 3 nhóm và 2 ảnh mờ, giữ ảnh có nhãn, đổi Giữ/Bỏ bằng click. Chưa bấm chuyển ảnh vào Thùng rác trong app (đã có test engine của `delete_images`); ngưỡng mặc định 5% chưa hiệu chỉnh trên video thật.
+- **Sửa thêm:** engine đọc stdin bằng cp1252 trên Windows nên dự án tên tiếng Việt làm hỏng snapshot phiên; `serve()` giờ ép UTF-8 (test `test_engine_pipe_reads_utf8_whatever_the_windows_code_page`).
 
 ### 2026-10-14 — Siết lọc ảnh gần trùng bằng dHash
 

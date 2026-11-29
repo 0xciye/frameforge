@@ -11,7 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from frameforge.labelme import image_size, import_images, import_labelme_folder
-from frameforge.project import create_project, load_project, save_project
+from frameforge.project import create_project, load_project, set_project_classes
 from frameforge_engine import handle_request
 
 
@@ -73,6 +73,7 @@ def folder(tmp_path: Path) -> Path:
 def project(tmp_path: Path) -> Path:
     path = tmp_path / "p.ffproj"
     create_project(str(path), "p")
+    set_project_classes(str(path), ["head", "body"])
     return path
 
 
@@ -190,6 +191,25 @@ def test_unknown_labels_are_kept_in_the_file(project: Path, folder: Path):
           image_fingerprint=_fingerprint(image["path"]))
     labels = [shape["label"] for shape in json.loads((folder / "unlabeled.json").read_text(encoding="utf-8"))["shapes"]]
     assert labels == ["enemy"]
+
+
+def test_adding_classes_imports_matching_sidecar_shapes_without_changing_existing_ids(project: Path, folder: Path):
+    path = folder / "unlabeled.json"
+    _labelme(path, "unlabeled.png", [
+        _rect("head", 1, 1, 9, 9, frameforge={"id": "original-box"}),
+        _rect("xe máy", 10, 2, 19, 12, description="keep me"),
+    ])
+    import_images(str(project), [str(folder)], mark_reviewed=True)
+
+    result = _call("set_project_classes", path=str(project), class_names=["head", "body", "xe máy"])
+
+    assert result["preserved_class_ids"] is True
+    image = _images(project)["unlabeled.png"]
+    assert image["status"] == "reviewed"
+    assert {(box["class_id"], box["x_min"]) for box in image["annotations"]} == {(0, 1), (2, 10)}
+    assert any(box["id"] == "original-box" for box in image["annotations"])
+    shapes = json.loads(path.read_text(encoding="utf-8"))["shapes"]
+    assert any(shape["label"] == "xe máy" and shape["description"] == "keep me" for shape in shapes)
 
 
 def test_size_mismatch_keeps_the_image_unlabeled(project: Path, folder: Path):

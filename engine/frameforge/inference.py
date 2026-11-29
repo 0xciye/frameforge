@@ -1,4 +1,4 @@
-"""YOLO11n inference on extracted images using verified FrameForge checkpoints."""
+"""YOLO detection inference on extracted images using verified FrameForge checkpoints."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import hashlib
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-import cv2
 import numpy as np
 
 from frameforge.models import IMAGE_EXTENSIONS, inference_capabilities, verified_checkpoint_record
@@ -15,6 +14,7 @@ from frameforge.project import _save_ai_suggestions_batch, project_images_for_in
 
 
 MAX_INFERENCE_IMAGES = 500
+DEFAULT_CONFIDENCE_THRESHOLD = 0.35
 INFERENCE_BATCH_SIZE = 16
 MAX_DETECTIONS_PER_IMAGE = 300
 CLIPPED_BOX_EDGE_MARGIN_PX = 1.0
@@ -171,7 +171,7 @@ def _decode_batch(
 def predict_crops(
     checkpoint_value: str,
     image_values: Sequence[str],
-    confidence_threshold: Any = 0.25,
+    confidence_threshold: Any = DEFAULT_CONFIDENCE_THRESHOLD,
     iou_threshold: Any = 0.7,
     class_ids: Any = None,
     cancel_file: Any = None,
@@ -183,7 +183,7 @@ def predict_crops(
     and class filters again to guarantee its public filtering semantics.
     """
     if not isinstance(checkpoint_value, str) or not checkpoint_value:
-        raise ValueError("Chọn checkpoint YOLO11n đã đăng ký.")
+        raise ValueError("Chọn checkpoint YOLO đã đăng ký.")
     try:
         checkpoint = Path(checkpoint_value).expanduser().resolve(strict=True)
     except (OSError, ValueError) as error:
@@ -266,7 +266,7 @@ def predict_crops(
     except ValueError:
         raise
     except Exception as error:
-        raise ValueError("Không nạp được checkpoint YOLO11n đã xác minh: {0}".format(error)) from error
+        raise ValueError("Không nạp được checkpoint YOLO đã xác minh: {0}".format(error)) from error
 
     results: List[Dict[str, Any]] = []
     cancelled = False
@@ -323,7 +323,7 @@ def predict_crops(
 def auto_label_project(
     project_path: str,
     checkpoint_value: str,
-    confidence_threshold: Any = 0.25,
+    confidence_threshold: Any = DEFAULT_CONFIDENCE_THRESHOLD,
     iou_threshold: Any = 0.7,
     cancel_file: Any = None,
     progress: Optional[Callable[[Dict[str, Any]], None]] = None,
@@ -334,7 +334,7 @@ def auto_label_project(
     ``replace`` suggests again on every image, deleting each image's existing boxes as its result is saved.
     """
     if not isinstance(checkpoint_value, str) or not checkpoint_value:
-        raise ValueError("Chọn checkpoint YOLO11n đã đăng ký.")
+        raise ValueError("Chọn checkpoint YOLO đã đăng ký.")
     try:
         checkpoint = Path(checkpoint_value).expanduser().resolve(strict=True)
     except (OSError, ValueError) as error:
@@ -420,7 +420,7 @@ def auto_label_project(
     except ValueError:
         raise
     except Exception as error:
-        raise ValueError("Không nạp được checkpoint YOLO11n đã xác minh: {0}".format(error)) from error
+        raise ValueError("Không nạp được checkpoint YOLO đã xác minh: {0}".format(error)) from error
 
     checkpoint_stat = checkpoint.stat()
     checkpoint_signature = (checkpoint_stat.st_ino, checkpoint_stat.st_size, checkpoint_stat.st_mtime_ns)
