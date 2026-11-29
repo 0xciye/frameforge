@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const engineCrate = join(root, "engine-rs");
-const releaseDir = join(engineCrate, "target", "release");
+const workspaceReleaseDir = join(root, "target", "release");
+const crateReleaseDir = join(engineCrate, "target", "release");
 const distDir = join(root, "engine", "dist", "frameforge-engine");
 
 if (process.platform !== "win32") {
@@ -22,6 +23,9 @@ const build = spawnSync("cargo", ["build", "--release", "--manifest-path", join(
 if (build.error) throw build.error;
 if (build.status !== 0) process.exit(build.status ?? 1);
 
+const releaseDir = existsSync(join(workspaceReleaseDir, "frameforge-engine.exe"))
+  ? workspaceReleaseDir
+  : crateReleaseDir;
 const exeSrc = join(releaseDir, "frameforge-engine.exe");
 if (!existsSync(exeSrc)) {
   console.error(`Missing built engine executable: ${exeSrc}`);

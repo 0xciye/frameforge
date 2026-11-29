@@ -13,6 +13,7 @@ engine/dist/*
 dist
 dist-ssr
 *.local
+target
 src-tauri/target
 engine-rs/target
 *.ffproj-shm
