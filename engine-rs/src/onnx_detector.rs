@@ -25,8 +25,33 @@ fn desc_model_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?i)^Ultralytics\s+(\S+)\s+model").unwrap())
 }
 
+pub const MISSING_DIRECTML_MESSAGE: &str = "Không nạp được DirectML.dll nên không chạy được auto label trên GPU. Hãy giải nén lại đủ thư mục FrameForge (DirectML.dll nằm cạnh frameforge-engine.exe).";
+
+/// DirectML.dll is delay-loaded (build.rs): a missing DLL would otherwise crash the engine on the
+/// first DirectML call instead of returning an error, so probe it once with LoadLibrary.
+fn directml_dll_loadable() -> bool {
+    static LOADABLE: OnceLock<bool> = OnceLock::new();
+    *LOADABLE.get_or_init(|| {
+        // SAFETY: loading a system/app DLL by name; the handle is kept for the process lifetime.
+        unsafe {
+            windows::Win32::System::LibraryLoader::LoadLibraryW(windows::core::w!("DirectML.dll"))
+        }
+        .is_ok()
+    })
+}
+
 pub fn gpu_available() -> bool {
-    DirectML::is_available().unwrap_or(false)
+    gpu_error().is_none()
+}
+
+pub fn gpu_error() -> Option<&'static str> {
+    if !directml_dll_loadable() {
+        Some(MISSING_DIRECTML_MESSAGE)
+    } else if !DirectML::is_available().unwrap_or(false) {
+        Some(NO_GPU_MESSAGE)
+    } else {
+        None
+    }
 }
 
 pub fn available_providers() -> Vec<String> {
@@ -265,8 +290,8 @@ fn ort_env() -> EngineResult<&'static ort::environment::Environment> {
 }
 
 fn open_gpu_session(path: &Path) -> EngineResult<Session> {
-    if !gpu_available() {
-        return Err(EngineError::msg(NO_GPU_MESSAGE));
+    if let Some(message) = gpu_error() {
+        return Err(EngineError::msg(message));
     }
     let env = ort_env()?;
     let mut builder = Session::builder(env)

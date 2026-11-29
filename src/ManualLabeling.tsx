@@ -390,9 +390,12 @@ export default function ManualLabeling({ projectKey, active = true, filterReques
     return () => { onBusyChange?.(false); };
   }, [inferenceBusy, onBusyChange]);
 
+  // The canvas stage only mounts once there is an image; a project that starts empty must attach
+  // the observer after images are imported, otherwise the stage stays 0×0 and nothing is drawn.
+  const stageMounted = Boolean(image);
   useEffect(() => {
     const node = stageRef.current;
-    if (!node) return;
+    if (!stageMounted || !node) return;
     const observer = new ResizeObserver(([entry]) => {
       if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
         setStageSize({ width: entry.contentRect.width, height: entry.contentRect.height });
@@ -400,7 +403,7 @@ export default function ManualLabeling({ projectKey, active = true, filterReques
     });
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
+  }, [stageMounted]);
 
   useEffect(() => {
     if (!image) {
@@ -450,6 +453,8 @@ export default function ManualLabeling({ projectKey, active = true, filterReques
   }, []);
 
   function setCurrentGesture(next: Gesture | null) {
+    // A frame-queued move from the previous gesture must not bring it back after Esc/V/W/class keys.
+    cancelScheduledMove();
     gestureRef.current = next;
     setGesture(next);
   }

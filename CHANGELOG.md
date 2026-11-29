@@ -2,6 +2,13 @@
 
 ## Chưa phát hành — Engine Rust
 
+- Nhập thư mục ảnh vào dự án mới tạo giờ hiện ảnh ngay trong tab Gán nhãn; trước đó khung ảnh trống cho tới khi mở lại app.
+- Khi chưa có dự án, bấm Nhập ảnh chọn thư mục ảnh trước rồi tự tạo dự án `<tên thư mục>.ffproj` trong thư mục đó (mở lại nếu đã có), không hỏi lưu dự án trước.
+- Độ nét và so ảnh trùng dùng đúng công thức ảnh xám của OpenCV như bản cũ.
+- Bấm Esc hoặc đổi công cụ trong lúc kéo vẽ box luôn hủy thao tác kéo.
+- Dự án lớn chưa lưu vẫn được lưu bản khôi phục phiên ít nhất mỗi 15 giây khi đang sửa liên tục.
+- Không nạp được DirectML.dll thì báo lỗi rõ ràng thay vì engine dừng đột ngột khi auto label.
+
 - Thêm công cụ đo hiệu năng Rust (`engine-rs/examples/bench.rs`) chạy trực tiếp giao thức JSON-lines trên bản sao tạm của dự án và App Data tạm (T0).
 - Cache SHA-256, kích thước và dHash của ảnh trong `.ffproj` (`image_digest_cache`), giúp `validate_dataset` trên 4.215 ảnh giảm từ 523,9 ms xuống 73,0 ms ở lần gọi lặp lại mà không đọc lại 2,8 GB ảnh (T1).
 - Tối ưu `find_similar_images` (giải mã PNG nhanh bằng `zune-png`, chữ ký trung bình khối `INTER_AREA`, Laplacian `i64` không rẽ nhánh) và gửi sự kiện tiến độ theo từng lô 128 ảnh thay vì dồn ở cuối (T2).

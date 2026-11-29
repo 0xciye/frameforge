@@ -47,6 +47,22 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
 
 ## Nhật ký cải thiện hiệu năng (2026-11-29)
 
+### 2026-11-30 — Nhập thư mục ảnh vào dự án trống
+
+- **Ảnh không hiện:** tab Gán nhãn trả màn trống khi chưa có ảnh nên `stageRef` chưa mount; effect `ResizeObserver` có deps `[]` không gắn lại, khung vẽ giữ 0×0 sau khi nhập ảnh (dự án đã có ảnh lúc mở app thì không bị). Effect nay phụ thuộc `stageMounted = Boolean(image)`.
+- **Không tạo dự án:** workspace trống bấm Nhập ảnh trước đây mở hộp thoại Lưu dự án trước. Nay chọn thư mục trước, `projectForImageFolder` tạo `<thư mục>\<tên>.ffproj` (`create_project` báo đã tồn tại thì `openProjectPath`). Kéo thả tệp vào workspace trống vẫn hỏi lưu dự án.
+- **Kiểm tra trên bản portable** (click thật): dự án rỗng → Nhập thư mục 40 ảnh → ảnh hiện; khai báo lớp, vẽ box (JSON cạnh ảnh đúng), xuất dataset 1 ảnh (`data.yaml`, nhãn YOLO khớp tọa độ); khởi động không có dự án → Nhập ảnh → tự tạo `ffuitest_moi.ffproj`, 20/20 ảnh, ảnh hiện. Auto label chưa chạy lại trong UI lượt này (registry chưa có model); engine trích từ cùng mã nguồn. Dọn repo: xóa `runs/` rỗng (di sản Python), `docs/design/extract-screen.md` (brief cũ, `DESIGN.md` thay thế), `cargo clean` hai crate (~15,5 GB) rồi build lại từ đầu.
+
+### 2026-11-30 — Sửa lỗi sau audit T0–T11
+
+- **Ảnh xám:** `rgb_to_gray` của T2 dùng hệ số 77/150/29 >> 8 (lệch ±1 mức xám so với OpenCV) cho cả độ nét khi trích xuất lẫn tab Lọc ảnh. Thay bằng `gray_pixel` đúng hệ số `cv2.COLOR_RGB2GRAY` (4899/9617/1868 >> 14) ở mọi chỗ đổi xám; thêm test `gray_pixel_matches_opencv_rgb2gray`. Trên 4.215 ảnh `valorant`: groups=179, blurry=2 (không đổi).
+- **Kéo vẽ box:** cập nhật chuột chờ `requestAnimationFrame` có thể khôi phục thao tác kéo sau Esc/`V`/`W`/phím class. `setCurrentGesture` giờ hủy cập nhật đang chờ.
+- **Snapshot phiên:** debounce 2,5–5 s đặt lại sau mỗi thay đổi nên có thể bị hoãn mãi; thêm hạn chờ tối đa 15 s (`sessionSaveDelayMs`).
+- **DirectML.dll delay-load:** thiếu DLL làm engine chết ở lần gọi DirectML đầu tiên. Engine thử `LoadLibraryW` một lần; không nạp được thì `inference_capabilities` báo `gpu_error` và auto label báo lỗi tiếng Việt. Thử exe không có DLL cạnh bên: Windows nạp `DirectML.dll` hệ thống nên vẫn báo `directml`.
+- **Cache thumbnail:** lần trúng cache cập nhật mtime để việc dọn là LRU thật (trước là xóa file tạo sớm nhất).
+- **Test T7:** bỏ assert thời gian (debug build trên CI dao động), vẫn in số đo.
+- **Kiểm chứng:** `cargo test` engine 17 test, `pnpm test:ui` 28, `pnpm test:rust`, `pnpm build`, `cargo fmt --check` đều pass. Bench trên bản sao `valorant`: `predict_crops` ×200 1.167 ms, `results_sha256=a89777897740` (giống trước), thumbnail ×64 lần 2 4,6 ms, `find_similar_images` 5,1 s. Chưa click-through UI bản portable.
+
 ### T0 — Công cụ đo hiệu năng bằng Rust (`engine-rs/examples/bench.rs`)
 
 - **Thay đổi:** Thêm `engine-rs/examples/bench.rs` chạy `frameforge-engine.exe` bản release trên một tiến trình JSON-lines giống `EnginePool` của Tauri; tự chép `.ffproj` vào thư mục tạm và đặt `FRAMEFORGE_APP_DATA` tạm để không ghi vào thư mục ảnh người dùng.

@@ -51,6 +51,13 @@ export function sessionSaveDebounceMs(imageCount: number, light: boolean): numbe
   return 5000;
 }
 
+// Debounce restarts on every change; cap the wait so continuous edits still get a snapshot.
+export const SESSION_SAVE_MAX_WAIT_MS = 15000;
+
+export function sessionSaveDelayMs(debounceMs: number, pendingSince: number, now: number): number {
+  return Math.max(0, Math.min(debounceMs, pendingSince + SESSION_SAVE_MAX_WAIT_MS - now));
+}
+
 export function useSession({
   setEngineStatus,
   project,
@@ -81,6 +88,7 @@ export function useSession({
 }: UseSessionArgs) {
   const [sessionReady, setSessionReady] = useState(false);
   const sessionSaveErrorShown = useRef(false);
+  const sessionSavePendingSince = useRef<number | null>(null);
   const openProjectPathRef = useRef(openProjectPath);
   openProjectPathRef.current = openProjectPath;
 
@@ -199,8 +207,11 @@ export function useSession({
     );
     if (!hasSessionState) return;
     const light = Boolean(projectPath && !dirty);
-    const delayMs = sessionSaveDebounceMs(project.images.length, light);
+    const now = Date.now();
+    sessionSavePendingSince.current ??= now;
+    const delayMs = sessionSaveDelayMs(sessionSaveDebounceMs(project.images.length, light), sessionSavePendingSince.current, now);
     const timer = window.setTimeout(() => {
+      sessionSavePendingSince.current = null;
       // A saved project without unsaved changes is its own state: send no images.
       void serializeProjectWrite(() => engineRequest("save_session", {
         project: light ? { ...project, images: [], sources: [], settings: options } : { ...project, settings: options },

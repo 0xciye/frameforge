@@ -119,18 +119,20 @@ pub fn gray_sharpness(gray: &GrayImage) -> f64 {
     ((sum_sq as f64) / nf - mean * mean).max(0.0)
 }
 
-/// Fast OpenCV-compatible RGB -> Gray conversion (0.299*R + 0.587*G + 0.114*B) using integer math.
+/// OpenCV `COLOR_RGB2GRAY` for 8-bit images: fixed-point BT.601 weights with a 14-bit shift
+/// (R2Y 4899, G2Y 9617, B2Y 1868), so sharpness and signatures match `cv2.cvtColor`.
+#[inline]
+pub fn gray_pixel(r: u8, g: u8, b: u8) -> u8 {
+    ((4899 * r as u32 + 9617 * g as u32 + 1868 * b as u32 + (1 << 13)) >> 14) as u8
+}
+
 pub fn rgb_to_gray(rgb: &RgbImage) -> GrayImage {
     let (w, h) = rgb.dimensions();
     let mut out = GrayImage::new(w, h);
     let src = rgb.as_raw();
     let dst = out.as_mut();
-    for (d, chunk) in dst.iter_mut().zip(src.chunks_exact(3)) {
-        // 77/256 ≈ 0.3008, 150/256 ≈ 0.5859, 29/256 ≈ 0.1133 (exact OpenCV BT.601 8-bit weights)
-        let r = chunk[0] as u32;
-        let g = chunk[1] as u32;
-        let b = chunk[2] as u32;
-        *d = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
+    for (d, px) in dst.iter_mut().zip(src.chunks_exact(3)) {
+        *d = gray_pixel(px[0], px[1], px[2]);
     }
     out
 }
@@ -261,6 +263,17 @@ pub fn similarity_threshold(value: Option<&Value>) -> EngineResult<f64> {
 mod tests {
     use super::*;
     use image::Luma;
+
+    #[test]
+    fn gray_pixel_matches_opencv_rgb2gray() {
+        // Values produced by cv2.cvtColor(..., cv2.COLOR_RGB2GRAY) on uint8 pixels.
+        assert_eq!(gray_pixel(255, 0, 0), 76);
+        assert_eq!(gray_pixel(0, 255, 0), 150);
+        assert_eq!(gray_pixel(0, 0, 255), 29);
+        assert_eq!(gray_pixel(255, 255, 255), 255);
+        assert_eq!(gray_pixel(0, 0, 0), 0);
+        assert_eq!(gray_pixel(128, 128, 128), 128);
+    }
 
     #[test]
     fn sharpness_and_signature_are_deterministic_on_synthetic_image() {

@@ -16,7 +16,8 @@ use serde_json::{Map, Value, json};
 use crate::ProgressFn;
 use crate::error::{EngineError, EngineResult};
 use crate::similarity::{
-    difference_percent, gray_sharpness, rgb_signature, rgb_to_gray, similarity_threshold,
+    difference_percent, gray_pixel, gray_sharpness, rgb_signature, rgb_to_gray,
+    similarity_threshold,
 };
 use crate::util::{norm_case, resolve_existing, resolve_path, sha256_bytes};
 use crate::video::{UHD_HEIGHT, UHD_WIDTH, VideoReader, read_video_frame, require_uhd};
@@ -99,16 +100,14 @@ fn decode_png_fast_gray(bytes: &[u8]) -> Option<image::GrayImage> {
         zune_png::zune_core::colorspace::ColorSpace::RGB => {
             let mut out = vec![0u8; (w as usize) * (h as usize)];
             for (d, px) in out.iter_mut().zip(pixels.chunks_exact(3)) {
-                *d =
-                    ((77 * px[0] as u32 + 150 * px[1] as u32 + 29 * px[2] as u32 + 128) >> 8) as u8;
+                *d = gray_pixel(px[0], px[1], px[2]);
             }
             image::GrayImage::from_raw(w, h, out)
         }
         zune_png::zune_core::colorspace::ColorSpace::RGBA => {
             let mut out = vec![0u8; (w as usize) * (h as usize)];
             for (d, px) in out.iter_mut().zip(pixels.chunks_exact(4)) {
-                *d =
-                    ((77 * px[0] as u32 + 150 * px[1] as u32 + 29 * px[2] as u32 + 128) >> 8) as u8;
+                *d = gray_pixel(px[0], px[1], px[2]);
             }
             image::GrayImage::from_raw(w, h, out)
         }
@@ -146,8 +145,7 @@ pub fn read_gray_image(path: &Path) -> Option<image::GrayImage> {
             let src = rgba.as_raw();
             let dst = out.as_mut();
             for (d, px) in dst.iter_mut().zip(src.chunks_exact(4)) {
-                *d =
-                    ((77 * px[0] as u32 + 150 * px[1] as u32 + 29 * px[2] as u32 + 128) >> 8) as u8;
+                *d = gray_pixel(px[0], px[1], px[2]);
             }
             Some(out)
         }
@@ -248,6 +246,10 @@ fn cached_thumbnail_data_url(
     if let Ok(bytes) = fs::read(&cache_file)
         && !bytes.is_empty()
     {
+        // Touch the entry so pruning evicts the least recently used thumbnails, not the oldest.
+        if let Ok(file) = fs::File::options().write(true).open(&cache_file) {
+            let _ = file.set_modified(SystemTime::now());
+        }
         return Some((
             format!("data:image/jpeg;base64,{}", BASE64.encode(bytes)),
             false,

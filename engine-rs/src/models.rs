@@ -9,8 +9,7 @@ use uuid::Uuid;
 
 use crate::error::{EngineError, EngineResult};
 use crate::onnx_detector::{
-    GPU_DEVICE, GPU_PROVIDER, NO_GPU_MESSAGE, available_providers, inspect_model,
-    onnxruntime_version,
+    GPU_DEVICE, GPU_PROVIDER, available_providers, gpu_error, inspect_model, onnxruntime_version,
 };
 use crate::util::{app_data_dir, has_ext, resolve_existing, utc_now_iso};
 
@@ -228,8 +227,8 @@ pub fn inference_capabilities() -> Value {
         "preferred_device".into(),
         if gpu { json!(GPU_DEVICE) } else { Value::Null },
     );
-    if !gpu {
-        res.insert("gpu_error".into(), json!(NO_GPU_MESSAGE));
+    if let Some(message) = gpu_error() {
+        res.insert("gpu_error".into(), json!(message));
     }
     Value::Object(res)
 }

@@ -397,31 +397,53 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
         filters: [{ name: "Dự án FrameForge", extensions: ["ffproj"] }],
       });
       if (!path) return;
-      const created = await engineRequest<{ id: string; name: string }>("create_project", {
-        path,
-        name: projectNameFromPath(path),
-      });
-      const empty: ProjectState = {
-        id: created.id,
-        name: created.name,
-        settings_version: PROJECT_SETTINGS_VERSION,
-        settings_migrated: false,
-        sources: [],
-        settings: DEFAULT_OPTIONS,
-        images: [],
-        class_names: [],
-      };
-      setProject(empty);
-      setProjectPath(path);
-      setRecentProjects(rememberProject(path));
-      resetMountedTabs(activeTab);
-      setOptions(DEFAULT_OPTIONS);
-      onProjectReplaced([]);
-      setDirty(false);
-      setError(null);
+      await startNewProject(path);
     } catch (reason) {
       setError(String(reason));
     }
+  }
+
+  async function startNewProject(path: string) {
+    const created = await engineRequest<{ id: string; name: string }>("create_project", {
+      path,
+      name: projectNameFromPath(path),
+    });
+    const empty: ProjectState = {
+      id: created.id,
+      name: created.name,
+      settings_version: PROJECT_SETTINGS_VERSION,
+      settings_migrated: false,
+      sources: [],
+      settings: DEFAULT_OPTIONS,
+      images: [],
+      class_names: [],
+    };
+    setProject(empty);
+    projectPathRef.current = path;
+    setProjectPath(path);
+    setRecentProjects(rememberProject(path));
+    resetMountedTabs(activeTab);
+    setOptions(DEFAULT_OPTIONS);
+    onProjectReplaced([]);
+    setDirty(false);
+    setError(null);
+  }
+
+  /** A blank workspace gets its project next to the chosen images; an existing one is reopened. */
+  async function projectForImageFolder(folder: string): Promise<string> {
+    const trimmed = folder.replace(/[\\/]+$/, "");
+    const name = trimmed.slice(Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/")) + 1) || "FrameForge";
+    const path = `${trimmed}\\${name.replace(/[/\\:*?"<>|]/g, "-")}.ffproj`;
+    try {
+      await startNewProject(path);
+    } catch (createError) {
+      try {
+        await openProjectPath(path);
+      } catch {
+        throw createError;
+      }
+    }
+    return path;
   }
 
   async function openProject() {
@@ -500,16 +522,26 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     setError(null);
     try {
       let path = projectPath;
-      if (!path || dirty) {
+      const blankWorkspace = !path && !project.images.length && !project.sources.length;
+      if (!blankWorkspace && (!path || dirty)) {
         path = await saveProject();
         if (!path) return;
       }
       let paths = givenPaths ?? [];
       if (!givenPaths) {
-        const chosen = await open({ title: "Chọn thư mục ảnh (ảnh dùng tại chỗ, nhãn lưu JSON cạnh ảnh)", directory: true, multiple: true });
+        const chosen = await open({ title: "Chọn thư mục ảnh", directory: true, multiple: true });
         paths = Array.isArray(chosen) ? chosen : chosen ? [chosen] : [];
       }
       if (!paths.length) return;
+      if (blankWorkspace) {
+        if (!givenPaths) {
+          path = await projectForImageFolder(paths[0]);
+        } else {
+          path = await saveProject();
+          if (!path) return;
+        }
+      }
+      if (!path) return;
       const projectFile = path;
       setImportingLabels(true);
       const preview = await engineRequest<ImageImportPreview>("import_images", { path: projectFile, paths, dry_run: true });
