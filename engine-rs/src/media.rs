@@ -39,18 +39,119 @@ pub fn is_video_ext(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn decode_png_fast_rgb(bytes: &[u8]) -> Option<RgbImage> {
+    if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let mut decoder =
+        zune_png::PngDecoder::new(zune_png::zune_core::bytestream::ZCursor::new(bytes));
+    decoder.decode_headers().ok()?;
+    let info = decoder.info()?;
+    if decoder.depth() != Some(zune_png::zune_core::bit_depth::BitDepth::Eight) {
+        return None;
+    }
+    let w = info.width as u32;
+    let h = info.height as u32;
+    let colorspace = decoder.colorspace()?;
+    let pixels = decoder.decode_raw().ok()?;
+    match colorspace {
+        zune_png::zune_core::colorspace::ColorSpace::RGB => RgbImage::from_raw(w, h, pixels),
+        zune_png::zune_core::colorspace::ColorSpace::RGBA => {
+            let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+            for px in pixels.chunks_exact(4) {
+                rgb.extend_from_slice(&px[..3]);
+            }
+            RgbImage::from_raw(w, h, rgb)
+        }
+        zune_png::zune_core::colorspace::ColorSpace::Luma => {
+            let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+            for &g in &pixels {
+                rgb.push(g);
+                rgb.push(g);
+                rgb.push(g);
+            }
+            RgbImage::from_raw(w, h, rgb)
+        }
+        _ => None,
+    }
+}
+
+fn decode_png_fast_gray(bytes: &[u8]) -> Option<image::GrayImage> {
+    if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let mut decoder =
+        zune_png::PngDecoder::new(zune_png::zune_core::bytestream::ZCursor::new(bytes));
+    decoder.decode_headers().ok()?;
+    let info = decoder.info()?;
+    if decoder.depth() != Some(zune_png::zune_core::bit_depth::BitDepth::Eight) {
+        return None;
+    }
+    let w = info.width as u32;
+    let h = info.height as u32;
+    let colorspace = decoder.colorspace()?;
+    let pixels = decoder.decode_raw().ok()?;
+    match colorspace {
+        zune_png::zune_core::colorspace::ColorSpace::Luma => {
+            image::GrayImage::from_raw(w, h, pixels)
+        }
+        zune_png::zune_core::colorspace::ColorSpace::RGB => {
+            let mut out = vec![0u8; (w as usize) * (h as usize)];
+            for (d, px) in out.iter_mut().zip(pixels.chunks_exact(3)) {
+                *d =
+                    ((77 * px[0] as u32 + 150 * px[1] as u32 + 29 * px[2] as u32 + 128) >> 8) as u8;
+            }
+            image::GrayImage::from_raw(w, h, out)
+        }
+        zune_png::zune_core::colorspace::ColorSpace::RGBA => {
+            let mut out = vec![0u8; (w as usize) * (h as usize)];
+            for (d, px) in out.iter_mut().zip(pixels.chunks_exact(4)) {
+                *d =
+                    ((77 * px[0] as u32 + 150 * px[1] as u32 + 29 * px[2] as u32 + 128) >> 8) as u8;
+            }
+            image::GrayImage::from_raw(w, h, out)
+        }
+        _ => None,
+    }
+}
+
 pub fn read_rgb_image(path: &Path) -> Option<RgbImage> {
     let bytes = fs::read(path).ok()?;
     if bytes.is_empty() {
         return None;
+    }
+    if let Some(img) = decode_png_fast_rgb(&bytes) {
+        return Some(img);
     }
     let dyn_img = image::load_from_memory(&bytes).ok()?;
     Some(dyn_img.to_rgb8())
 }
 
 pub fn read_gray_image(path: &Path) -> Option<image::GrayImage> {
-    let rgb = read_rgb_image(path)?;
-    Some(rgb_to_gray(&rgb))
+    let bytes = fs::read(path).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    if let Some(img) = decode_png_fast_gray(&bytes) {
+        return Some(img);
+    }
+    let dyn_img = image::load_from_memory(&bytes).ok()?;
+    match dyn_img {
+        image::DynamicImage::ImageLuma8(g) => Some(g),
+        image::DynamicImage::ImageRgb8(rgb) => Some(rgb_to_gray(&rgb)),
+        image::DynamicImage::ImageRgba8(rgba) => {
+            let (w, h) = rgba.dimensions();
+            let mut out = image::GrayImage::new(w, h);
+            let src = rgba.as_raw();
+            let dst = out.as_mut();
+            for (d, px) in dst.iter_mut().zip(src.chunks_exact(4)) {
+                *d =
+                    ((77 * px[0] as u32 + 150 * px[1] as u32 + 29 * px[2] as u32 + 128) >> 8) as u8;
+            }
+            Some(out)
+        }
+        other => Some(rgb_to_gray(&other.to_rgb8())),
+    }
 }
 
 fn encode_jpeg(img: &RgbImage, quality: u8) -> EngineResult<Vec<u8>> {

@@ -1,4 +1,4 @@
-use image::{GrayImage, RgbImage, imageops};
+use image::{GrayImage, RgbImage};
 use serde_json::Value;
 
 use crate::error::{EngineError, EngineResult};
@@ -6,6 +6,7 @@ use crate::error::{EngineError, EngineResult};
 pub const SIGNATURE_SIZE: u32 = 32;
 pub const DEFAULT_SIMILARITY_THRESHOLD: f64 = 5.0;
 
+#[inline]
 fn reflect101(idx: isize, len: isize) -> usize {
     if len <= 1 {
         return 0;
@@ -23,6 +24,7 @@ fn reflect101(idx: isize, len: isize) -> usize {
 }
 
 /// Variance of the 3x3 Laplacian (OpenCV CV_16S kernel [0,1,0; 1,-4,1; 0,1,0] with BORDER_REFLECT_101).
+/// Interior pixels run branchless with integer i64 accumulation; borders use reflect101.
 pub fn gray_sharpness(gray: &GrayImage) -> f64 {
     let w = gray.width() as usize;
     let h = gray.height() as usize;
@@ -31,61 +33,193 @@ pub fn gray_sharpness(gray: &GrayImage) -> f64 {
         return 0.0;
     }
     let raw = gray.as_raw();
-    let wi = w as isize;
-    let hi = h as isize;
-    let mut sum = 0.0f64;
-    let mut sum_sq = 0.0f64;
+    let mut sum: i64 = 0;
+    let mut sum_sq: i64 = 0;
 
-    for y in 0..h {
-        let ym1 = reflect101(y as isize - 1, hi) * w;
-        let y0 = y * w;
-        let yp1 = reflect101(y as isize + 1, hi) * w;
-        for x in 0..w {
-            let xm1 = reflect101(x as isize - 1, wi);
-            let xp1 = reflect101(x as isize + 1, wi);
-            let c = raw[y0 + x] as i32;
-            let lap = (raw[ym1 + x] as i32)
-                + (raw[yp1 + x] as i32)
-                + (raw[y0 + xm1] as i32)
-                + (raw[y0 + xp1] as i32)
-                - 4 * c;
-            let v = lap as f64;
-            sum += v;
-            sum_sq += v * v;
+    if w >= 3 && h >= 3 {
+        // Interior: no reflect101 branches
+        for y in 1..h - 1 {
+            let row_up = &raw[(y - 1) * w..y * w];
+            let row_mid = &raw[y * w..(y + 1) * w];
+            let row_dn = &raw[(y + 1) * w..(y + 2) * w];
+            for x in 1..w - 1 {
+                let lap = (row_up[x] as i32)
+                    + (row_dn[x] as i32)
+                    + (row_mid[x - 1] as i32)
+                    + (row_mid[x + 1] as i32)
+                    - 4 * (row_mid[x] as i32);
+                let v = lap as i64;
+                sum += v;
+                sum_sq += v * v;
+            }
+        }
+
+        let wi = w as isize;
+        let hi = h as isize;
+        // Top and bottom rows
+        for &y in &[0usize, h - 1] {
+            let ym1 = reflect101(y as isize - 1, hi) * w;
+            let y0 = y * w;
+            let yp1 = reflect101(y as isize + 1, hi) * w;
+            for x in 0..w {
+                let xm1 = reflect101(x as isize - 1, wi);
+                let xp1 = reflect101(x as isize + 1, wi);
+                let lap = (raw[ym1 + x] as i32)
+                    + (raw[yp1 + x] as i32)
+                    + (raw[y0 + xm1] as i32)
+                    + (raw[y0 + xp1] as i32)
+                    - 4 * (raw[y0 + x] as i32);
+                let v = lap as i64;
+                sum += v;
+                sum_sq += v * v;
+            }
+        }
+        // Left and right columns (excluding corners already handled)
+        for y in 1..h - 1 {
+            let ym1 = (y - 1) * w;
+            let y0 = y * w;
+            let yp1 = (y + 1) * w;
+            for &x in &[0usize, w - 1] {
+                let xm1 = reflect101(x as isize - 1, wi);
+                let xp1 = reflect101(x as isize + 1, wi);
+                let lap = (raw[ym1 + x] as i32)
+                    + (raw[yp1 + x] as i32)
+                    + (raw[y0 + xm1] as i32)
+                    + (raw[y0 + xp1] as i32)
+                    - 4 * (raw[y0 + x] as i32);
+                let v = lap as i64;
+                sum += v;
+                sum_sq += v * v;
+            }
+        }
+    } else {
+        let wi = w as isize;
+        let hi = h as isize;
+        for y in 0..h {
+            let ym1 = reflect101(y as isize - 1, hi) * w;
+            let y0 = y * w;
+            let yp1 = reflect101(y as isize + 1, hi) * w;
+            for x in 0..w {
+                let xm1 = reflect101(x as isize - 1, wi);
+                let xp1 = reflect101(x as isize + 1, wi);
+                let lap = (raw[ym1 + x] as i32)
+                    + (raw[yp1 + x] as i32)
+                    + (raw[y0 + xm1] as i32)
+                    + (raw[y0 + xp1] as i32)
+                    - 4 * (raw[y0 + x] as i32);
+                let v = lap as i64;
+                sum += v;
+                sum_sq += v * v;
+            }
         }
     }
-    let mean = sum / (n as f64);
-    (sum_sq / (n as f64) - mean * mean).max(0.0)
+
+    let nf = n as f64;
+    let mean = (sum as f64) / nf;
+    ((sum_sq as f64) / nf - mean * mean).max(0.0)
 }
 
-/// Exact OpenCV-compatible RGB -> Gray conversion (0.299*R + 0.587*G + 0.114*B).
+/// Fast OpenCV-compatible RGB -> Gray conversion (0.299*R + 0.587*G + 0.114*B) using integer math.
 pub fn rgb_to_gray(rgb: &RgbImage) -> GrayImage {
     let (w, h) = rgb.dimensions();
     let mut out = GrayImage::new(w, h);
     let src = rgb.as_raw();
     let dst = out.as_mut();
-    for (i, chunk) in src.chunks_exact(3).enumerate() {
-        let r = chunk[0] as f32;
-        let g = chunk[1] as f32;
-        let b = chunk[2] as f32;
-        dst[i] = (0.299 * r + 0.587 * g + 0.114 * b)
-            .round()
-            .clamp(0.0, 255.0) as u8;
+    for (d, chunk) in dst.iter_mut().zip(src.chunks_exact(3)) {
+        // 77/256 ≈ 0.3008, 150/256 ≈ 0.5859, 29/256 ≈ 0.1133 (exact OpenCV BT.601 8-bit weights)
+        let r = chunk[0] as u32;
+        let g = chunk[1] as u32;
+        let b = chunk[2] as u32;
+        *d = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
     }
     out
 }
 
-/// 32x32 zero-mean grayscale thumbnail signature.
+/// Area-average downsample to `dst_w x dst_h` (matches OpenCV `cv2.INTER_AREA`).
+fn area_downsample_gray(gray: &GrayImage, dst_w: usize, dst_h: usize) -> Vec<f32> {
+    let src_w = gray.width() as usize;
+    let src_h = gray.height() as usize;
+    let raw = gray.as_raw();
+    let mut out = vec![0.0f32; dst_w * dst_h];
+    if src_w == 0 || src_h == 0 {
+        return out;
+    }
+
+    // Fast path: exact integer block size (e.g. 640x640 -> 20x20, 320x320 -> 10x10).
+    if src_w >= dst_w && src_h >= dst_h && src_w % dst_w == 0 && src_h % dst_h == 0 {
+        let bx = src_w / dst_w;
+        let by = src_h / dst_h;
+        let inv_area = 1.0f32 / ((bx * by) as f32);
+        for ty in 0..dst_h {
+            let sy0 = ty * by;
+            for tx in 0..dst_w {
+                let sx0 = tx * bx;
+                let mut acc: u32 = 0;
+                for dy in 0..by {
+                    let row = &raw[(sy0 + dy) * src_w + sx0..(sy0 + dy) * src_w + sx0 + bx];
+                    for &px in row {
+                        acc += px as u32;
+                    }
+                }
+                out[ty * dst_w + tx] = (acc as f32) * inv_area;
+            }
+        }
+        return out;
+    }
+
+    // General area-average path for arbitrary aspect ratios and non-divisible sizes.
+    let scale_x = src_w as f32 / dst_w as f32;
+    let scale_y = src_h as f32 / dst_h as f32;
+    for ty in 0..dst_h {
+        let fy0 = ty as f32 * scale_y;
+        let fy1 = ((ty + 1) as f32 * scale_y).min(src_h as f32);
+        let sy0 = fy0.floor() as usize;
+        let sy1 = (fy1.ceil() as usize).min(src_h);
+        for tx in 0..dst_w {
+            let fx0 = tx as f32 * scale_x;
+            let fx1 = ((tx + 1) as f32 * scale_x).min(src_w as f32);
+            let sx0 = fx0.floor() as usize;
+            let sx1 = (fx1.ceil() as usize).min(src_w);
+            let mut acc = 0.0f32;
+            let mut weight_sum = 0.0f32;
+            for sy in sy0..sy1 {
+                let wy = ((sy + 1) as f32).min(fy1) - (sy as f32).max(fy0);
+                if wy <= 0.0 {
+                    continue;
+                }
+                let row_off = sy * src_w;
+                for sx in sx0..sx1 {
+                    let wx = ((sx + 1) as f32).min(fx1) - (sx as f32).max(fx0);
+                    if wx <= 0.0 {
+                        continue;
+                    }
+                    let w = wx * wy;
+                    acc += raw[row_off + sx] as f32 * w;
+                    weight_sum += w;
+                }
+            }
+            out[ty * dst_w + tx] = if weight_sum > 0.0 {
+                acc / weight_sum
+            } else {
+                0.0
+            };
+        }
+    }
+    out
+}
+
+/// 32x32 zero-mean grayscale thumbnail signature using area-averaging (matches `cv2.INTER_AREA`).
 pub fn gray_signature(gray: &GrayImage) -> Vec<f32> {
-    let small = imageops::resize(
-        gray,
-        SIGNATURE_SIZE,
-        SIGNATURE_SIZE,
-        imageops::FilterType::Triangle,
-    );
-    let raw = small.as_raw();
-    let mean = raw.iter().map(|&v| v as f32).sum::<f32>() / (raw.len() as f32);
-    raw.iter().map(|&v| (v as f32) - mean).collect()
+    let size = SIGNATURE_SIZE as usize;
+    let mut vals = area_downsample_gray(gray, size, size);
+    if vals.is_empty() {
+        return vals;
+    }
+    let mean = vals.iter().copied().sum::<f32>() / (vals.len() as f32);
+    for v in &mut vals {
+        *v -= mean;
+    }
+    vals
 }
 
 pub fn rgb_signature(rgb: &RgbImage) -> Vec<f32> {
@@ -121,4 +255,59 @@ pub fn similarity_threshold(value: Option<&Value>) -> EngineResult<f64> {
         ));
     }
     Ok(threshold)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Luma;
+
+    #[test]
+    fn sharpness_and_signature_are_deterministic_on_synthetic_image() {
+        // 64x64 checkerboard with 4x4 squares: high sharpness, zero-mean signature.
+        let mut img = GrayImage::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                let v = if ((x / 4) + (y / 4)) % 2 == 0 {
+                    200u8
+                } else {
+                    40u8
+                };
+                img.put_pixel(x, y, Luma([v]));
+            }
+        }
+        let sharp = gray_sharpness(&img);
+        assert!(sharp > 10_000.0, "expected high sharpness, got {sharp}");
+
+        // Flat image must have 0 sharpness and all-zero signature.
+        let flat = GrayImage::from_pixel(64, 64, Luma([128u8]));
+        assert_eq!(gray_sharpness(&flat), 0.0);
+        let flat_sig = gray_signature(&flat);
+        assert_eq!(flat_sig.len(), 32 * 32);
+        assert!(flat_sig.iter().all(|&v| v.abs() < 1e-6));
+
+        // Left half 0, right half 200 -> signature has -100 on left 16 cols, +100 on right 16 cols.
+        let mut split = GrayImage::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                split.put_pixel(x, y, Luma([if x < 32 { 0 } else { 200 }]));
+            }
+        }
+        let sig = gray_signature(&split);
+        assert!((sig[0] - (-100.0)).abs() < 1e-4);
+        assert!((sig[16] - 100.0).abs() < 1e-4);
+
+        // Brightness shift by +30 does not change the zero-mean signature.
+        let mut shifted = GrayImage::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                shifted.put_pixel(x, y, Luma([if x < 32 { 30 } else { 230 }]));
+            }
+        }
+        let diff = difference_percent(&sig, &gray_signature(&shifted));
+        assert!(
+            diff < 1e-5,
+            "global brightness shift should have ~0 diff, got {diff}"
+        );
+    }
 }

@@ -27,6 +27,7 @@ sha2 = "0.10"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
+zune-png = "0.5"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

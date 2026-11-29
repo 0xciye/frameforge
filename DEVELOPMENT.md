@@ -70,6 +70,17 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
   - `validate_dataset` (lần 2): **523,9 ms** (gốc audit 745 ms) → **73,0 ms** (nhanh hơn **7,2×**; lần 1 ghi cache: 1.124,8 ms).
 - **Kết quả nghiệp vụ:** Giống hệt; thêm test `validate_dataset_cache_refreshes_when_image_changes` xác nhận sửa ảnh trên đĩa làm mới cache.
 
+### T2 — Tối ưu `find_similar_images` và cập nhật tiến độ theo lô
+
+- **Thay đổi:**
+  - `engine-rs/src/similarity.rs`: đổi thu nhỏ chữ ký 32×32 từ `FilterType::Triangle` sang trung bình khối theo diện tích (`INTER_AREA`, khớp bản Python cũ), tối ưu `gray_sharpness` tách vùng giữa không rẽ nhánh và cộng dồn `i64`, `rgb_to_gray` dùng phép tính nguyên cố định. Thêm unit test `sharpness_and_signature_are_deterministic_on_synthetic_image`.
+  - `engine-rs/src/media.rs`: giải mã PNG 8-bit nhanh bằng `zune-png` (SIMD) và đọc ảnh xám trực tiếp không cấp phát bộ đệm RGB trung gian khi nguồn là Luma8/RGBA8.
+  - `engine-rs/src/cleanup.rs`: chia ảnh thành lô 128 ảnh, đo song song từng lô và gửi sự kiện tiến độ ngay sau mỗi lô (~3%/lô).
+- **Số đo trước → sau** (i3-12100F, 4.215 ảnh PNG 640×640, tổng 2,8 GB):
+  - `find_similar_images`: **6.633,7 ms** (audit gốc 8.311 ms) → **5.402,7 ms** (giới hạn phần cứng là giải nén 2,8 GB PNG ~520 MB/s trên 4 nhân i3-12100F, chưa đạt `< 3 s` khi không cache).
+  - Sự kiện tiến độ đầu tiên: **6.624 ms** (cuối cùng) → **15 ms** (35 sự kiện đều đặn mỗi ~3%).
+- **Thay đổi nghiệp vụ có chủ đích:** chữ ký đổi từ `Triangle` về trung bình khối `INTER_AREA` khớp với ngưỡng 5% đã hiệu chỉnh ở bản Python; trên 4.215 ảnh mẫu, số nhóm gom đổi từ 229 (bản `26b3c91`) sang 179 (số ảnh mờ giữ nguyên 2).
+
 ## Công cụ và cài đặt
 
 - Node.js, pnpm, Rust stable và toolchain MSVC của Windows. Không cần Python.

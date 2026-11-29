@@ -159,71 +159,84 @@ pub fn find_similar_images(
         current.clear();
     };
 
-    // Decode and measure all images in parallel (order preserved), then group sequentially.
-    let measured: Vec<Option<(f64, Option<Vec<f32>>)>> = images
-        .par_iter()
-        .map(|img| {
-            let gray = read_gray_image(Path::new(&img.path))?;
-            let sharpness = gray_sharpness(&gray);
-            let is_blur = filter_blurry && sharpness < blur_threshold && !img.protected;
-            let sig = if filter_duplicates && !is_blur {
-                Some(gray_signature(&gray))
-            } else {
-                None
-            };
-            Some((sharpness, sig))
-        })
-        .collect();
+    // Process in bounded chunks so progress events stream continuously while each chunk runs in parallel.
+    const CHUNK_SIZE: usize = 128;
+    let mut processed = 0usize;
+    if let Some(cb) = progress.as_mut() {
+        cb(json!({
+            "processed": 0,
+            "total": total,
+            "groups": 0,
+            "blurry": 0,
+        }));
+    }
 
-    for (index, (img, meas)) in images.iter().zip(measured.into_iter()).enumerate() {
-        if index % 50 == 0 {
-            if let Some(cb) = progress.as_mut() {
-                cb(json!({
-                    "processed": index,
-                    "total": total,
-                    "groups": groups.len(),
-                    "blurry": blurry.len(),
+    for chunk in images.chunks(CHUNK_SIZE) {
+        let measured: Vec<Option<(f64, Option<Vec<f32>>)>> = chunk
+            .par_iter()
+            .map(|img| {
+                let gray = read_gray_image(Path::new(&img.path))?;
+                let sharpness = gray_sharpness(&gray);
+                let is_blur = filter_blurry && sharpness < blur_threshold && !img.protected;
+                let sig = if filter_duplicates && !is_blur {
+                    Some(gray_signature(&gray))
+                } else {
+                    None
+                };
+                Some((sharpness, sig))
+            })
+            .collect();
+
+        for (img, meas) in chunk.iter().zip(measured.into_iter()) {
+            let Some((sharpness, sig_opt)) = meas else {
+                unreadable.push(img.path.clone());
+                continue;
+            };
+            if filter_blurry && sharpness < blur_threshold && !img.protected {
+                blurry.push(json!({
+                    "path": img.path,
+                    "sharpness": round1(sharpness),
                 }));
+                continue;
             }
-        }
-        let Some((sharpness, sig_opt)) = meas else {
-            unreadable.push(img.path.clone());
-            continue;
-        };
-        if filter_blurry && sharpness < blur_threshold && !img.protected {
-            blurry.push(json!({
-                "path": img.path,
-                "sharpness": round1(sharpness),
-            }));
-            continue;
-        }
-        if !filter_duplicates {
-            continue;
-        }
-        let cur_sig = sig_opt.unwrap();
-        if let (Some(anc), Some(anc_src)) = (&anchor, &anchor_source) {
-            if anc_src == &img.source_id {
-                let diff = difference_percent(anc, &cur_sig);
-                if diff < threshold {
-                    current.push(GroupMember {
-                        path: img.path.clone(),
-                        sharpness,
-                        difference: diff,
-                        protected: img.protected,
-                    });
-                    continue;
+            if !filter_duplicates {
+                continue;
+            }
+            let cur_sig = sig_opt.unwrap();
+            if let (Some(anc), Some(anc_src)) = (&anchor, &anchor_source) {
+                if anc_src == &img.source_id {
+                    let diff = difference_percent(anc, &cur_sig);
+                    if diff < threshold {
+                        current.push(GroupMember {
+                            path: img.path.clone(),
+                            sharpness,
+                            difference: diff,
+                            protected: img.protected,
+                        });
+                        continue;
+                    }
                 }
             }
+            close_group(&mut current, &mut groups);
+            current.push(GroupMember {
+                path: img.path.clone(),
+                sharpness,
+                difference: 0.0,
+                protected: img.protected,
+            });
+            anchor = Some(cur_sig);
+            anchor_source = Some(img.source_id.clone());
         }
-        close_group(&mut current, &mut groups);
-        current.push(GroupMember {
-            path: img.path.clone(),
-            sharpness,
-            difference: 0.0,
-            protected: img.protected,
-        });
-        anchor = Some(cur_sig);
-        anchor_source = Some(img.source_id.clone());
+
+        processed += chunk.len();
+        if let Some(cb) = progress.as_mut() {
+            cb(json!({
+                "processed": processed,
+                "total": total,
+                "groups": groups.len(),
+                "blurry": blurry.len(),
+            }));
+        }
     }
     close_group(&mut current, &mut groups);
 
