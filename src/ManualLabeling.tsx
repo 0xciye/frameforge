@@ -265,7 +265,8 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
   const batchCount = resuggestLabeled ? images.length : inferenceQueue.length;
   const imageHasSuggestionState = Boolean(image && (activeAnnotations.length > 0
     || negativeCandidates.some((item) => item.review_status !== "rejected") || (image.inference_attempts ?? []).length > 0));
-  const imageIndex = image ? images.findIndex((item) => item.path === image.path) : -1;
+  const visibleIndex = image ? visibleImages.findIndex((item) => item.path === image.path) : -1;
+  const canStepVisible = !inferenceBusy && visibleImages.length > 0 && !(visibleImages.length === 1 && visibleIndex === 0);
   const selectedAnnotation = activeAnnotations.find((item) => item.id === selectedAnnotationId) ?? null;
   const saveState = image ? saveStates[image.path] ?? { status: "saved" as const } : { status: "saved" as const };
   const sizeMismatch = Boolean(preview && image && (preview.width !== image.width || preview.height !== image.height));
@@ -1250,9 +1251,9 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
       <section className="panel label-canvas-panel" aria-label={`Ảnh đang gán nhãn ${imageName(image.path)}`}>
         <div className="label-canvas-toolbar">
           <div className="label-image-navigation">
-            <button type="button" className="label-icon-button" aria-label="Ảnh trước" title="Ảnh trước" disabled={inferenceBusy || imageIndex <= 0} onClick={() => selectImage(images[imageIndex - 1].path)}><ArrowLeft size={14} /></button>
-            <span>{imageIndex + 1} / {images.length}</span>
-            <button type="button" className="label-icon-button" aria-label="Ảnh tiếp theo" title="Ảnh tiếp theo" disabled={inferenceBusy || imageIndex < 0 || imageIndex >= images.length - 1} onClick={() => selectImage(images[imageIndex + 1].path)}><ArrowRight size={14} /></button>
+            <button type="button" className="label-icon-button" aria-label="Ảnh trước" title="Ảnh trước (A)" disabled={!canStepVisible} onClick={() => stepImage(-1)}><ArrowLeft size={14} /></button>
+            <span>{visibleIndex >= 0 ? visibleIndex + 1 : "—"} / {visibleImages.length}</span>
+            <button type="button" className="label-icon-button" aria-label="Ảnh tiếp theo" title="Ảnh tiếp theo (D)" disabled={!canStepVisible} onClick={() => stepImage(1)}><ArrowRight size={14} /></button>
           </div>
           {deleteImage && <button type="button" className="label-icon-button label-delete-image" aria-label="Xóa ảnh" title="Xóa ảnh này và file .json của nó (vào Thùng rác) · Shift+Delete" disabled={inferenceBusy} onClick={() => void deleteCurrentImage()}><Trash2 size={14} /></button>}
           <div className="label-canvas-zoom" role="group" aria-label="Tỷ lệ ảnh">
