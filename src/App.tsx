@@ -1063,6 +1063,7 @@ function App() {
       setProject(empty);
       setProjectPath(path);
       rememberProject(path);
+      setMountedTabs({ label: activeTab === "label", clean: activeTab === "clean" });
       setOptions(DEFAULT_OPTIONS);
       setSelectedPaths([]);
       setSelectedPath(null);
@@ -1133,6 +1134,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     });
     setOptions(nextOptions);
     setProjectPath(path);
+    setMountedTabs({ label: activeTab === "label", clean: activeTab === "clean" });
     setSelectedPaths(loaded.sources.map((source) => source.path));
     setSelectedPath(loaded.sources[0]?.path ?? null);
     setFrameIndex(0);
@@ -1503,6 +1505,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
       {mountedTabs.clean && (
         <div className="tab-pane" hidden={activeTab !== "clean"}>
           <ImageCleanup
+            key={projectPath ?? "unsaved"}
             projectPath={projectPath}
             imageCount={project.images.length}
             active={activeTab === "clean"}
@@ -1513,7 +1516,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
         </div>
       )}
       {activeTab === "dataset" && (
-        <DatasetManager projectPath={projectPath} imageCount={project.images.length} classNames={project.class_names} />
+        <DatasetManager key={projectPath ?? "unsaved"} projectPath={projectPath} imageCount={project.images.length} classNames={project.class_names} />
       )}
       <div className="tab-pane" hidden={activeTab !== "extract"}>
       <section

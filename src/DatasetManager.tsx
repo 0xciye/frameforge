@@ -110,6 +110,12 @@ export default function DatasetManager({ projectPath, imageCount, classNames }: 
   const [refreshToken, setRefreshToken] = useState(0);
   const validationSequence = useRef(0);
 
+  useEffect(() => {
+    setOutputDirectory(rememberedOutput(projectPath));
+    setExported(null);
+    setError(null);
+  }, [projectPath]);
+
   // Drop ids of classes that no longer exist (class list edited after picking them).
   const requiredClassIds = config.requiredClassIds.filter((id) => id < classNames.length);
   const ratioTotal = config.train + config.val + config.test;
