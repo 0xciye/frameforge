@@ -60,6 +60,7 @@ pnpm tauri dev
 ## Phát triển
 
 ```sh
+pnpm test:ui
 pnpm test:engine
 pnpm build
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check

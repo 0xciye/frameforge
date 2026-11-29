@@ -58,6 +58,7 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
 
 ```sh
 pnpm tauri dev
+pnpm test:ui
 pnpm test:engine
 pnpm build
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
