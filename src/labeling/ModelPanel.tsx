@@ -1,5 +1,12 @@
-import { LoaderCircle, RefreshCw, Sparkles, Trash2, Upload, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ChevronDown, ChevronRight, LoaderCircle, RefreshCw, Sparkles, Trash2, Upload, X } from "lucide-react";
 import type { InferenceProgress, RegisteredModel } from "./types";
+
+const AI_COLLAPSED_KEY = "frameforge.label-ai-collapsed.v1";
+
+function readCollapsed(): boolean {
+  try { return localStorage.getItem(AI_COLLAPSED_KEY) === "1"; } catch { return false; }
+}
 
 type Props = {
   availableModels: RegisteredModel[];
@@ -72,8 +79,14 @@ export function ModelPanel({
   onCancelInference,
   onResuggestLabeledChange,
 }: Props) {
+  const [collapsedPref, setCollapsedPref] = useState(readCollapsed);
   const modelBusy = modelsLoading || inferenceBusy || modelImportBusy || applyingClasses;
   const selectedMismatch = selectedEntry && !selectedModel ? selectedEntry : null;
+  const isCollapsed = hasImage && collapsedPref && Boolean(selectedModel) && !inferenceBusy && !modelError && !inferenceError;
+
+  useEffect(() => {
+    try { localStorage.setItem(AI_COLLAPSED_KEY, collapsedPref ? "1" : "0"); } catch { /* per-device convenience */ }
+  }, [collapsedPref]);
 
   const modelControls = (
     <>
@@ -117,10 +130,33 @@ export function ModelPanel({
     );
   }
 
+  if (isCollapsed && selectedModel) {
+    const modelLabel = `${selectedModel.model ?? "YOLO"} · ${selectedModel.display_name ?? selectedModel.run_id.slice(0, 8)}`;
+    return (
+      <section className="label-tool-section label-ai-section label-ai-collapsed" aria-label="Gợi ý nhãn bằng AI">
+        <div className="label-ai-compact-bar">
+          <button type="button" className="label-ai-expand" onClick={() => setCollapsedPref(false)} title="Mở bảng Gợi ý AI" aria-expanded={false}>
+            <ChevronRight size={13} />
+            <Sparkles size={12} />
+            <span title={modelLabel}>{modelLabel}</span>
+          </button>
+          <button type="button" className="label-ai-quick-run" disabled={!canEdit || !confidenceValid} onClick={onStartInference}>
+            <Sparkles size={12} /> Gợi ý
+          </button>
+        </div>
+        {inferenceMessage && <small className="label-ai-note" aria-live="polite">{inferenceMessage}</small>}
+      </section>
+    );
+  }
+
   return (
     <section className="label-tool-section label-ai-section" aria-label="Gợi ý nhãn bằng AI">
       <div className="label-ai-heading">
-        <h3><Sparkles size={13} /> Gợi ý AI</h3>
+        <button type="button" className="label-ai-collapse-toggle" onClick={() => setCollapsedPref(true)} disabled={!selectedModel || inferenceBusy} title="Thu gọn Gợi ý AI" aria-expanded={true}>
+          <ChevronDown size={13} />
+          <Sparkles size={13} />
+          <span>Gợi ý AI</span>
+        </button>
         <div className="label-ai-heading-actions">
           <button type="button" className="label-icon-button" aria-label="Làm mới checkpoint" title="Làm mới checkpoint" disabled={modelsLoading || inferenceBusy || modelImportBusy} onClick={onRefreshModels}><RefreshCw size={12} /></button>
         </div>

@@ -1,5 +1,5 @@
 import type { CSSProperties, KeyboardEvent, PointerEvent, RefObject } from "react";
-import { ArrowLeft, ArrowRight, Check, FileImage, LoaderCircle, Maximize2, Trash2, ZoomIn, ZoomOut } from "lucide-react";
+import { ArrowLeft, ArrowRight, Ban, Check, CheckCircle2, FileImage, LoaderCircle, Maximize2, Trash2, ZoomIn, ZoomOut } from "lucide-react";
 import type { Point, ResizeHandle } from "./geometry";
 import { classColor, classNameFor, imageName, MAX_ZOOM, MIN_ZOOM, ZOOM_STEP, type Annotation, type Gesture, type LabelImage, type LabelPreview, type SaveState, type Tool } from "./types";
 
@@ -14,6 +14,9 @@ type Props = {
   canDeleteImage: boolean;
   inferenceBusy: boolean;
   onDeleteImage: () => void;
+  canEdit: boolean;
+  onMarkReviewed: () => void;
+  onReviewAllSuggestions: (status: "reviewed" | "rejected") => void;
   zoom: number;
   pan: Point;
   onZoomAt: (nextZoom: number) => void;
@@ -55,6 +58,9 @@ export function LabelCanvas({
   canDeleteImage,
   inferenceBusy,
   onDeleteImage,
+  canEdit,
+  onMarkReviewed,
+  onReviewAllSuggestions,
   zoom,
   pan,
   onZoomAt,
@@ -94,7 +100,25 @@ export function LabelCanvas({
           <span>{visibleIndex >= 0 ? visibleIndex + 1 : "—"} / {visibleCount}</span>
           <button type="button" className="label-icon-button" aria-label="Ảnh tiếp theo" title="Ảnh tiếp theo (D)" disabled={!canStepVisible} onClick={() => onStepImage(1)}><ArrowRight size={14} /></button>
         </div>
-        {canDeleteImage && <button type="button" className="label-icon-button label-delete-image" aria-label="Xóa ảnh" title="Xóa ảnh này và file .json của nó (vào Thùng rác) · Shift+Delete" disabled={inferenceBusy} onClick={onDeleteImage}><Trash2 size={14} /></button>}
+        <div className="label-canvas-review-bar">
+          {pendingSuggestionCount > 0 && (
+            <>
+              <button type="button" className="label-ai-accept" disabled={!canEdit} onClick={() => onReviewAllSuggestions("reviewed")}><Check size={12} /> Duyệt tất cả ({pendingSuggestionCount})</button>
+              <button type="button" className="label-ai-reject" disabled={!canEdit} onClick={() => onReviewAllSuggestions("rejected")}><Ban size={12} /> Loại tất cả</button>
+            </>
+          )}
+          <button
+            type="button"
+            className={`label-review-button${image.status === "reviewed" ? " reviewed" : ""}`}
+            disabled={!canEdit || (image.status !== "reviewed" && (pendingSuggestionCount > 0 || pendingNegativeCount > 0))}
+            title={(pendingSuggestionCount || pendingNegativeCount) && image.status !== "reviewed" ? "Duyệt hoặc loại toàn bộ gợi ý và candidate AI trước khi đánh dấu ảnh đã review." : "Đánh dấu đã review (Enter)"}
+            aria-pressed={image.status === "reviewed"}
+            onClick={onMarkReviewed}
+          >
+            {image.status === "reviewed" ? <><CheckCircle2 size={13} /> Đã review</> : <><Check size={13} /> Đã review</>}
+          </button>
+          {canDeleteImage && <button type="button" className="label-icon-button label-delete-image" aria-label="Xóa ảnh" title="Xóa ảnh · Shift+Delete" disabled={inferenceBusy} onClick={onDeleteImage}><Trash2 size={14} /></button>}
+        </div>
         <div className="label-canvas-zoom" role="group" aria-label="Tỷ lệ ảnh">
           <button type="button" className="label-icon-button" aria-label="Thu nhỏ" title="Thu nhỏ (-, lăn chuột)" disabled={zoom <= MIN_ZOOM} onClick={() => onZoomAt(zoom / ZOOM_STEP)}><ZoomOut size={14} /></button>
           <span title="Lăn chuột để zoom quanh con trỏ · Chuột phải, chuột giữa hoặc Space + kéo để di chuyển ảnh">{Math.round(zoom * 100)}%</span>

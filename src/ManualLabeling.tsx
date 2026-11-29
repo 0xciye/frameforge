@@ -4,7 +4,6 @@ import { confirm, open } from "@tauri-apps/plugin-dialog";
 import {
   Ban,
   Check,
-  CheckCircle2,
   FileImage,
   Hand,
   MousePointer2,
@@ -1049,6 +1048,9 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
         canDeleteImage={Boolean(deleteImage)}
         inferenceBusy={inferenceBusy}
         onDeleteImage={() => { void deleteCurrentImage(); }}
+        canEdit={canEdit}
+        onMarkReviewed={markReviewed}
+        onReviewAllSuggestions={reviewAllSuggestions}
         zoom={zoom}
         pan={pan}
         onZoomAt={(nextZoom) => zoomAt(nextZoom)}
@@ -1118,11 +1120,7 @@ export default function ManualLabeling({ projectKey, active = true, onBusyChange
           </section>
 
           <section className="label-tool-section">
-            <div className="label-review-heading"><h3>Danh sách box</h3><button type="button" className={`label-review-button${image.status === "reviewed" ? " reviewed" : ""}`} disabled={!canEdit || (image.status !== "reviewed" && (pendingSuggestions.length > 0 || pendingNegativeCandidates.length > 0))} title={(pendingSuggestions.length || pendingNegativeCandidates.length) && image.status !== "reviewed" ? "Duyệt hoặc loại toàn bộ gợi ý và candidate AI trước khi đánh dấu ảnh đã review." : undefined} aria-pressed={image.status === "reviewed"} onClick={markReviewed}>{image.status === "reviewed" ? <><CheckCircle2 size={13} /> Đã review</> : <><Check size={13} /> Đánh dấu đã review</>}</button></div>
-            {pendingSuggestions.length > 0 && <div className="label-ai-review-actions label-ai-bulk-actions">
-              <button type="button" className="label-ai-accept" disabled={!canEdit} onClick={() => reviewAllSuggestions("reviewed")}><Check size={11} /> Duyệt tất cả ({pendingSuggestions.length})</button>
-              <button type="button" className="label-ai-reject" disabled={!canEdit} onClick={() => reviewAllSuggestions("rejected")}><Ban size={11} /> Loại tất cả</button>
-            </div>}
+            <div className="label-review-heading"><h3>Danh sách box</h3></div>
             <div className="label-box-list" role="list" aria-label="Box trên ảnh">
               {activeAnnotations.map((annotation, index) => (
                 <div className={`label-box-row${annotation.id === selectedAnnotationId ? " selected" : ""}`} role="listitem" key={annotation.id}>
