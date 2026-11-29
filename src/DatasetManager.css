@@ -70,7 +70,7 @@
 .dataset-export { display: flex; flex-direction: column; gap: 8px; padding-top: 2px; }
 .dataset-output-button { min-height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 11px; overflow: hidden; border: 1px dashed #3f4650; border-radius: 6px; color: var(--text-secondary); background: transparent; font-size: 12px; text-align: left; cursor: pointer; }
 .dataset-output-button:hover { border-color: #4a78aa; color: var(--text); }
-.dataset-output-button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
+.dataset-output-button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; }
 .dataset-export-button { min-height: 42px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 7px; color: #fff; background: var(--blue-strong); font-size: 14px; font-weight: 620; cursor: pointer; }
 .dataset-export-button:hover:not(:disabled) { background: var(--blue); }
 .dataset-export-button:disabled { opacity: .45; cursor: not-allowed; }

@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { AlertCircle, CheckCircle2, ChevronDown, Download, FolderOpen, LoaderCircle, RefreshCw } from "lucide-react";
 import "./DatasetManager.css";
 import { engineRequest, makeRequestId } from "./engine";
+import { shortenMiddlePath } from "./paths";
 
 type DatasetConfig = {
   splitMode: "source" | "segment";
@@ -375,7 +376,7 @@ export default function DatasetManager({ projectPath, imageCount, classNames }: 
 
           <div className="dataset-export">
             <button type="button" className="dataset-output-button" onClick={() => void pickOutputDirectory()} title={outputDirectory || undefined}>
-              <FolderOpen size={14} /><span>{outputDirectory || "Chọn thư mục lưu"}</span>
+              <FolderOpen size={14} /><span>{outputDirectory ? shortenMiddlePath(outputDirectory) : "Chọn thư mục lưu"}</span>
             </button>
             <button type="button" className="dataset-export-button" disabled={!exportReady || included === 0} onClick={() => void exportDataset()}>
               {busy === "export" ? <LoaderCircle className="spin" size={16} /> : <Download size={16} />}
