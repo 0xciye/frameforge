@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { confirm, open } from "@tauri-apps/plugin-dialog";
 import {
@@ -25,6 +24,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import "./ManualLabeling.css";
+import { cancelEngineRequest, engineRequest, makeRequestId } from "./engine";
 
 export type Annotation = {
   id: string;
@@ -137,14 +137,6 @@ type Props = {
 };
 
 const DEFAULT_CONFIDENCE = 0.35;
-
-function requestId() {
-  return globalThis.crypto?.randomUUID?.() ?? `label-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
-
-async function engineRequest<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
-  return invoke<T>("engine_request", { request: { id: requestId(), command, arguments: args } });
-}
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
@@ -526,7 +518,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
     const id = activeInferenceId.current;
     if (id) {
       activeInferenceId.current = null;
-      void invoke<boolean>("cancel_engine_request", { requestId: id }).catch(() => undefined);
+      void cancelEngineRequest(id).catch(() => undefined);
     }
   }, []);
 
@@ -566,20 +558,18 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
     setInferenceProgress(null);
     setInferenceMessage(null);
     setInferenceError(null);
-    const id = requestId();
+    const id = makeRequestId("label");
     activeInferenceId.current = id;
     let dispose: (() => void) | undefined;
     try {
       dispose = await listen<{ id: string; progress: InferenceProgress }>("engine-progress", (event) => {
         if (event.payload.id === id) setInferenceProgress(event.payload.progress);
       });
-      const result = await invoke<InferenceResult>("engine_request", {
-        request: {
-          id,
-          command: "predict_crops",
-          arguments: { checkpoint: selectedModel.checkpoint_path, images: [image.path], confidence_threshold: confidence },
-        },
-      });
+      const result = await engineRequest<InferenceResult>(
+        "predict_crops",
+        { checkpoint: selectedModel.checkpoint_path, images: [image.path], confidence_threshold: confidence },
+        id,
+      );
       if (activeInferenceId.current !== id) return;
       if (result.status === "cancelled") {
         setInferenceMessage("Đã dừng inference; không lưu gợi ý.");
@@ -617,7 +607,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
     setInferenceProgress(null);
     setInferenceMessage(null);
     setInferenceError(null);
-    const id = requestId();
+    const id = makeRequestId("label");
     activeInferenceId.current = id;
     let dispose: (() => void) | undefined;
     try {
@@ -667,7 +657,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
     if (!id || inferenceCancelling) return;
     setInferenceCancelling(true);
     try {
-      await invoke<boolean>("cancel_engine_request", { requestId: id });
+      await cancelEngineRequest(id);
     } catch (reason) {
       setInferenceError(String(reason));
       setInferenceCancelling(false);

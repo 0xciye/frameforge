@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save, confirm, message } from "@tauri-apps/plugin-dialog";
@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import "./App.css";
 import DatasetManager from "./DatasetManager";
+import { cancelEngineRequest, engineRequest, makeRequestId } from "./engine";
 import { ImageCleanup } from "./ImageCleanup";
 import ProjectGallery, { type GalleryImage } from "./ProjectGallery";
 import ManualLabeling, { type Annotation, type InferenceAttempt, type NegativeCandidate } from "./ManualLabeling";
@@ -220,10 +221,6 @@ function readPanelLayout(): PanelLayout {
   }
 }
 
-function makeRequestId() {
-  return globalThis.crypto?.randomUUID?.() ?? `ff-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
-
 function formatTime(seconds: number | null | undefined) {
   if (seconds == null || !Number.isFinite(seconds)) return "--:--";
   const safe = Math.max(0, Math.floor(seconds));
@@ -338,9 +335,7 @@ function App() {
   }, [preview, previewStageSize]);
 
   async function callEngine<T>(command: string, args: Record<string, unknown> = {}) {
-    return invoke<T>("engine_request", {
-      request: { id: makeRequestId(), command, arguments: args },
-    });
+    return engineRequest<T>(command, args);
   }
 
   function serializeProjectWrite<T>(operation: () => Promise<T>): Promise<T> {
@@ -558,7 +553,7 @@ function App() {
     const path = projectPath;
     if (!path) throw new Error("Hãy lưu dự án trước khi chạy inference hàng loạt.");
     try {
-      return await serializeProjectWrite(() => invoke<{
+      return await serializeProjectWrite(() => engineRequest<{
         status: string;
         processed_images: number;
         images_with_detections: number;
@@ -567,13 +562,7 @@ function App() {
         skipped_changed: number;
         skipped_large_objects: number;
         skipped_attempted: number;
-      }>("engine_request", {
-        request: {
-          id: requestId,
-          command: "auto_label_project",
-          arguments: { path, checkpoint, confidence_threshold: confidence, replace },
-        },
-      }));
+      }>("auto_label_project", { path, checkpoint, confidence_threshold: confidence, replace }, requestId));
     } finally {
       await reloadLabels(path);
     }
@@ -1297,17 +1286,15 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     setExtracting(true);
     setError(null);
     try {
-      const result = await invoke<ExtractionResult>("engine_request", {
-        request: {
-          id,
-          command: "extract_frames",
-          arguments: {
-            paths: selectedSources.map((source) => source.path),
-            output_dir: destination,
-            options,
-          },
+      const result = await engineRequest<ExtractionResult>(
+        "extract_frames",
+        {
+          paths: selectedSources.map((source) => source.path),
+          output_dir: destination,
+          options,
         },
-      });
+        id,
+      );
       setProgress(result);
       setGalleryThumbnails(Object.fromEntries(result.files
         .filter((file) => file.thumbnail_data_url)
@@ -1354,7 +1341,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     const requestId = activeExtractionId.current;
     if (!requestId) return;
     try {
-      await invoke<boolean>("cancel_engine_request", { requestId });
+      await cancelEngineRequest(requestId);
     } catch (reason) {
       setError(String(reason));
     }

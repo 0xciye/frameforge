@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AlertCircle, CheckCircle2, ChevronDown, Download, FolderOpen, LoaderCircle, RefreshCw } from "lucide-react";
 import "./DatasetManager.css";
+import { engineRequest, makeRequestId } from "./engine";
 
 type DatasetConfig = {
   splitMode: "source" | "segment";
@@ -76,10 +76,6 @@ const DEFAULT_CONFIG: DatasetConfig = {
   negativeRatio: 10,
   requiredClassIds: [],
 };
-
-function requestId() {
-  return globalThis.crypto?.randomUUID?.() ?? `dataset-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
 
 function errorText(error: unknown) {
   return typeof error === "string" ? error : String(error);
@@ -161,9 +157,7 @@ export default function DatasetManager({ projectPath, imageCount, classNames }: 
     const key = configKey;
     const timer = window.setTimeout(() => {
       setBusy((current) => current ?? "validate");
-      void invoke<DatasetReport>("engine_request", {
-        request: { id: requestId(), command: "validate_dataset", arguments: requestArguments() },
-      }).then((next) => {
+      void engineRequest<DatasetReport>("validate_dataset", requestArguments(), makeRequestId("dataset")).then((next) => {
         if (sequence !== validationSequence.current) return;
         setReport(next);
         setValidatedKey(key);
@@ -200,9 +194,11 @@ export default function DatasetManager({ projectPath, imageCount, classNames }: 
     setError(null);
     setExported(null);
     try {
-      const result = await invoke<ExportResult>("engine_request", {
-        request: { id: requestId(), command: "export_yolo_dataset", arguments: { ...requestArguments(), output_dir: destination } },
-      });
+      const result = await engineRequest<ExportResult>(
+        "export_yolo_dataset",
+        { ...requestArguments(), output_dir: destination },
+        makeRequestId("dataset"),
+      );
       setExported(result);
     } catch (reason) {
       setError(errorText(reason));

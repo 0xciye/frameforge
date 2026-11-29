@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { AlertCircle, CheckCircle2, Layers, LoaderCircle, Lock, ScanSearch, Square, Trash2, Waves } from "lucide-react";
 import "./ImageCleanup.css";
+import { cancelEngineRequest, engineRequest, makeRequestId } from "./engine";
 
 type GroupMember = { path: string; sharpness: number; difference: number; protected: boolean; keep: boolean };
 type CleanupResult = {
@@ -35,10 +36,6 @@ function readSettings(): CleanupSettings {
 
 function fileName(path: string) {
   return path.split(/[\\/]/).pop() ?? path;
-}
-
-function requestId() {
-  return `cleanup-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 export function ImageCleanup({
@@ -116,26 +113,24 @@ export function ImageCleanup({
 
   async function scan() {
     if (!projectPath) return;
-    const id = requestId();
+    const id = makeRequestId("cleanup");
     activeId.current = id;
     setScanning(true);
     setError(null);
     setNotice(null);
     setProgress(null);
     try {
-      const scanned = await invoke<CleanupResult>("engine_request", {
-        request: {
-          id,
-          command: "find_similar_images",
-          arguments: {
-            path: projectPath,
-            filter_duplicates: settings.filterDuplicates,
-            similarity_threshold: settings.similarity,
-            filter_blurry: settings.filterBlurry,
-            blur_threshold: settings.blur,
-          },
+      const scanned = await engineRequest<CleanupResult>(
+        "find_similar_images",
+        {
+          path: projectPath,
+          filter_duplicates: settings.filterDuplicates,
+          similarity_threshold: settings.similarity,
+          filter_blurry: settings.filterBlurry,
+          blur_threshold: settings.blur,
         },
-      });
+        id,
+      );
       setResult(scanned);
       setMarked(new Set([
         ...scanned.groups.flatMap((group) => group.members.filter((member) => !member.keep).map((member) => member.path)),
@@ -154,7 +149,7 @@ export function ImageCleanup({
   }
 
   async function stopScan() {
-    if (activeId.current) await invoke("cancel_engine_request", { requestId: activeId.current }).catch(() => undefined);
+    if (activeId.current) await cancelEngineRequest(activeId.current).catch(() => undefined);
   }
 
   function toggle(member: GroupMember | { path: string; protected?: boolean }) {
@@ -181,9 +176,7 @@ export function ImageCleanup({
     try {
       for (let start = 0; start < paths.length; start += DELETE_BATCH) {
         const batch = paths.slice(start, start + DELETE_BATCH);
-        await invoke("engine_request", {
-          request: { id: requestId(), command: "delete_images", arguments: { path: projectPath, image_paths: batch } },
-        });
+        await engineRequest("delete_images", { path: projectPath, image_paths: batch }, makeRequestId("cleanup"));
         removed.push(...batch);
       }
     } catch (reason) {
