@@ -8,7 +8,14 @@
   padding: 7px 8px 8px;
 }
 .label-workspace > .label-inspector-panel { margin-left: 6px; }
-.label-list-splitter { grid-row: 1; }
+/* Every child gets an explicit column: the splitter's shared `grid-row: 1` makes the grid place it
+   before auto-placed items, so without these it took the list column and squeezed the image list
+   into the 6 px splitter column. */
+.label-workspace > .label-images-panel { grid-column: 1; grid-row: 1; }
+.label-list-splitter { grid-column: 2; grid-row: 1; }
+.label-workspace > .label-canvas-panel { grid-column: 3; grid-row: 1; }
+.label-workspace > .label-inspector-panel { grid-column: 4; grid-row: 1; }
+.label-workspace > .label-empty-workspace { grid-row: 1; }
 .label-image-search {
   flex: 0 0 auto;
   display: flex;

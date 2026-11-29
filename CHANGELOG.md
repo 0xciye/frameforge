@@ -8,6 +8,7 @@
 - Preview frame giờ đúng frame đã chọn (trước đây có thể hiện keyframe gần đó).
 - Màu ở viền đậm (ví dụ viền vàng địch) mịn hơn khi trích từ video.
 - Thanh tiêu đề hiện đúng phiên bản thay cho chữ “1.0”.
+- Tab Gán nhãn hiện lại danh sách ảnh bên trái (trước đó cột này trống vì thanh kéo chiếm chỗ).
 
 ## 2.0.0 — 2026-11-29
 

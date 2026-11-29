@@ -149,6 +149,12 @@ Các mục dưới đây được ghi khi app còn chạy trên macOS; macOS đ�
 
 ## Nhật ký công việc
 
+### 2026-11-29 — Sửa danh sách ảnh trống trong tab Gán nhãn
+
+- **Lỗi (ảnh chụp người dùng):** cột danh sách ảnh trống, chỉ có một vạch dọc ở giữa. Từ U2.3 (danh sách kéo rộng được), thanh kéo `label-list-splitter` có `grid-row: 1` mà không có cột; CSS Grid xếp phần tử đã cố định hàng trước phần tử tự do nên thanh kéo chiếm cột danh sách, còn danh sách bị đẩy vào cột 6 px.
+- **Sửa:** `src/ManualLabeling.css` gán cột rõ ràng cho danh sách (1), thanh kéo (2), vùng ảnh (3) và cột công cụ (4).
+- **Kiểm chứng:** mở bản portable với dự án `valorant` (4.215 ảnh): danh sách hiện tiêu đề, ô tìm, bộ lọc và các dòng ảnh; thanh kéo nằm giữa danh sách và vùng ảnh. `pnpm build`, `pnpm test:ui` (21) pass. Đã thay bản trên Desktop.
+
 ### 2026-11-29 — Engine Rust: tua chính xác, giải mã GPU, xóa hết Python
 
 - **Python:** xóa nốt `.gitignore` Python, chuỗi “Python engine” trong `lib.rs`/`App.tsx`, khóa `python_version` (thay bằng `engine_version`), `engine/.pytest_cache`. Repo không còn tệp hay script Python.
@@ -158,7 +164,7 @@ Các mục dưới đây được ghi khi app còn chạy trên macOS; macOS đ�
 - **UI:** header hiện phiên bản từ `package.json` thay cho chữ `1.0` viết cứng.
 - **Kiểm chứng (video VP9 3840×2160 59,94 fps, 3,7 phút):** đoạn 3 s ở giây 150: 69 s → 1,9 s; cả video 1 crop/giây: đường GPU 88 s, đường bộ nhớ hệ thống 111 s; crop hai đường giống hệt 6/6; crop và preview (frame 4500, 9100) khớp nhất với frame FFmpeg cùng số thứ tự (lệch trung bình ~1,2/255 do làm tròn màu). Model YOLO26 thật qua engine đóng gói: YOLO26n 39/40, YOLO26s 35/40, bản end2end bị từ chối. Bản portable 51,2 MB mở được, đóng sạch. `cargo test` engine 5 test, `pnpm test:ui` 21, `pnpm test:rust`, `pnpm build`, `cargo fmt --check` (đã chạy `cargo fmt` cho `engine-rs`) đều pass.
 - **Audit ảnh mờ:** video `blondes_have_more_fun.mp4` (YouTube) gắn nhãn 4K nhưng chỉ chứa chi tiết 1080p (round-trip 4K → 1080p → 4K lệch trung bình 0,67/255) và bitrate khoảng 21 Mbit/s; crop 320 trên frame 4K là 160 px gốc phóng 2 lần. Ảnh chụp màn hình bằng `autocrop` có độ nét trung vị 381, crop từ video này 13–176.
-- **Chưa làm:** test Rust cho các luật nghiệp vụ; click-through UI với engine Rust; lỗi danh sách ảnh trống và vùng ảnh đen trong tab Gán nhãn (ảnh chụp người dùng) chưa tái hiện được.
+- **Chưa làm:** test Rust cho các luật nghiệp vụ; click-through đầy đủ UI với engine Rust.
 
 ### 2026-11-29 — Xóa engine Python, chỉ còn engine Rust
 
