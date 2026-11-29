@@ -597,13 +597,160 @@ fn run_engine_request(
     result
 }
 
+const IMAGE_EXTENSIONS: &[&str] = &["bmp", "jpeg", "jpg", "png", "tif", "tiff", "webp"];
+
+fn is_image_extension(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    IMAGE_EXTENSIONS.contains(&extension.as_str())
+}
+
+fn require_project(arguments: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or("Thiếu đường dẫn dự án.")?;
+    validate_existing_project_path(path)
+}
+
+fn require_new_project(arguments: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or("Thiếu đường dẫn dự án.")?;
+    validate_new_project_path(path)
+}
+
+fn require_checkpoint(
+    arguments: &serde_json::Map<String, Value>,
+    key: &str,
+    missing_message: &str,
+    invalid_message: &str,
+) -> Result<(), String> {
+    let checkpoint = canonical_existing_path(
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or(missing_message)?,
+    )?;
+    if !checkpoint.is_file()
+        || !checkpoint
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pt"))
+    {
+        return Err(invalid_message.to_string());
+    }
+    Ok(())
+}
+
+fn require_image_path(
+    arguments: &serde_json::Map<String, Value>,
+    key: &str,
+    invalid_message: &str,
+) -> Result<(), String> {
+    let image_path = arguments
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or("Thiếu đường dẫn ảnh.")?;
+    let image_path = validate_media_path(image_path, false)?;
+    if !is_image_extension(&image_path) {
+        return Err(invalid_message.to_string());
+    }
+    Ok(())
+}
+
+fn require_existing_paths(
+    arguments: &serde_json::Map<String, Value>,
+    key: &str,
+    max_len: usize,
+    allow_directory: bool,
+    images_only: bool,
+    empty_message: &str,
+    item_message: &str,
+) -> Result<(), String> {
+    let paths = arguments
+        .get(key)
+        .and_then(Value::as_array)
+        .filter(|paths| !paths.is_empty() && paths.len() <= max_len)
+        .ok_or_else(|| empty_message.to_string())?;
+    for path in paths {
+        let resolved = validate_media_path(path.as_str().ok_or(item_message)?, allow_directory)?;
+        if images_only && !is_image_extension(&resolved) {
+            return Err("Inference chỉ nhận ảnh đã trích xuất.".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn require_fingerprint(arguments: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let fingerprint = arguments
+        .get("image_fingerprint")
+        .and_then(Value::as_str)
+        .ok_or("Thiếu fingerprint ảnh đã preview.")?;
+    if fingerprint.len() != 64 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Fingerprint ảnh không hợp lệ.".to_string());
+    }
+    Ok(())
+}
+
+fn optional_bool(
+    arguments: &serde_json::Map<String, Value>,
+    key: &str,
+    invalid_message: &str,
+) -> Result<(), String> {
+    if arguments.get(key).is_some_and(|value| !value.is_boolean()) {
+        return Err(invalid_message.to_string());
+    }
+    Ok(())
+}
+
+fn optional_number(
+    arguments: &serde_json::Map<String, Value>,
+    key: &str,
+    default: f64,
+    min: f64,
+    max: f64,
+    type_message: &str,
+    range_message: &str,
+) -> Result<f64, String> {
+    let value = match arguments.get(key) {
+        None => default,
+        Some(value) => value
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .ok_or(type_message)?,
+    };
+    if !(min..=max).contains(&value) {
+        return Err(range_message.to_string());
+    }
+    Ok(value)
+}
+
+fn validate_inference_thresholds(arguments: &serde_json::Map<String, Value>) -> Result<(), String> {
+    for (key, default) in [("confidence_threshold", 0.35), ("iou_threshold", 0.7)] {
+        optional_number(
+            arguments,
+            key,
+            default,
+            0.0,
+            1.0,
+            "Confidence threshold và NMS IoU phải là số hữu hạn.",
+            "Confidence threshold và NMS IoU phải nằm trong khoảng 0–1.",
+        )?;
+    }
+    Ok(())
+}
+
 fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
     let arguments = arguments
         .as_object()
         .ok_or_else(|| "Arguments phải là một JSON object.".to_string())?;
     match command {
-        "health" => Ok(()),
-        "inference_capabilities" | "list_models" | "load_session" => Ok(()),
+        "health" | "inference_capabilities" | "list_models" | "load_session" => Ok(()),
         "save_session" => {
             if arguments
                 .get("project")
@@ -619,63 +766,28 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             Ok(())
         }
         "predict_crops" => {
-            let checkpoint = canonical_existing_path(
-                arguments
-                    .get("checkpoint")
-                    .and_then(Value::as_str)
-                    .ok_or("Thiếu checkpoint inference.")?,
+            require_checkpoint(
+                arguments,
+                "checkpoint",
+                "Thiếu checkpoint inference.",
+                "Chọn checkpoint `.pt` đã đăng ký trong FrameForge.",
             )?;
-            if !checkpoint.is_file()
-                || !checkpoint
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pt"))
-            {
-                return Err("Chọn checkpoint `.pt` đã đăng ký trong FrameForge.".to_string());
-            }
-            let images = arguments
-                .get("images")
-                .and_then(Value::as_array)
-                .filter(|images| !images.is_empty() && images.len() <= 500)
-                .ok_or("Inference nhận từ 1 đến 500 ảnh mỗi lượt.")?;
-            for image in images {
-                let image = validate_media_path(
-                    image
-                        .as_str()
-                        .ok_or("Đường dẫn ảnh inference không hợp lệ.")?,
-                    false,
-                )?;
-                let extension = image
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                if !["bmp", "jpeg", "jpg", "png", "tif", "tiff", "webp"]
-                    .contains(&extension.as_str())
-                {
-                    return Err("Inference chỉ nhận ảnh đã trích xuất.".to_string());
-                }
-            }
-            for (key, default) in [("confidence_threshold", 0.35), ("iou_threshold", 0.7)] {
-                let value = match arguments.get(key) {
-                    None => default,
-                    Some(value) => value
-                        .as_f64()
-                        .filter(|value| value.is_finite())
-                        .ok_or("Confidence threshold và NMS IoU phải là số hữu hạn.")?,
-                };
-                if !(0.0..=1.0).contains(&value) {
-                    return Err(
-                        "Confidence threshold và NMS IoU phải nằm trong khoảng 0–1.".to_string()
-                    );
-                }
-            }
+            require_existing_paths(
+                arguments,
+                "images",
+                500,
+                false,
+                true,
+                "Inference nhận từ 1 đến 500 ảnh mỗi lượt.",
+                "Đường dẫn ảnh inference không hợp lệ.",
+            )?;
+            validate_inference_thresholds(arguments)?;
             if let Some(classes) = arguments.get("class_ids").filter(|value| !value.is_null()) {
                 let classes = classes
                     .as_array()
                     .filter(|classes| classes.len() <= 256)
                     .ok_or("Bộ lọc class inference không hợp lệ.")?;
-                let mut unique = std::collections::HashSet::new();
+                let mut unique = HashSet::new();
                 for class_id in classes {
                     let class_id = class_id
                         .as_u64()
@@ -689,58 +801,25 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             Ok(())
         }
         "auto_label_project" => {
-            let project = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            validate_existing_project_path(project)?;
-            let checkpoint = canonical_existing_path(
-                arguments
-                    .get("checkpoint")
-                    .and_then(Value::as_str)
-                    .ok_or("Thiếu checkpoint inference.")?,
+            require_project(arguments)?;
+            require_checkpoint(
+                arguments,
+                "checkpoint",
+                "Thiếu checkpoint inference.",
+                "Chọn checkpoint `.pt` đã đăng ký trong FrameForge.",
             )?;
-            if !checkpoint.is_file()
-                || !checkpoint
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pt"))
-            {
-                return Err("Chọn checkpoint `.pt` đã đăng ký trong FrameForge.".to_string());
-            }
-            for (key, default) in [("confidence_threshold", 0.35), ("iou_threshold", 0.7)] {
-                let value = match arguments.get(key) {
-                    None => default,
-                    Some(value) => value
-                        .as_f64()
-                        .filter(|value| value.is_finite())
-                        .ok_or("Confidence threshold và NMS IoU phải là số hữu hạn.")?,
-                };
-                if !(0.0..=1.0).contains(&value) {
-                    return Err(
-                        "Confidence threshold và NMS IoU phải nằm trong khoảng 0–1.".to_string()
-                    );
-                }
-            }
-            if arguments
-                .get("replace")
-                .is_some_and(|value| !value.is_boolean())
-            {
-                return Err("Tùy chọn gợi ý lại không hợp lệ.".to_string());
-            }
-            Ok(())
+            validate_inference_thresholds(arguments)?;
+            optional_bool(arguments, "replace", "Tùy chọn gợi ý lại không hợp lệ.")
         }
-        "inspect_sources" => {
-            let paths = arguments
-                .get("paths")
-                .and_then(Value::as_array)
-                .filter(|paths| !paths.is_empty() && paths.len() <= 500)
-                .ok_or_else(|| "Chọn từ 1 đến 500 nguồn media.".to_string())?;
-            for path in paths {
-                validate_media_path(path.as_str().ok_or("Đường dẫn nguồn không hợp lệ.")?, true)?;
-            }
-            Ok(())
-        }
+        "inspect_sources" => require_existing_paths(
+            arguments,
+            "paths",
+            500,
+            true,
+            false,
+            "Chọn từ 1 đến 500 nguồn media.",
+            "Đường dẫn nguồn không hợp lệ.",
+        ),
         "image_thumbnails" => {
             let paths = arguments
                 .get("paths")
@@ -752,14 +831,7 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
                 if !path.is_absolute() {
                     return Err("Đường dẫn thumbnail phải là đường dẫn tuyệt đối.".to_string());
                 }
-                let extension = path
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                if !["bmp", "jpeg", "jpg", "png", "tif", "tiff", "webp"]
-                    .contains(&extension.as_str())
-                {
+                if !is_image_extension(&path) {
                     return Err("Thumbnail chỉ dành cho tệp ảnh.".to_string());
                 }
             }
@@ -780,13 +852,7 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             {
                 return Err("Chỉ số frame phải là số nguyên không âm.".to_string());
             }
-            if arguments
-                .get("lossless")
-                .is_some_and(|value| !value.is_boolean())
-            {
-                return Err("Tùy chọn preview không hợp lệ.".to_string());
-            }
-            Ok(())
+            optional_bool(arguments, "lossless", "Tùy chọn preview không hợp lệ.")
         }
         "preview_center_crop" => {
             validate_media_path(
@@ -803,16 +869,11 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             {
                 return Err("Chỉ số frame phải là số nguyên không âm.".to_string());
             }
-            for key in ["width", "height"] {
+            for (key, maximum) in [("width", UHD_WIDTH), ("height", UHD_HEIGHT)] {
                 let size = arguments
                     .get(key)
                     .and_then(Value::as_u64)
                     .ok_or_else(|| format!("Thiếu kích thước crop {key}."))?;
-                let maximum = if key == "width" {
-                    UHD_WIDTH
-                } else {
-                    UHD_HEIGHT
-                };
                 if !(1..=maximum).contains(&size) {
                     return Err(format!(
                         "Kích thước crop tối đa là {} × {} px (4K UHD).",
@@ -823,20 +884,12 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             Ok(())
         }
         "import_yolo_checkpoint" => {
-            let path = canonical_existing_path(
-                arguments
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .ok_or("Thiếu đường dẫn checkpoint YOLO.")?,
+            require_checkpoint(
+                arguments,
+                "path",
+                "Thiếu đường dẫn checkpoint YOLO.",
+                "Chọn một checkpoint YOLO `.pt` hợp lệ.",
             )?;
-            if !path.is_file()
-                || !path
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pt"))
-            {
-                return Err("Chọn một checkpoint YOLO `.pt` hợp lệ.".to_string());
-            }
             if arguments.get("trust_source").and_then(Value::as_bool) != Some(true) {
                 return Err(
                     "Hãy xác nhận bạn tin cậy nguồn checkpoint trước khi nạp tệp `.pt`."
@@ -846,19 +899,19 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             Ok(())
         }
         "extract_frames" => {
-            let paths = arguments
-                .get("paths")
-                .and_then(Value::as_array)
-                .filter(|paths| !paths.is_empty() && paths.len() <= 500)
-                .ok_or_else(|| "Chọn ít nhất một nguồn media để trích xuất.".to_string())?;
-            for path in paths {
-                validate_media_path(path.as_str().ok_or("Đường dẫn nguồn không hợp lệ.")?, true)?;
-            }
+            require_existing_paths(
+                arguments,
+                "paths",
+                500,
+                true,
+                false,
+                "Chọn ít nhất một nguồn media để trích xuất.",
+                "Đường dẫn nguồn không hợp lệ.",
+            )?;
             let output = arguments
                 .get("output_dir")
                 .and_then(Value::as_str)
                 .ok_or("Thiếu thư mục đầu ra.")?;
-            // A new folder is created by the engine; its parent must already exist.
             let requested = PathBuf::from(output);
             let output_path = if requested.exists() {
                 canonical_existing_path(output)?
@@ -888,16 +941,11 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
                 return Err("Chế độ crop chưa khả dụng.".to_string());
             }
             let minimum_size = if mode == "center" { 1 } else { 16 };
-            for key in ["output_width", "output_height"] {
+            for (key, maximum) in [("output_width", UHD_WIDTH), ("output_height", UHD_HEIGHT)] {
                 let size = options
                     .get(key)
                     .and_then(Value::as_u64)
                     .ok_or_else(|| format!("Thiếu kích thước đầu ra {key}."))?;
-                let maximum = if key == "output_width" {
-                    UHD_WIDTH
-                } else {
-                    UHD_HEIGHT
-                };
                 if !(minimum_size..=maximum).contains(&size) {
                     return Err(format!(
                         "Kích thước đầu ra phải từ {minimum_size} đến {maximum} px."
@@ -906,39 +954,10 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             }
             Ok(())
         }
-        "create_project" => {
-            let path = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            validate_new_project_path(path)
-        }
-        "save_project" => {
-            let path = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            validate_new_project_path(path)
-        }
+        "create_project" | "save_project" => require_new_project(arguments),
         "save_annotations" => {
-            let path = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            validate_existing_project_path(path)?;
-            let image_path = arguments
-                .get("image_path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn ảnh.")?;
-            let image_path = validate_media_path(image_path, false)?;
-            let extension = image_path
-                .extension()
-                .and_then(|value| value.to_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if !["bmp", "jpeg", "jpg", "png", "tif", "tiff", "webp"].contains(&extension.as_str()) {
-                return Err("Chỉ lưu nhãn cho tệp ảnh.".to_string());
-            }
+            require_project(arguments)?;
+            require_image_path(arguments, "image_path", "Chỉ lưu nhãn cho tệp ảnh.")?;
             if arguments
                 .get("annotations")
                 .and_then(Value::as_array)
@@ -946,14 +965,7 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             {
                 return Err("Danh sách nhãn phải có tối đa 10000 box.".to_string());
             }
-            let fingerprint = arguments
-                .get("image_fingerprint")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu fingerprint ảnh đã preview.")?;
-            if fingerprint.len() != 64 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit())
-            {
-                return Err("Fingerprint ảnh không hợp lệ.".to_string());
-            }
+            require_fingerprint(arguments)?;
             if !matches!(
                 arguments.get("status").and_then(Value::as_str),
                 Some("ready" | "reviewed")
@@ -963,38 +975,14 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             Ok(())
         }
         "save_ai_suggestions" => {
-            let path = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            validate_existing_project_path(path)?;
-            let image_path = arguments
-                .get("image_path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn ảnh.")?;
-            let image_path = validate_media_path(image_path, false)?;
-            let extension = image_path
-                .extension()
-                .and_then(|value| value.to_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if !["bmp", "jpeg", "jpg", "png", "tif", "tiff", "webp"].contains(&extension.as_str()) {
-                return Err("Chỉ lưu gợi ý cho tệp ảnh.".to_string());
-            }
-            let checkpoint = canonical_existing_path(
-                arguments
-                    .get("checkpoint")
-                    .and_then(Value::as_str)
-                    .ok_or("Thiếu checkpoint inference.")?,
+            require_project(arguments)?;
+            require_image_path(arguments, "image_path", "Chỉ lưu gợi ý cho tệp ảnh.")?;
+            require_checkpoint(
+                arguments,
+                "checkpoint",
+                "Thiếu checkpoint inference.",
+                "Chọn checkpoint `.pt` đã đăng ký trong FrameForge.",
             )?;
-            if !checkpoint.is_file()
-                || !checkpoint
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .is_some_and(|value| value.eq_ignore_ascii_case("pt"))
-            {
-                return Err("Chọn checkpoint `.pt` đã đăng ký trong FrameForge.".to_string());
-            }
             if arguments
                 .get("predictions")
                 .and_then(Value::as_array)
@@ -1002,66 +990,43 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             {
                 return Err("Danh sách gợi ý phải có tối đa 300 box.".to_string());
             }
-            let fingerprint = arguments
-                .get("image_fingerprint")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu fingerprint ảnh đã preview.")?;
-            if fingerprint.len() != 64 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit())
-            {
-                return Err("Fingerprint ảnh không hợp lệ.".to_string());
-            }
+            require_fingerprint(arguments)?;
             if let Some(value) = arguments.get("skipped_large_objects")
                 && value.as_u64().is_none_or(|count| count > 300)
             {
                 return Err("Số box bị bỏ qua do chạm biên crop không hợp lệ.".to_string());
             }
-            if arguments
-                .get("replace")
-                .is_some_and(|value| !value.is_boolean())
-            {
-                return Err("Tùy chọn gợi ý lại không hợp lệ.".to_string());
-            }
-            Ok(())
+            optional_bool(arguments, "replace", "Tùy chọn gợi ý lại không hợp lệ.")
         }
         "find_similar_images" => {
-            let path = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            validate_existing_project_path(path)?;
+            require_project(arguments)?;
             for key in ["filter_duplicates", "filter_blurry"] {
-                if arguments.get(key).is_some_and(|value| !value.is_boolean()) {
-                    return Err("Tùy chọn bộ lọc không hợp lệ.".to_string());
-                }
+                optional_bool(arguments, key, "Tùy chọn bộ lọc không hợp lệ.")?;
             }
-            for (key, maximum) in [
-                ("similarity_threshold", 100.0),
-                ("blur_threshold", 100000.0),
+            for (key, default, maximum) in [
+                ("similarity_threshold", 5.0, 100.0),
+                ("blur_threshold", 60.0, 100000.0),
             ] {
-                let valid = arguments.get(key).is_none_or(|value| {
-                    value
-                        .as_f64()
-                        .is_some_and(|value| value.is_finite() && (0.0..=maximum).contains(&value))
-                });
-                if !valid {
-                    return Err("Ngưỡng lọc ảnh không hợp lệ.".to_string());
-                }
+                optional_number(
+                    arguments,
+                    key,
+                    default,
+                    0.0,
+                    maximum,
+                    "Ngưỡng lọc ảnh không hợp lệ.",
+                    "Ngưỡng lọc ảnh không hợp lệ.",
+                )?;
             }
             Ok(())
         }
         "delete_images" => {
-            let path = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            validate_existing_project_path(path)?;
+            require_project(arguments)?;
             let images = arguments
                 .get("image_paths")
                 .and_then(Value::as_array)
                 .filter(|images| !images.is_empty() && images.len() <= 10000)
                 .ok_or("Hãy chọn từ 1 đến 10000 ảnh để xóa.")?;
             for image in images {
-                // The engine also checks that every path belongs to the project.
                 let image = image.as_str().ok_or("Đường dẫn ảnh không hợp lệ.")?;
                 if !Path::new(image).is_absolute() {
                     return Err("Đường dẫn ảnh phải là đường dẫn tuyệt đối.".to_string());
@@ -1078,11 +1043,7 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             Ok(())
         }
         "relocate_images" => {
-            let path = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            validate_existing_project_path(path)?;
+            require_project(arguments)?;
             if let Some(root) = arguments.get("root").filter(|root| !root.is_null()) {
                 let root = root.as_str().ok_or("Thư mục ảnh không hợp lệ.")?;
                 if !Path::new(root).is_absolute() || !canonical_existing_path(root)?.is_dir() {
@@ -1092,11 +1053,7 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             Ok(())
         }
         "review_images" => {
-            let path = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            validate_existing_project_path(path)?;
+            require_project(arguments)?;
             let images = arguments
                 .get("image_paths")
                 .and_then(Value::as_array)
@@ -1112,32 +1069,23 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             Ok(())
         }
         "import_images" => {
-            let path = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            validate_existing_project_path(path)?;
-            let paths = arguments
-                .get("paths")
-                .and_then(Value::as_array)
-                .filter(|paths| !paths.is_empty() && paths.len() <= 10000)
-                .ok_or("Hãy chọn từ 1 đến 10000 ảnh hoặc thư mục.")?;
-            for value in paths {
-                validate_media_path(value.as_str().ok_or("Đường dẫn ảnh không hợp lệ.")?, true)?;
-            }
+            require_project(arguments)?;
+            require_existing_paths(
+                arguments,
+                "paths",
+                10000,
+                true,
+                false,
+                "Hãy chọn từ 1 đến 10000 ảnh hoặc thư mục.",
+                "Đường dẫn ảnh không hợp lệ.",
+            )?;
             for flag in ["mark_reviewed", "dry_run"] {
-                if arguments.get(flag).is_some_and(|value| !value.is_boolean()) {
-                    return Err("Tùy chọn nhập ảnh không hợp lệ.".to_string());
-                }
+                optional_bool(arguments, flag, "Tùy chọn nhập ảnh không hợp lệ.")?;
             }
             Ok(())
         }
         "import_labelme_folder" => {
-            let path = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            validate_existing_project_path(path)?;
+            require_project(arguments)?;
             let folder = canonical_existing_path(
                 arguments
                     .get("folder")
@@ -1147,20 +1095,14 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             if !folder.is_dir() {
                 return Err("Hãy chọn thư mục chứa ảnh và JSON LabelMe/X-AnyLabeling.".to_string());
             }
-            if arguments
-                .get("mark_reviewed")
-                .is_some_and(|value| !value.is_boolean())
-            {
-                return Err("Tùy chọn đánh dấu đã review không hợp lệ.".to_string());
-            }
-            Ok(())
+            optional_bool(
+                arguments,
+                "mark_reviewed",
+                "Tùy chọn đánh dấu đã review không hợp lệ.",
+            )
         }
         "set_project_classes" => {
-            let path = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            validate_existing_project_path(path)?;
+            require_project(arguments)?;
             let names = arguments
                 .get("class_names")
                 .and_then(Value::as_array)
@@ -1175,17 +1117,12 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             Ok(())
         }
         "review_ai_negative_candidate" => {
-            let path = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            validate_existing_project_path(path)?;
-            let candidate_id = arguments
+            require_project(arguments)?;
+            arguments
                 .get("candidate_id")
                 .and_then(Value::as_str)
                 .filter(|value| !value.is_empty() && value.len() <= 128)
                 .ok_or("Mã candidate không hợp lệ.")?;
-            let _ = candidate_id;
             let action = arguments
                 .get("action")
                 .and_then(Value::as_str)
@@ -1194,24 +1131,12 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
                 return Err("Thao tác review candidate không hợp lệ.".to_string());
             }
             if action == "confirmed_negative" {
-                let fingerprint = arguments
-                    .get("image_fingerprint")
-                    .and_then(Value::as_str)
-                    .ok_or("Thiếu fingerprint ảnh đã preview.")?;
-                if fingerprint.len() != 64
-                    || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit())
-                {
-                    return Err("Fingerprint ảnh không hợp lệ.".to_string());
-                }
+                require_fingerprint(arguments)?;
             }
             Ok(())
         }
         "validate_dataset" | "export_yolo_dataset" => {
-            let project = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            validate_existing_project_path(project)?;
+            require_project(arguments)?;
             let mode = arguments
                 .get("split_mode")
                 .and_then(Value::as_str)
@@ -1219,41 +1144,45 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             if !["source", "segment"].contains(&mode) {
                 return Err("Cách chia dataset không hợp lệ.".to_string());
             }
-            for key in ["train_ratio", "val_ratio", "test_ratio"] {
-                let ratio = arguments
-                    .get(key)
-                    .and_then(Value::as_f64)
-                    .unwrap_or(match key {
-                        "train_ratio" => 0.8,
-                        _ => 0.1,
-                    });
-                if !ratio.is_finite() || !(0.0..=1.0).contains(&ratio) {
-                    return Err("Tỷ lệ train/val/test phải từ 0 đến 1.".to_string());
-                }
-            }
-            let train = arguments
-                .get("train_ratio")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.8);
-            let val = arguments
-                .get("val_ratio")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.1);
-            let test = arguments
-                .get("test_ratio")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.1);
+            let train = optional_number(
+                arguments,
+                "train_ratio",
+                0.8,
+                0.0,
+                1.0,
+                "Tỷ lệ train/val/test phải từ 0 đến 1.",
+                "Tỷ lệ train/val/test phải từ 0 đến 1.",
+            )?;
+            let val = optional_number(
+                arguments,
+                "val_ratio",
+                0.1,
+                0.0,
+                1.0,
+                "Tỷ lệ train/val/test phải từ 0 đến 1.",
+                "Tỷ lệ train/val/test phải từ 0 đến 1.",
+            )?;
+            let test = optional_number(
+                arguments,
+                "test_ratio",
+                0.1,
+                0.0,
+                1.0,
+                "Tỷ lệ train/val/test phải từ 0 đến 1.",
+                "Tỷ lệ train/val/test phải từ 0 đến 1.",
+            )?;
             if train <= 0.0 || (train + val + test - 1.0).abs() > 1e-6 {
                 return Err("Tổng tỷ lệ phải bằng 100% và train phải lớn hơn 0%.".to_string());
             }
-            if let Some(value) = arguments.get("negative_ratio") {
-                let ratio = value
-                    .as_f64()
-                    .ok_or("Tỷ lệ ảnh negative phải là số từ 0 đến 100%.")?;
-                if !ratio.is_finite() || !(0.0..=1.0).contains(&ratio) {
-                    return Err("Tỷ lệ ảnh negative phải từ 0 đến 100%.".to_string());
-                }
-            }
+            optional_number(
+                arguments,
+                "negative_ratio",
+                0.1,
+                0.0,
+                1.0,
+                "Tỷ lệ ảnh negative phải là số từ 0 đến 100%.",
+                "Tỷ lệ ảnh negative phải từ 0 đến 100%.",
+            )?;
             if let Some(value) = arguments.get("required_class_ids") {
                 let ids = value
                     .as_array()
@@ -1266,13 +1195,15 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             if seed > u32::MAX as u64 {
                 return Err("Seed phải nằm trong khoảng 0 đến 4294967295.".to_string());
             }
-            let segment_seconds = arguments
-                .get("segment_seconds")
-                .and_then(Value::as_f64)
-                .unwrap_or(30.0);
-            if !segment_seconds.is_finite() || !(1.0..=3600.0).contains(&segment_seconds) {
-                return Err("Độ dài đoạn video phải từ 1 đến 3600 giây.".to_string());
-            }
+            optional_number(
+                arguments,
+                "segment_seconds",
+                30.0,
+                1.0,
+                3600.0,
+                "Độ dài đoạn video phải từ 1 đến 3600 giây.",
+                "Độ dài đoạn video phải từ 1 đến 3600 giây.",
+            )?;
             if command == "export_yolo_dataset" {
                 let output = arguments
                     .get("output_dir")
@@ -1284,23 +1215,7 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             }
             Ok(())
         }
-        "load_project" => {
-            let path = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or("Thiếu đường dẫn dự án.")?;
-            let path = canonical_existing_path(path)?;
-            if path.is_file()
-                && path
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("ffproj"))
-            {
-                Ok(())
-            } else {
-                Err("Hãy chọn một tệp dự án .ffproj.".to_string())
-            }
-        }
+        "load_project" => require_project(arguments),
         _ => Err("Lệnh engine không được phép.".to_string()),
     }
 }
@@ -1615,6 +1530,312 @@ mod tests {
             validate_open_directory(&allowed_root.join("missing").to_string_lossy(), &roots)
                 .is_err()
         );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn all_allowlisted_commands_validate_good_and_bad_requests() {
+        let base = std::env::temp_dir().join(format!("ff-validate-all-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let project = base.join("demo.ffproj");
+        std::fs::write(&project, b"").unwrap();
+        let new_project = base.join("fresh.ffproj");
+        let image = base.join("frame.png");
+        std::fs::write(&image, b"png").unwrap();
+        let checkpoint = base.join("best.pt");
+        std::fs::write(&checkpoint, b"pt").unwrap();
+        let text_file = base.join("note.txt");
+        std::fs::write(&text_file, b"txt").unwrap();
+
+        let proj_s = project.to_string_lossy().into_owned();
+        let new_proj_s = new_project.to_string_lossy().into_owned();
+        let img_s = image.to_string_lossy().into_owned();
+        let pt_s = checkpoint.to_string_lossy().into_owned();
+        let txt_s = text_file.to_string_lossy().into_owned();
+        let dir_s = base.to_string_lossy().into_owned();
+        let fp = "a".repeat(64);
+
+        // Zero-arg commands & unknown command
+        for cmd in [
+            "health",
+            "inference_capabilities",
+            "list_models",
+            "load_session",
+        ] {
+            assert!(validate_request(cmd, &json!({})).is_ok(), "{cmd}");
+            assert!(
+                validate_request(cmd, &json!("not-object")).is_err(),
+                "{cmd}"
+            );
+        }
+        assert!(validate_request("unknown_cmd", &json!({})).is_err());
+
+        // save_session
+        assert!(validate_request("save_session", &json!({"project": {}, "session": {}})).is_ok());
+        assert!(validate_request("save_session", &json!({"project": {}})).is_err());
+
+        // predict_crops
+        assert!(
+            validate_request(
+                "predict_crops",
+                &json!({"checkpoint": pt_s, "images": [img_s]})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_request(
+                "predict_crops",
+                &json!({"checkpoint": txt_s, "images": [img_s]})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_request(
+                "predict_crops",
+                &json!({"checkpoint": pt_s, "images": [img_s], "confidence_threshold": 1.5})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_request(
+                "predict_crops",
+                &json!({"checkpoint": pt_s, "images": [img_s], "class_ids": [0, 0]})
+            )
+            .is_err()
+        );
+
+        // auto_label_project
+        assert!(
+            validate_request(
+                "auto_label_project",
+                &json!({"path": proj_s, "checkpoint": pt_s, "replace": true})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_request(
+                "auto_label_project",
+                &json!({"path": proj_s, "checkpoint": pt_s, "replace": "yes"})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_request(
+                "auto_label_project",
+                &json!({"path": proj_s, "checkpoint": pt_s, "iou_threshold": -0.1})
+            )
+            .is_err()
+        );
+
+        // inspect_sources
+        assert!(validate_request("inspect_sources", &json!({"paths": [img_s, dir_s]})).is_ok());
+        assert!(validate_request("inspect_sources", &json!({"paths": []})).is_err());
+
+        // image_thumbnails
+        assert!(validate_request("image_thumbnails", &json!({"paths": [img_s]})).is_ok());
+        assert!(validate_request("image_thumbnails", &json!({"paths": [txt_s]})).is_err());
+        assert!(validate_request("image_thumbnails", &json!({"paths": ["rel.png"]})).is_err());
+
+        // preview_frame
+        assert!(
+            validate_request(
+                "preview_frame",
+                &json!({"path": img_s, "frame_index": 0, "lossless": true})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_request("preview_frame", &json!({"path": img_s, "frame_index": -1})).is_err()
+        );
+        assert!(
+            validate_request(
+                "preview_frame",
+                &json!({"path": img_s, "frame_index": 0, "lossless": 1})
+            )
+            .is_err()
+        );
+
+        // preview_center_crop
+        assert!(
+            validate_request(
+                "preview_center_crop",
+                &json!({"path": img_s, "frame_index": 0, "width": 320, "height": 320})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_request(
+                "preview_center_crop",
+                &json!({"path": img_s, "frame_index": 0, "width": 4000, "height": 320})
+            )
+            .is_err()
+        );
+
+        // import_yolo_checkpoint
+        assert!(
+            validate_request(
+                "import_yolo_checkpoint",
+                &json!({"path": pt_s, "trust_source": true})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_request(
+                "import_yolo_checkpoint",
+                &json!({"path": pt_s, "trust_source": false})
+            )
+            .is_err()
+        );
+
+        // extract_frames
+        let new_out = base.join("frames_new").to_string_lossy().into_owned();
+        assert!(
+            validate_request(
+                "extract_frames",
+                &json!({
+                    "paths": [img_s],
+                    "output_dir": new_out,
+                    "options": {"crop_mode": "center", "output_width": 320, "output_height": 320}
+                })
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_request(
+                "extract_frames",
+                &json!({
+                    "paths": [img_s],
+                    "output_dir": txt_s,
+                    "options": {"crop_mode": "center", "output_width": 320, "output_height": 320}
+                })
+            )
+            .is_err()
+        );
+        assert!(
+            validate_request(
+                "extract_frames",
+                &json!({
+                    "paths": [img_s],
+                    "output_dir": dir_s,
+                    "options": {"crop_mode": "letterbox", "output_width": 8, "output_height": 320}
+                })
+            )
+            .is_err()
+        );
+
+        // create_project & save_project
+        assert!(validate_request("create_project", &json!({"path": new_proj_s})).is_ok());
+        assert!(validate_request("create_project", &json!({"path": txt_s})).is_err());
+        assert!(validate_request("save_project", &json!({"path": proj_s})).is_ok());
+        assert!(validate_request("save_project", &json!({"path": "relative.ffproj"})).is_err());
+
+        // save_annotations
+        assert!(validate_request("save_annotations", &json!({
+            "path": proj_s, "image_path": img_s, "annotations": [], "image_fingerprint": fp, "status": "reviewed"
+        })).is_ok());
+        assert!(validate_request("save_annotations", &json!({
+            "path": proj_s, "image_path": img_s, "annotations": [], "image_fingerprint": "short", "status": "reviewed"
+        })).is_err());
+
+        // save_ai_suggestions
+        assert!(validate_request("save_ai_suggestions", &json!({
+            "path": proj_s, "image_path": img_s, "checkpoint": pt_s, "predictions": [], "image_fingerprint": fp, "skipped_large_objects": 0, "replace": false
+        })).is_ok());
+        assert!(validate_request("save_ai_suggestions", &json!({
+            "path": proj_s, "image_path": img_s, "checkpoint": pt_s, "predictions": [], "image_fingerprint": fp, "skipped_large_objects": 500
+        })).is_err());
+
+        // find_similar_images
+        assert!(validate_request("find_similar_images", &json!({"path": proj_s, "filter_duplicates": true, "similarity_threshold": 5.0, "blur_threshold": 60.0})).is_ok());
+        assert!(
+            validate_request(
+                "find_similar_images",
+                &json!({"path": proj_s, "similarity_threshold": 150.0})
+            )
+            .is_err()
+        );
+
+        // delete_images
+        assert!(
+            validate_request(
+                "delete_images",
+                &json!({"path": proj_s, "image_paths": [img_s]})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_request(
+                "delete_images",
+                &json!({"path": proj_s, "image_paths": ["rel.png"]})
+            )
+            .is_err()
+        );
+
+        // delete_model
+        assert!(validate_request("delete_model", &json!({"run_id": "run-1"})).is_ok());
+        assert!(validate_request("delete_model", &json!({"run_id": ""})).is_err());
+
+        // set_project_classes
+        assert!(
+            validate_request(
+                "set_project_classes",
+                &json!({"path": proj_s, "class_names": ["head", "body"]})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_request(
+                "set_project_classes",
+                &json!({"path": proj_s, "class_names": [""]})
+            )
+            .is_err()
+        );
+
+        // review_ai_negative_candidate
+        assert!(validate_request("review_ai_negative_candidate", &json!({"path": proj_s, "candidate_id": "c1", "action": "confirmed_negative", "image_fingerprint": fp})).is_ok());
+        assert!(
+            validate_request(
+                "review_ai_negative_candidate",
+                &json!({"path": proj_s, "candidate_id": "c1", "action": "rejected"})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_request(
+                "review_ai_negative_candidate",
+                &json!({"path": proj_s, "candidate_id": "c1", "action": "confirmed_negative"})
+            )
+            .is_err()
+        );
+
+        // validate_dataset & export_yolo_dataset
+        assert!(validate_request("validate_dataset", &json!({"path": proj_s, "train_ratio": 0.8, "val_ratio": 0.1, "test_ratio": 0.1, "negative_ratio": 0.1, "required_class_ids": [0]})).is_ok());
+        assert!(
+            validate_request(
+                "validate_dataset",
+                &json!({"path": proj_s, "train_ratio": 0.5, "val_ratio": 0.1, "test_ratio": 0.1})
+            )
+            .is_err()
+        );
+        assert!(
+            validate_request(
+                "export_yolo_dataset",
+                &json!({"path": proj_s, "output_dir": dir_s})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_request(
+                "export_yolo_dataset",
+                &json!({"path": proj_s, "output_dir": txt_s})
+            )
+            .is_err()
+        );
+
+        // load_project
+        assert!(validate_request("load_project", &json!({"path": proj_s})).is_ok());
+        assert!(validate_request("load_project", &json!({"path": txt_s})).is_err());
+
         let _ = std::fs::remove_dir_all(base);
     }
 }
