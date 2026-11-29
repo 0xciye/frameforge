@@ -371,3 +371,47 @@ def test_delete_model_removes_registry_entry_and_only_its_own_copy(tmp_path: Pat
     assert models.list_models()["runs"] == []
     with pytest.raises(ValueError):
         models.delete_model("run-inside")
+
+
+def test_default_confidence_threshold_is_35_percent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import frameforge_engine
+
+    monkeypatch.setenv("FRAMEFORGE_APP_DATA", str(tmp_path / "app-data"))
+    checkpoint = register_checkpoint(tmp_path)
+    image = create_image(tmp_path / "crop.jpg")
+    project_path = tmp_path / "default-conf.ffproj"
+    create_project(str(project_path), "Default conf")
+    save_project(str(project_path), {
+        "name": "Default conf",
+        "sources": [],
+        "settings": {},
+        "class_names": ["head", "body"],
+        "images": [{"path": str(image), "width": 32, "height": 24, "status": "ready"}],
+    })
+    FakeYOLO = install_fake_yolo(monkeypatch, prediction_boxes=(
+        [[2, 2, 10, 12], [14, 4, 24, 14]],
+        [0.34, 0.36],
+        [0, 1],
+    ))
+
+    direct = inference.predict_crops(str(checkpoint), [str(image)])
+    assert direct["confidence_threshold"] == pytest.approx(0.35)
+    assert [item["class_id"] for item in direct["results"][0]["predictions"]] == [1]
+
+    via_protocol = frameforge_engine.handle_request({
+        "id": "conf-1",
+        "command": "predict_crops",
+        "arguments": {"checkpoint": str(checkpoint), "images": [str(image)]},
+    })
+    assert via_protocol["ok"] is True
+    assert via_protocol["data"]["confidence_threshold"] == pytest.approx(0.35)
+
+    batch = frameforge_engine.handle_request({
+        "id": "conf-2",
+        "command": "auto_label_project",
+        "arguments": {"path": str(project_path), "checkpoint": str(checkpoint)},
+    })
+    assert batch["ok"] is True
+    assert batch["data"]["annotation_count"] == 1
+    assert FakeYOLO.instances[-1].calls[0]["conf"] == pytest.approx(0.35, abs=1e-6)
+

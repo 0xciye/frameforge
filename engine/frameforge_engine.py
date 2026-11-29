@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, Optional
 from frameforge.cleanup import find_similar_images
 from frameforge.dataset import export_yolo_dataset, validate_dataset
 from frameforge.deletion import delete_images
-from frameforge.inference import auto_label_project, predict_crops
+from frameforge.inference import DEFAULT_CONFIDENCE_THRESHOLD, auto_label_project, predict_crops
 from frameforge.labelme import import_images, import_labelme_folder
 from frameforge.media import extract_frames, image_thumbnails, inspect_sources, preview_center_crop, preview_frame
 from frameforge.relocate import relocate_images
@@ -218,7 +218,7 @@ def handle_request(request: Any, progress: Optional[Callable[[Dict[str, Any]], N
             result = predict_crops(
                 arguments["checkpoint"],
                 arguments["images"],
-                arguments.get("confidence_threshold", 0.25),
+                arguments.get("confidence_threshold", DEFAULT_CONFIDENCE_THRESHOLD),
                 arguments.get("iou_threshold", 0.7),
                 arguments.get("class_ids"),
                 arguments.get("cancel_file"),
@@ -229,7 +229,7 @@ def handle_request(request: Any, progress: Optional[Callable[[Dict[str, Any]], N
                 result = auto_label_project(
                     arguments["path"],
                     arguments["checkpoint"],
-                    arguments.get("confidence_threshold", 0.25),
+                    arguments.get("confidence_threshold", DEFAULT_CONFIDENCE_THRESHOLD),
                     arguments.get("iou_threshold", 0.7),
                     arguments.get("cancel_file"),
                     progress,

@@ -14,6 +14,7 @@ from frameforge.project import _save_ai_suggestions_batch, project_images_for_in
 
 
 MAX_INFERENCE_IMAGES = 500
+DEFAULT_CONFIDENCE_THRESHOLD = 0.35
 INFERENCE_BATCH_SIZE = 16
 MAX_DETECTIONS_PER_IMAGE = 300
 CLIPPED_BOX_EDGE_MARGIN_PX = 1.0
@@ -170,7 +171,7 @@ def _decode_batch(
 def predict_crops(
     checkpoint_value: str,
     image_values: Sequence[str],
-    confidence_threshold: Any = 0.25,
+    confidence_threshold: Any = DEFAULT_CONFIDENCE_THRESHOLD,
     iou_threshold: Any = 0.7,
     class_ids: Any = None,
     cancel_file: Any = None,
@@ -322,7 +323,7 @@ def predict_crops(
 def auto_label_project(
     project_path: str,
     checkpoint_value: str,
-    confidence_threshold: Any = 0.25,
+    confidence_threshold: Any = DEFAULT_CONFIDENCE_THRESHOLD,
     iou_threshold: Any = 0.7,
     cancel_file: Any = None,
     progress: Optional[Callable[[Dict[str, Any]], None]] = None,

@@ -548,7 +548,7 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
                     return Err("Inference chỉ nhận ảnh đã trích xuất.".to_string());
                 }
             }
-            for (key, default) in [("confidence_threshold", 0.25), ("iou_threshold", 0.7)] {
+            for (key, default) in [("confidence_threshold", 0.35), ("iou_threshold", 0.7)] {
                 let value = match arguments.get(key) {
                     None => default,
                     Some(value) => value
@@ -600,7 +600,7 @@ fn validate_request(command: &str, arguments: &Value) -> Result<(), String> {
             {
                 return Err("Chọn checkpoint `.pt` đã đăng ký trong FrameForge.".to_string());
             }
-            for (key, default) in [("confidence_threshold", 0.25), ("iou_threshold", 0.7)] {
+            for (key, default) in [("confidence_threshold", 0.35), ("iou_threshold", 0.7)] {
                 let value = match arguments.get(key) {
                     None => default,
                     Some(value) => value
