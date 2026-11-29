@@ -131,6 +131,10 @@ type Props = {
   applyProjectClasses: ApplyProjectClasses;
   /** Saved project path; the last image opened is remembered per project. */
   projectKey?: string | null;
+  /** Whether the labeling tab is currently visible; inactive tabs pause shortcuts and preview fetches. */
+  active?: boolean;
+  /** Reports whether an inference job is running in this tab. */
+  onBusyChange?: (busy: boolean) => void;
   /** Asks and deletes an image with its JSON; resolves false when the user cancels. */
   deleteImage?: (path: string, boxCount: number) => Promise<boolean>;
   reviewImages?: (paths: string[]) => Promise<string | null>;
@@ -180,7 +184,7 @@ function readLastImage(projectKey?: string | null) {
   try { return key ? localStorage.getItem(key) : null; } catch { return null; }
 }
 
-export default function ManualLabeling({ projectKey, deleteImage, reviewImages, images, classNames, loadPreview, saveImage, saveSuggestions, reviewNegativeCandidate, runBatchInference, applyProjectClasses }: Props) {
+export default function ManualLabeling({ projectKey, active = true, onBusyChange, deleteImage, reviewImages, images, classNames, loadPreview, saveImage, saveSuggestions, reviewNegativeCandidate, runBatchInference, applyProjectClasses }: Props) {
   const classes = classNames;
   const shortcuts = useMemo(() => classShortcuts(classes), [classes]);
   const shortcutLabel = (classId: number) => [...shortcuts].filter(([, id]) => id === classId).map(([key]) => key.toLocaleUpperCase("vi-VN")).join(" / ");
@@ -225,6 +229,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
   const previewSequence = useRef(0);
+  const loadedPreviewPath = useRef<string | null>(null);
   const activeInferenceId = useRef<string | null>(null);
   const histories = useRef(new Map<string, History>());
   const saveRevisions = useRef(new Map<string, number>());
@@ -417,10 +422,17 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
   }, [activePath, projectKey]);
 
   useEffect(() => {
+    onBusyChange?.(inferenceBusy);
+    return () => { onBusyChange?.(false); };
+  }, [inferenceBusy, onBusyChange]);
+
+  useEffect(() => {
     const node = stageRef.current;
     if (!node) return;
     const observer = new ResizeObserver(([entry]) => {
-      setStageSize({ width: entry.contentRect.width, height: entry.contentRect.height });
+      if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
+        setStageSize({ width: entry.contentRect.width, height: entry.contentRect.height });
+      }
     });
     observer.observe(node);
     return () => observer.disconnect();
@@ -428,28 +440,42 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
 
   useEffect(() => {
     if (!image) {
+      loadedPreviewPath.current = null;
       setPreview(null);
       setPreviewLoading(false);
       return;
     }
+    if (!active) return;
+    if (loadedPreviewPath.current === image.path) return;
     const sequence = ++previewSequence.current;
+    loadedPreviewPath.current = image.path;
+    let settled = false;
     setPreview(null);
     setPreviewError(null);
     setPreviewLoading(true);
     loadPreview(image.path)
       .then((value) => {
-        if (previewSequence.current === sequence) setPreview(value);
+        if (previewSequence.current === sequence) {
+          settled = true;
+          setPreview(value);
+        }
       })
       .catch((reason) => {
-        if (previewSequence.current === sequence) setPreviewError(String(reason));
+        if (previewSequence.current === sequence) {
+          loadedPreviewPath.current = null;
+          setPreviewError(String(reason));
+        }
       })
       .finally(() => {
         if (previewSequence.current === sequence) setPreviewLoading(false);
       });
     return () => {
-      if (previewSequence.current === sequence) previewSequence.current += 1;
+      if (!settled && previewSequence.current === sequence) {
+        previewSequence.current += 1;
+        loadedPreviewPath.current = null;
+      }
     };
-  }, [image?.path, loadPreview]);
+  }, [active, image?.path, loadPreview]);
 
   useEffect(() => () => {
     const id = activeInferenceId.current;
@@ -756,6 +782,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
     if (!image) return;
     const sequence = ++previewSequence.current;
     const path = image.path;
+    loadedPreviewPath.current = path;
     setPreview(null);
     setPreviewError(null);
     setPreviewLoading(true);
@@ -764,7 +791,10 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
         if (previewSequence.current === sequence) setPreview(value);
       })
       .catch((reason) => {
-        if (previewSequence.current === sequence) setPreviewError(String(reason));
+        if (previewSequence.current === sequence) {
+          loadedPreviewPath.current = null;
+          setPreviewError(String(reason));
+        }
       })
       .finally(() => {
         if (previewSequence.current === sequence) setPreviewLoading(false);
@@ -804,6 +834,10 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
   });
 
   useEffect(() => {
+    if (!active) {
+      setSpaceHeld(false);
+      return;
+    }
     // Hold Space to drag the image with the left button.
     const typing = (event: globalThis.KeyboardEvent) => (event.target as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable='true']");
     const down = (event: globalThis.KeyboardEvent) => {
@@ -822,7 +856,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
       window.removeEventListener("keyup", up);
       window.removeEventListener("blur", blur);
     };
-  }, []);
+  }, [active]);
 
   function retrySave() {
     if (!image || !preview) return;
@@ -947,6 +981,7 @@ export default function ManualLabeling({ projectKey, deleteImage, reviewImages, 
   }, []);
 
   function onKeyDown(event: globalThis.KeyboardEvent) {
+    if (!active) return;
     if (event.defaultPrevented) return;  // Arrow keys already moved the selected box on the canvas.
     const target = (event.target instanceof Element ? event.target : document.body) as HTMLElement;
     if (target.closest("input, textarea, select, [contenteditable='true'], [role='dialog']")) return;

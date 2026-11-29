@@ -41,11 +41,15 @@ function fileName(path: string) {
 export function ImageCleanup({
   projectPath,
   imageCount,
+  active = true,
+  onBusyChange,
   loadThumbnails,
   onRemoved,
 }: {
   projectPath: string | null;
   imageCount: number;
+  active?: boolean;
+  onBusyChange?: (busy: boolean) => void;
   loadThumbnails: (paths: string[]) => Promise<Record<string, string | null>>;
   onRemoved: (paths: string[]) => void;
 }) {
@@ -87,6 +91,20 @@ export function ImageCleanup({
   }, [result, groupLimit, blurryLimit]);
 
   useEffect(() => {
+    onBusyChange?.(scanning || deleting);
+    return () => { onBusyChange?.(false); };
+  }, [scanning, deleting, onBusyChange]);
+
+  useEffect(() => () => {
+    const id = activeId.current;
+    if (id) {
+      activeId.current = null;
+      void cancelEngineRequest(id).catch(() => undefined);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
     const missing = visiblePaths.filter((path) => !requested.current.has(path));
     if (!missing.length) return;
     missing.forEach((path) => requested.current.add(path));
@@ -109,7 +127,7 @@ export function ImageCleanup({
       // Paths not loaded yet are requested again by the next run instead of spinning forever.
       missing.slice(loaded).forEach((path) => requested.current.delete(path));
     };
-  }, [visiblePaths, loadThumbnails]);
+  }, [active, visiblePaths, loadThumbnails]);
 
   async function scan() {
     if (!projectPath) return;

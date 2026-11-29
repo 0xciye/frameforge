@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save, confirm, message } from "@tauri-apps/plugin-dialog";
 import {
   AlertCircle,
@@ -282,6 +283,12 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [dropActive, setDropActive] = useState(false);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("extract");
+  const [mountedTabs, setMountedTabs] = useState<{ label: boolean; clean: boolean }>({ label: false, clean: false });
+  const [labelBusy, setLabelBusy] = useState(false);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
+  const backgroundTaskActive = extracting || labelBusy || cleanupBusy;
+  const backgroundTaskRef = useRef(backgroundTaskActive);
+  backgroundTaskRef.current = backgroundTaskActive;
   const [importingLabels, setImportingLabels] = useState(false);
   const [panelLayout, setPanelLayout] = useState(readPanelLayout);
   const projectWriteQueue = useRef<Promise<void>>(Promise.resolve());
@@ -740,10 +747,30 @@ function App() {
     const element = previewStageRef.current;
     if (!element) return;
     const observer = new ResizeObserver(([entry]) => {
-      setPreviewStageSize({ width: entry.contentRect.width, height: entry.contentRect.height });
+      if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
+        setPreviewStageSize({ width: entry.contentRect.width, height: entry.contentRect.height });
+      }
     });
     observer.observe(element);
     return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    let dispose: (() => void) | undefined;
+    void getCurrentWindow().onCloseRequested(async (event) => {
+      if (!backgroundTaskRef.current) return;
+      const approved = await confirm(
+        "Tác vụ nền đang chạy sẽ bị dừng nếu đóng ứng dụng. Bạn muốn đóng?",
+        { title: "Đóng FrameForge", kind: "warning", okLabel: "Đóng", cancelLabel: "Ở lại" },
+      );
+      if (!approved) event.preventDefault();
+    }).then((unlisten) => {
+      if (active) dispose = unlisten;
+      else unlisten();
+    }).catch(() => undefined);
+    return () => { active = false; dispose?.(); };
   }, []);
 
   useEffect(() => {
@@ -910,6 +937,17 @@ function App() {
   }
 
   async function mayReplaceCurrentProject() {
+    if (backgroundTaskRef.current) {
+      const approved = await confirm(
+        dirty
+          ? "Tác vụ nền đang chạy sẽ bị dừng và thay đổi chưa lưu sẽ mất. Bạn muốn tiếp tục?"
+          : "Tác vụ nền đang chạy sẽ bị dừng. Bạn muốn đổi dự án?",
+        { title: "Thay dự án hiện tại", kind: "warning", okLabel: "Tiếp tục", cancelLabel: "Ở lại" },
+      );
+      if (!approved) return false;
+      if (activeExtractionId.current) await cancelExtraction();
+      return true;
+    }
     if (!dirty) return true;
     return confirm("Thay đổi chưa được lưu sẽ mất. Bạn muốn tiếp tục?", {
       title: "Thay dự án hiện tại",
@@ -1206,6 +1244,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     if (project.images.length > 0 && (!projectPath || dirty)) {
       if (!(await saveProject())) return;
     }
+    setMountedTabs((current) => current.label ? current : { ...current, label: true });
     setActiveTab("label");
   }
 
@@ -1214,6 +1253,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
     if (project.images.length > 0 && (!projectPath || dirty)) {
       if (!(await saveProject())) return;
     }
+    setMountedTabs((current) => current.clean ? current : { ...current, clean: true });
     setActiveTab("clean");
   }
 
@@ -1440,31 +1480,42 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
         </div>
       ) : null}
 
-      {activeTab === "label" ? (
-        <ManualLabeling
-          key={projectPath}
-          projectKey={projectPath}
-          deleteImage={deleteLabelImage}
-          reviewImages={reviewLabelImages}
-          images={project.images}
-          classNames={project.class_names}
-          loadPreview={loadLabelPreview}
-          saveImage={saveLabelImage}
-          saveSuggestions={saveLabelSuggestions}
-          reviewNegativeCandidate={reviewLabelNegativeCandidate}
-          runBatchInference={runProjectInference}
-          applyProjectClasses={applyProjectClasses}
-        />
-      ) : activeTab === "clean" ? (
-        <ImageCleanup
-          projectPath={projectPath}
-          imageCount={project.images.length}
-          loadThumbnails={loadGalleryThumbnails}
-          onRemoved={removeImagesFromState}
-        />
-      ) : activeTab === "dataset" ? (
+      {mountedTabs.label && (
+        <div className="tab-pane" hidden={activeTab !== "label"}>
+          <ManualLabeling
+            key={projectPath ?? "unsaved"}
+            projectKey={projectPath}
+            active={activeTab === "label"}
+            onBusyChange={setLabelBusy}
+            deleteImage={deleteLabelImage}
+            reviewImages={reviewLabelImages}
+            images={project.images}
+            classNames={project.class_names}
+            loadPreview={loadLabelPreview}
+            saveImage={saveLabelImage}
+            saveSuggestions={saveLabelSuggestions}
+            reviewNegativeCandidate={reviewLabelNegativeCandidate}
+            runBatchInference={runProjectInference}
+            applyProjectClasses={applyProjectClasses}
+          />
+        </div>
+      )}
+      {mountedTabs.clean && (
+        <div className="tab-pane" hidden={activeTab !== "clean"}>
+          <ImageCleanup
+            projectPath={projectPath}
+            imageCount={project.images.length}
+            active={activeTab === "clean"}
+            onBusyChange={setCleanupBusy}
+            loadThumbnails={loadGalleryThumbnails}
+            onRemoved={removeImagesFromState}
+          />
+        </div>
+      )}
+      {activeTab === "dataset" && (
         <DatasetManager projectPath={projectPath} imageCount={project.images.length} classNames={project.class_names} />
-      ) : (
+      )}
+      <div className="tab-pane" hidden={activeTab !== "extract"}>
       <section
         className={`workspace-layout ${dropActive ? "drop-active" : ""}`}
         aria-label="Không gian trích xuất frame"
@@ -1713,7 +1764,7 @@ Chọn thư mục chứa ảnh để FrameForge tìm lại theo tên file? Nhãn
           />
         </section>
       </section>
-      )}
+      </div>
 
       <footer className="statusbar">
         <div className="status-left">

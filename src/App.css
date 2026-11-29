@@ -167,6 +167,14 @@ input[type="range"] { accent-color: var(--blue); caret-color: var(--blue); }
 .error-banner > svg { flex: 0 0 auto; color: #f28c83; }
 .error-banner > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
+.tab-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.tab-pane[hidden] { display: none; }
+
 .workspace-layout {
   position: relative;
   flex: 1 1 auto;
