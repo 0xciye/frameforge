@@ -87,8 +87,9 @@ impl ImageTextureCache {
     }
 
     pub fn poll(&mut self, ctx: &Context, active_path: Option<&str>) {
+        // Match X-AnyLabeling's QPainter::SmoothPixmapTransform: smooth bilinear filtering at all zoom levels.
         let options = TextureOptions {
-            magnification: TextureFilter::Nearest,
+            magnification: TextureFilter::Linear,
             minification: TextureFilter::Linear,
             wrap_mode: TextureWrapMode::ClampToEdge,
             mipmap_mode: None,
