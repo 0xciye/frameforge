@@ -366,7 +366,11 @@ mod tests {
         let proj_str = proj.to_string_lossy().into_owned();
         let img = dir.path().join("a.png");
         image::RgbImage::new(64, 64).save(&img).unwrap();
-        let img_str = img.to_string_lossy().into_owned();
+        // The engine stores canonical paths; a temp dir may be given in its short 8.3 form.
+        let img_str = dunce::canonicalize(&img)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
 
         backend.run_write("create_project", json!({ "path": proj_str, "name": "Del" }));
         backend.run_write(
