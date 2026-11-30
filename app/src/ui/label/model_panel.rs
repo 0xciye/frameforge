@@ -2,7 +2,7 @@ use egui::{ComboBox, Ui};
 use serde::Deserialize;
 
 use crate::icons;
-use crate::state::project::format_vi_count;
+use crate::state::project::{format_vi_count, shorten_middle};
 use crate::theme::{self, BLUE_ICON, DANGER_TEXT, TEXT, TEXT_MUTED, TEXT_SECONDARY, WARN};
 use crate::ui::widgets::{ButtonTone, icon_button, progress_bar, styled_button, styled_slider};
 
@@ -197,18 +197,20 @@ pub fn show_model_panel(
     }
 
     ui.horizontal(|ui| {
-        let sel_text = if models_loading {
+        let full_sel_text = if models_loading {
             "Đang tải model...".to_owned()
         } else if let Some(m) = selected_entry {
             m.dropdown_label(m.matches_classes(project_classes))
         } else {
             "Chọn model".to_owned()
         };
-        let combo_w = (ui.available_width() - 32.0).max(120.0);
+        let short_sel_text = shorten_middle(&full_sel_text, 24);
+        let combo_w = (ui.available_width() - 33.0).clamp(110.0, 220.0);
         ui.add_enabled_ui(!model_busy && !available_models.is_empty(), |ui| {
             ComboBox::from_id_salt("label_model_selector")
                 .width(combo_w)
-                .selected_text(sel_text)
+                .truncate()
+                .selected_text(short_sel_text)
                 .show_ui(ui, |ui| {
                     for model in available_models {
                         let ok = model.matches_classes(project_classes);
@@ -218,7 +220,9 @@ pub fn show_model_panel(
                             model.dropdown_label(ok),
                         );
                     }
-                });
+                })
+                .response
+                .on_hover_text(full_sel_text);
         });
         if icon_button(
             ui,
@@ -245,26 +249,35 @@ pub fn show_model_panel(
     });
 
     if let Some(mismatch) = selected_mismatch {
-        ui.label(
-            egui::RichText::new(format!("Model: {}", mismatch.class_names.join(", ")))
-                .size(11.0)
-                .color(WARN),
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("Model: {}", mismatch.class_names.join(", ")))
+                    .size(11.0)
+                    .color(WARN),
+            )
+            .wrap(),
         );
         let proj_str = if project_classes.is_empty() {
             "Chưa khai báo lớp".to_owned()
         } else {
             project_classes.join(", ")
         };
-        ui.label(
-            egui::RichText::new(format!("Dự án: {proj_str}"))
-                .size(11.0)
-                .color(TEXT_MUTED),
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("Dự án: {proj_str}"))
+                    .size(11.0)
+                    .color(TEXT_MUTED),
+            )
+            .wrap(),
         );
         if project_has_labels {
-            ui.label(
-                egui::RichText::new("Lớp không khớp dự án")
-                    .size(11.0)
-                    .color(DANGER_TEXT),
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Lớp không khớp dự án")
+                        .size(11.0)
+                        .color(DANGER_TEXT),
+                )
+                .wrap(),
             );
         } else if styled_button(
             ui,
@@ -284,7 +297,7 @@ pub fn show_model_panel(
     }
 
     if let Some(err) = model_error {
-        ui.label(egui::RichText::new(err).size(11.0).color(DANGER_TEXT));
+        ui.add(egui::Label::new(egui::RichText::new(err).size(11.0).color(DANGER_TEXT)).wrap());
     }
 
     if has_image {
@@ -367,10 +380,10 @@ pub fn show_model_panel(
     }
 
     if let Some(msg) = inference_message {
-        ui.label(egui::RichText::new(msg).size(11.0).color(TEXT_SECONDARY));
+        ui.add(egui::Label::new(egui::RichText::new(msg).size(11.0).color(TEXT_SECONDARY)).wrap());
     }
     if let Some(err) = inference_error {
-        ui.label(egui::RichText::new(err).size(11.0).color(DANGER_TEXT));
+        ui.add(egui::Label::new(egui::RichText::new(err).size(11.0).color(DANGER_TEXT)).wrap());
     }
 
     action

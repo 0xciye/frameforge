@@ -985,6 +985,80 @@ pub fn set_project_classes(path_value: &str, class_names: &Value) -> EngineResul
     }))
 }
 
+pub fn delete_project_class(path_value: &str, class_id: usize) -> EngineResult<Value> {
+    let path = resolve_existing(path_value)?;
+    if !has_ext(&path, ".ffproj") || !path.is_file() || !is_frameforge_project(&path)? {
+        return Err(EngineError::msg(
+            "Hãy chọn một tệp dự án FrameForge .ffproj hợp lệ.",
+        ));
+    }
+    let mut conn = connect(&path)?;
+    migrate(&conn)?;
+    let now = utc_now_iso();
+
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let previous: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT name FROM classes ORDER BY class_id")?;
+        stmt.query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    if class_id >= previous.len() {
+        return Err(EngineError::msg("Lớp cần xóa không tồn tại trong dự án."));
+    }
+
+    let removed_name = previous[class_id].clone();
+    let cid = class_id as i64;
+
+    let deleted_images: Vec<String> = {
+        let mut stmt =
+            tx.prepare("SELECT DISTINCT image_path FROM annotations WHERE class_id = ?1")?;
+        stmt.query_map(params![cid], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let deleted_boxes = tx.execute("DELETE FROM annotations WHERE class_id = ?1", params![cid])?;
+    tx.execute(
+        "UPDATE annotations SET class_id = class_id - 1 WHERE class_id > ?1",
+        params![cid],
+    )?;
+
+    // Images that lost their last box must return to ready instead of becoming silent negatives.
+    for img_path in &deleted_images {
+        tx.execute(
+            "UPDATE images SET status = 'ready'
+             WHERE path = ?1
+               AND status = 'reviewed'
+               AND NOT EXISTS (SELECT 1 FROM annotations WHERE image_path = ?1)
+               AND NOT EXISTS (
+                   SELECT 1 FROM ai_negative_candidates
+                   WHERE image_path = ?1 AND review_status = 'confirmed_negative'
+               )",
+            params![img_path],
+        )?;
+    }
+
+    let mut remaining = previous;
+    remaining.remove(class_id);
+    tx.execute("DELETE FROM classes", [])?;
+    for (idx, name) in remaining.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO classes(class_id, name) VALUES(?1, ?2)",
+            params![idx as i64, name],
+        )?;
+    }
+    tx.execute("DELETE FROM ai_inference_attempts", [])?;
+    tx.execute(
+        "INSERT OR REPLACE INTO project_meta(key, value) VALUES('modified_at', ?1)",
+        params![now],
+    )?;
+    tx.commit()?;
+
+    Ok(json!({
+        "class_names": remaining,
+        "deleted_class": removed_name,
+        "deleted_boxes": deleted_boxes,
+    }))
+}
+
 pub fn open_valid_project(path_value: &str) -> EngineResult<std::path::PathBuf> {
     let path = resolve_existing(path_value)?;
     if !has_ext(&path, ".ffproj") || !path.is_file() || !is_frameforge_project(&path)? {

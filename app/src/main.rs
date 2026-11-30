@@ -172,6 +172,9 @@ enum PendingJob {
         class_names: Vec<String>,
         select_model_id: Option<String>,
     },
+    DeleteClass {
+        project_path: String,
+    },
     DeleteImages {
         deleted_path: String,
         next_path: Option<String>,
@@ -244,6 +247,11 @@ enum ActiveModal {
         checkpoint: String,
         confidence: f64,
         count: usize,
+    },
+    ConfirmDeleteClass {
+        class_id: usize,
+        class_name: String,
+        box_count: usize,
     },
 }
 
@@ -873,6 +881,17 @@ impl FrameForgeApp {
                             Some("Hãy lưu dự án trước khi khai báo lớp.".to_owned());
                     }
                 }
+                LabelCommand::DeleteClass {
+                    class_id,
+                    class_name,
+                    box_count,
+                } => {
+                    self.active_modal = Some(ActiveModal::ConfirmDeleteClass {
+                        class_id,
+                        class_name,
+                        box_count,
+                    });
+                }
                 LabelCommand::DeleteImage {
                     image_path,
                     box_count,
@@ -1480,6 +1499,38 @@ impl FrameForgeApp {
                     Err(err) => {
                         self.label.class_error = Some(err.clone());
                         self.label.model_error = Some(err);
+                    }
+                }
+            }
+            PendingJob::DeleteClass { project_path } => {
+                self.label.applying_classes = false;
+                match result {
+                    Ok(data) => {
+                        let deleted_name = data
+                            .get("deleted_class")
+                            .and_then(Value::as_str)
+                            .unwrap_or("lớp");
+                        let deleted_boxes = data
+                            .get("deleted_boxes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        self.label.selected_annotation_id = None;
+                        self.label.gesture = None;
+                        self.label.tool = crate::ui::label::canvas::Tool::Select;
+                        self.label.history.clear_all();
+                        self.status_text = if deleted_boxes > 0 {
+                            format!(
+                                "Đã xóa lớp {deleted_name} ({} box)",
+                                format_vi_count(deleted_boxes as usize)
+                            )
+                        } else {
+                            format!("Đã xóa lớp {deleted_name}")
+                        };
+                        self.dispatch_load_project(project_path, None, false, true);
+                    }
+                    Err(err) => {
+                        self.label.class_error = Some(err.clone());
+                        self.error_message = Some(err);
                     }
                 }
             }
@@ -2138,6 +2189,56 @@ impl FrameForgeApp {
                             checkpoint,
                             confidence,
                             count,
+                        });
+                    }
+                }
+            }
+            ActiveModal::ConfirmDeleteClass {
+                class_id,
+                class_name,
+                box_count,
+            } => {
+                let body = if box_count > 0 {
+                    format!(
+                        "Xóa lớp \"{class_name}\" khỏi dự án? Toàn bộ {} box thuộc lớp này sẽ bị xóa và mã lớp phía sau sẽ tự dồn lại.",
+                        format_vi_count(box_count)
+                    )
+                } else {
+                    format!("Xóa lớp \"{class_name}\" khỏi dự án?")
+                };
+                match confirm_modal(
+                    ctx,
+                    &mut open,
+                    "Xóa lớp của dự án",
+                    &body,
+                    "Xóa lớp",
+                    "Hủy",
+                    true,
+                ) {
+                    Some(true) => {
+                        if let Some(proj_path) = self.project_path.clone() {
+                            self.label.applying_classes = true;
+                            let id = self.backend.run_write(
+                                "delete_project_class",
+                                json!({
+                                    "path": proj_path,
+                                    "class_id": class_id,
+                                }),
+                            );
+                            self.pending_jobs.insert(
+                                id,
+                                PendingJob::DeleteClass {
+                                    project_path: proj_path,
+                                },
+                            );
+                        }
+                    }
+                    Some(false) => {}
+                    None => {
+                        self.active_modal = Some(ActiveModal::ConfirmDeleteClass {
+                            class_id,
+                            class_name,
+                            box_count,
                         });
                     }
                 }

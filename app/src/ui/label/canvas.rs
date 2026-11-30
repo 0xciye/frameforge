@@ -585,13 +585,13 @@ pub fn show_canvas_panel(
                             let y_min = start.y.min(current.y);
                             let x_max = start.x.max(current.x);
                             let y_max = start.y.max(current.y);
-                            if end_screen.distance(start_screen) < 3.0 && click_box_id.is_some() {
+                            if end_screen.distance(start_screen) < 3.0 {
                                 *selected_annotation_id = click_box_id;
                             } else if (x_max - x_min) >= 1.0 && (y_max - y_min) >= 1.0 {
                                 let new_id = uuid::Uuid::new_v4().to_string();
                                 let mut next = image.annotations.clone();
                                 next.push(Annotation {
-                                    id: new_id.clone(),
+                                    id: new_id,
                                     class_id,
                                     x_min,
                                     y_min,
@@ -603,7 +603,8 @@ pub fn show_canvas_panel(
                                     source_model_id: None,
                                     checkpoint_sha256: None,
                                 });
-                                *selected_annotation_id = Some(new_id);
+                                // Keep selection empty after drawing so switching class shortcuts starts the next box cleanly.
+                                *selected_annotation_id = None;
                                 action = Some(CanvasAction::CommitAnnotations(next, None));
                             }
                         }

@@ -49,6 +49,11 @@ pub enum LabelCommand {
         class_names: Vec<String>,
         select_model_id: Option<String>,
     },
+    DeleteClass {
+        class_id: usize,
+        class_name: String,
+        box_count: usize,
+    },
     DeleteImage {
         image_path: String,
         box_count: usize,
@@ -681,6 +686,7 @@ fn show_tools_panel(
         ui.set_min_size(rect.size() - vec2(2.0, 2.0));
         panel_heading(ui, "Công cụ & Lớp", None, |_| {});
 
+        let inner_w = (rect.width() - 24.0).max(180.0);
         ScrollArea::vertical()
             .id_salt("label_tools_scroll")
             .auto_shrink([false, false])
@@ -688,6 +694,8 @@ fn show_tools_panel(
                 Frame::new()
                     .inner_margin(Margin::symmetric(11, 9))
                     .show(ui, |ui| {
+                        ui.set_width(inner_w);
+                        ui.set_max_width(inner_w);
                         ui.spacing_mut().item_spacing.y = 8.0;
 
                         // Tool buttons: Select, Pan, Undo, Redo
@@ -899,96 +907,127 @@ fn show_tools_panel(
                             );
                         } else {
                             ui.spacing_mut().item_spacing.y = 3.0;
-                            for (class_id, _) in project.class_names.iter().enumerate() {
+                            for (class_id, raw_name) in project.class_names.iter().enumerate() {
                                 let active_draw =
                                     matches!(state.tool, Tool::Draw(id) if id == class_id);
                                 let col = class_color(class_id);
                                 let badge = shortcut_badge_for_class(&shortcuts, class_id);
-                                let (row_rect, resp) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 28.0),
-                                    Sense::click(),
-                                );
-                                apply_cursor(&resp, true);
-                                let bg = if active_draw {
-                                    BLUE_SOFT
-                                } else if resp.hovered() {
-                                    Color32::from_rgb(0x22, 0x26, 0x2d)
-                                } else {
-                                    Color32::TRANSPARENT
-                                };
-                                let border = if active_draw {
-                                    BLUE_BORDER
-                                } else {
-                                    Color32::TRANSPARENT
-                                };
-                                ui.painter().rect(
-                                    row_rect,
-                                    CornerRadius::same(5),
-                                    bg,
-                                    Stroke::new(1.0, border),
-                                    StrokeKind::Inside,
-                                );
-                                ui.painter().circle_filled(
-                                    egui::pos2(row_rect.left() + 12.0, row_rect.center().y),
-                                    4.5,
-                                    col,
-                                );
-                                let display = class_name_for(&project.class_names, class_id);
-                                let name_g = ui.painter().layout_no_wrap(
-                                    display,
-                                    egui::FontId::new(12.0, theme::font_medium()),
-                                    TEXT,
-                                );
-                                ui.painter().galley(
-                                    egui::pos2(
-                                        row_rect.left() + 24.0,
-                                        row_rect.center().y - name_g.size().y * 0.5,
-                                    ),
-                                    name_g,
-                                    TEXT,
-                                );
-                                if !badge.is_empty() {
-                                    let bg_g = ui.painter().layout_no_wrap(
-                                        badge,
-                                        egui::FontId::new(10.5, theme::font_medium()),
-                                        TEXT_MUTED,
+                                let row_w = ui.available_width();
+                                let btn_w = (row_w - 30.0).max(100.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    let (row_rect, resp) =
+                                        ui.allocate_exact_size(vec2(btn_w, 28.0), Sense::click());
+                                    apply_cursor(&resp, true);
+                                    let bg = if active_draw {
+                                        BLUE_SOFT
+                                    } else if resp.hovered() {
+                                        Color32::from_rgb(0x22, 0x26, 0x2d)
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    let border = if active_draw {
+                                        BLUE_BORDER
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    ui.painter().rect(
+                                        row_rect,
+                                        CornerRadius::same(5),
+                                        bg,
+                                        Stroke::new(1.0, border),
+                                        StrokeKind::Inside,
+                                    );
+                                    ui.painter().circle_filled(
+                                        egui::pos2(row_rect.left() + 12.0, row_rect.center().y),
+                                        4.5,
+                                        col,
+                                    );
+                                    let display = class_name_for(&project.class_names, class_id);
+                                    let name_g = ui.painter().layout_no_wrap(
+                                        display,
+                                        egui::FontId::new(12.0, theme::font_medium()),
+                                        TEXT,
                                     );
                                     ui.painter().galley(
                                         egui::pos2(
-                                            row_rect.right() - bg_g.size().x - 8.0,
-                                            row_rect.center().y - bg_g.size().y * 0.5,
+                                            row_rect.left() + 24.0,
+                                            row_rect.center().y - name_g.size().y * 0.5,
                                         ),
-                                        bg_g,
-                                        TEXT_MUTED,
+                                        name_g,
+                                        TEXT,
                                     );
-                                }
-                                if resp.clicked() {
-                                    state.gesture = None;
-                                    state.last_draw_class_id = class_id;
-                                    if let (Some(sel_id), Some(img), Some(fp)) = (
-                                        state.selected_annotation_id.clone(),
-                                        active_img,
-                                        cached_fp,
-                                    ) && can_edit
-                                    {
-                                        let next: Vec<Annotation> = img
-                                            .annotations
-                                            .iter()
-                                            .map(|a| {
-                                                if a.id == sel_id {
-                                                    let mut c = a.clone();
-                                                    c.class_id = class_id;
-                                                    c
-                                                } else {
-                                                    a.clone()
-                                                }
-                                            })
-                                            .collect();
-                                        state.commit_annotations(img, next, None, fp, commands);
-                                    } else {
-                                        state.tool = Tool::Draw(class_id);
+                                    if !badge.is_empty() {
+                                        let bg_g = ui.painter().layout_no_wrap(
+                                            badge,
+                                            egui::FontId::new(10.5, theme::font_medium()),
+                                            TEXT_MUTED,
+                                        );
+                                        ui.painter().galley(
+                                            egui::pos2(
+                                                row_rect.right() - bg_g.size().x - 8.0,
+                                                row_rect.center().y - bg_g.size().y * 0.5,
+                                            ),
+                                            bg_g,
+                                            TEXT_MUTED,
+                                        );
                                     }
-                                }
+                                    if resp.clicked() {
+                                        state.gesture = None;
+                                        state.last_draw_class_id = class_id;
+                                        if matches!(state.tool, Tool::Select)
+                                            && let (Some(sel_id), Some(img), Some(fp)) = (
+                                                state.selected_annotation_id.clone(),
+                                                active_img,
+                                                cached_fp,
+                                            )
+                                            && can_edit
+                                        {
+                                            let next: Vec<Annotation> = img
+                                                .annotations
+                                                .iter()
+                                                .map(|a| {
+                                                    if a.id == sel_id {
+                                                        let mut c = a.clone();
+                                                        c.class_id = class_id;
+                                                        c
+                                                    } else {
+                                                        a.clone()
+                                                    }
+                                                })
+                                                .collect();
+                                            state.commit_annotations(img, next, None, fp, commands);
+                                        } else {
+                                            state.selected_annotation_id = None;
+                                            state.tool = Tool::Draw(class_id);
+                                        }
+                                    }
+                                    if icon_button(
+                                        ui,
+                                        icons::TRASH_2,
+                                        "Xóa lớp khỏi dự án",
+                                        has_saved_project
+                                            && !state.applying_classes
+                                            && !state.inference_busy,
+                                    )
+                                    .clicked()
+                                    {
+                                        let box_count = project
+                                            .images
+                                            .iter()
+                                            .flat_map(|img| img.annotations.iter())
+                                            .filter(|a| {
+                                                a.review_status != "rejected"
+                                                    && a.class_id == class_id
+                                            })
+                                            .count();
+                                        commands.push(LabelCommand::DeleteClass {
+                                            class_id,
+                                            class_name: raw_name.clone(),
+                                            box_count,
+                                        });
+                                    }
+                                });
                             }
                             ui.spacing_mut().item_spacing.y = 8.0;
                         }
@@ -1794,15 +1833,17 @@ fn handle_label_shortcuts(
         return;
     }
 
-    // Class shortcuts (1-9 & unique first letter)
+    // Class shortcuts (1-9 & unique first letter):
+    // In Select mode with a box selected, reassign its class; otherwise switch drawing class cleanly.
     if !typed_chars.is_empty() && !project.class_names.is_empty() {
         let map = class_shortcuts(&project.class_names);
         for ch in typed_chars {
             if let Some(&class_id) = map.get(&ch) {
                 state.gesture = None;
                 state.last_draw_class_id = class_id;
-                if let (Some(sel_id), Some(img), Some(fp)) =
-                    (state.selected_annotation_id.clone(), active_img, cached_fp)
+                if matches!(state.tool, Tool::Select)
+                    && let (Some(sel_id), Some(img), Some(fp)) =
+                        (state.selected_annotation_id.clone(), active_img, cached_fp)
                     && can_edit
                 {
                     let next: Vec<Annotation> = img
@@ -1820,6 +1861,7 @@ fn handle_label_shortcuts(
                         .collect();
                     state.commit_annotations(img, next, None, fp, commands);
                 } else {
+                    state.selected_annotation_id = None;
                     state.tool = Tool::Draw(class_id);
                 }
                 break;

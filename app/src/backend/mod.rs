@@ -159,7 +159,11 @@ fn run_in_process_loop(
             progress_rp();
         };
 
-        let raw = frameforge_engine::handle_request(req, Some(&mut on_progress));
+        let raw = if command == "delete_project_class" {
+            handle_delete_project_class(&task.arguments)
+        } else {
+            frameforge_engine::handle_request(req, Some(&mut on_progress))
+        };
         let result = parse_engine_response(raw);
         let _ = tx.send(BackendEvent::Finished {
             job_id,
@@ -167,6 +171,25 @@ fn run_in_process_loop(
             result,
         });
         repaint();
+    }
+}
+
+fn handle_delete_project_class(args: &Value) -> Value {
+    let Some(path) = args.get("path").and_then(Value::as_str) else {
+        return json!({ "ok": false, "error": { "message": "Thiếu đường dẫn dự án." } });
+    };
+    let Some(class_id) = args.get("class_id").and_then(Value::as_u64) else {
+        return json!({ "ok": false, "error": { "message": "Thiếu mã lớp cần xóa." } });
+    };
+    if let Err(err) = frameforge_engine::sidecar::sync_project(path, None, &[]) {
+        return json!({ "ok": false, "error": { "message": err.to_string() } });
+    }
+    match frameforge_engine::project_store::delete_project_class(path, class_id as usize) {
+        Ok(data) => {
+            let _ = frameforge_engine::sidecar::write_project(path, None);
+            json!({ "ok": true, "data": data })
+        }
+        Err(err) => json!({ "ok": false, "error": { "message": err.to_string() } }),
     }
 }
 
@@ -237,6 +260,74 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, vec![id1, id2, id3]);
+    }
+
+    #[test]
+    fn delete_project_class_removes_boxes_and_reindexes_remaining_classes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let backend = Backend::with_app_data_dir(dir.path().to_path_buf(), noop_repaint());
+        let proj = dir.path().join("del_class.ffproj");
+        let proj_str = proj.to_string_lossy().into_owned();
+        let img = dir.path().join("a.png");
+        image::RgbImage::new(64, 64).save(&img).unwrap();
+        let img_str = img.to_string_lossy().into_owned();
+
+        backend.run_write("create_project", json!({ "path": proj_str, "name": "Del" }));
+        backend.run_write(
+            "set_project_classes",
+            json!({ "path": proj_str, "class_names": ["head", "body", "weapon"] }),
+        );
+        backend.run_write(
+            "import_images",
+            json!({ "path": proj_str, "paths": [img_str], "mark_reviewed": false, "dry_run": false }),
+        );
+        let setup_events = wait_for_n(&backend, 3, Duration::from_secs(5));
+        assert_eq!(setup_events.len(), 3);
+
+        let (_, _, _, fp) = frameforge_engine::media::decode_rgb_with_fingerprint(&img).unwrap();
+        backend.run_write(
+            "save_annotations",
+            json!({
+                "path": proj_str,
+                "image_path": img_str,
+                "image_fingerprint": fp,
+                "status": "reviewed",
+                "annotations": [
+                    { "id": "b1", "class_id": 0, "x_min": 5.0, "y_min": 5.0, "x_max": 20.0, "y_max": 20.0, "source": "manual", "review_status": "reviewed" },
+                    { "id": "b2", "class_id": 2, "x_min": 25.0, "y_min": 25.0, "x_max": 50.0, "y_max": 50.0, "source": "manual", "review_status": "reviewed" }
+                ]
+            }),
+        );
+        backend.run_write(
+            "delete_project_class",
+            json!({ "path": proj_str, "class_id": 0 }),
+        );
+        let events = wait_for_n(&backend, 2, Duration::from_secs(5));
+        assert_eq!(events.len(), 2);
+        match &events[1] {
+            BackendEvent::Finished {
+                result: Ok(data), ..
+            } => {
+                assert_eq!(data["class_names"], json!(["body", "weapon"]));
+                assert_eq!(data["deleted_boxes"], json!(1));
+            }
+            other => panic!("Expected delete_project_class success, got {other:?}"),
+        }
+
+        backend.run_short("load_project", json!({ "path": proj_str }));
+        let loaded = wait_for_n(&backend, 1, Duration::from_secs(5));
+        match &loaded[0] {
+            BackendEvent::Finished {
+                result: Ok(data), ..
+            } => {
+                assert_eq!(data["class_names"], json!(["body", "weapon"]));
+                let anns = data["images"][0]["annotations"].as_array().unwrap();
+                assert_eq!(anns.len(), 1);
+                // Old class_id 2 ("weapon") must shift to 1.
+                assert_eq!(anns[0]["class_id"], json!(1));
+            }
+            other => panic!("Expected load_project success, got {other:?}"),
+        }
     }
 
     #[test]
