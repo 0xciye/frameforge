@@ -1,23 +1,15 @@
-# Logs
-logs
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
-
-node_modules
-engine/dist/*
-!engine/dist/.gitkeep
-dist
-dist-ssr
-*.local
+# Build artifacts
 target
-src-tauri/target
 engine-rs/target
+
+# SQLite WAL / side files
 *.ffproj-shm
 *.ffproj-wal
+
+# Logs & local overrides
+logs
+*.log
+*.local
 
 # Editor directories and files
 .vscode/*
@@ -29,4 +21,6 @@ engine-rs/target
 *.njsproj
 *.sln
 *.sw?
+
+# Model weights
 weights/

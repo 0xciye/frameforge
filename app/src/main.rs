@@ -53,7 +53,7 @@ use crate::ui::toolbar::{ActiveTab, ToolbarAction, show_toolbar};
 use crate::ui::widget_gallery::{WidgetGalleryState, show_widget_gallery};
 use crate::ui::widgets::{confirm_modal, error_banner};
 
-const APP_ICON_PNG: &[u8] = include_bytes!("../../src-tauri/icons/128x128.png");
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icons/icon-128.png");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BenchMode {

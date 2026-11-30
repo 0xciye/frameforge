@@ -2,7 +2,8 @@
 
 ## Runtime desktop
 
-- Bản portable nạp frontend đã build trong `frontendDist` qua Tauri custom protocol; kể cả `tauri dev` cũng nạp `dist` đã build, không có Vite dev server/localhost. Người dùng mở executable/app portable trực tiếp, không khởi chạy server web riêng.
+- Ứng dụng desktop Rust thuần dùng `eframe/egui 0.37` + `wgpu` (ưu tiên DirectX 12 trên GPU rời, tự fallback sang Vulkan, không dùng OpenGL). Nhúng sẵn font Inter v4.1 (OFL) và bộ icon Lucide (ISC); tỷ lệ phóng giao diện mặc định `1,12` (`Ctrl+=`/`Ctrl+-`/`Ctrl+0`).
+- Bản portable `target/release/FrameForge/` mở trực tiếp `frameforge.exe` kèm `DirectML.dll`; không cần trình duyệt, WebView2, Node hay Python. Lệnh ngắn chạy trực tiếp in-process; tác vụ dài có hủy chạy qua tiến trình con `frameforge.exe --engine-worker`.
 
 ## Hướng hình ảnh
 
@@ -11,9 +12,9 @@ Workspace desktop tối, gọn và thiên về thao tác: nền than chì nhiề
 ## Bố cục
 
 - Thanh công cụ trên cùng: dự án mới, mở (kèm danh sách 8 dự án gần nhất), lưu, Nhập ảnh, Auto label, Xuất YOLO và trạng thái engine.
-- Thanh bước đánh số theo pipeline: 1 Trích xuất (nhập ảnh/video), 2 Lọc ảnh (dọn ảnh trùng/mờ), 3 Gán nhãn (nhập model, gợi ý AI, duyệt/gán lại), 4 Dataset (lưu dataset), hiển thị số đếm thật của dự án; bước đang mở có nền xanh và số tô đậm. Không có tab huấn luyện. Nút Auto label trên toolbar mở tab Gán nhãn. Cỡ chữ tối thiểu 10px (rework 2026-11-18 tăng từ 7–9px để dễ đọc).
+- Thanh bước đánh số theo pipeline: 1 Trích xuất (nhập ảnh/video), 2 Gán nhãn (nhập model, gợi ý AI, duyệt/gán lại), 3 Dataset (lưu dataset), hiển thị số đếm thật của dự án; bước đang mở có nền xanh và số tô đậm. Không có tab huấn luyện. Nút Auto label trên toolbar mở tab Gán nhãn. Cỡ chữ tối thiểu 10px (rework 2026-11-18 tăng từ 7–9px để dễ đọc).
 - Cột trái: import, kéo thả và chọn nguồn media (có nút chọn/bỏ chọn tất cả); drag overlay phủ toàn cửa sổ phản hồi khi người dùng kéo tệp vào app ở mọi tab.
-- Trung tâm: preview frame thật từ video tối đa 3840×2160, overlay crop tâm hoặc lưới khớp công thức engine, điều khiển frame/timeline (kèm `Từ đây`/`Đến đây` và phím `Space`/`←`/`→`). Preview hiển thị JPEG nhẹ hơn nhưng tọa độ overlay dùng kích thước nguồn.
+- Trung tâm: preview frame thật từ video tối đa 3840×2160 giải mã trực tiếp lên texture GPU, overlay crop tâm cam liền nét hoặc lưới mảnh khớp công thức engine, điều khiển frame/timeline (kèm `Từ đây`/`Đến đây` và phím `Space`/`←`/`→`). Tọa độ overlay dùng kích thước frame nguồn.
 - Cột phải: sampling, filter, chế độ crop, kích thước crop/output, định dạng và thư mục đầu ra (có nút Mở thư mục trong Explorer và Sao chép đường dẫn).
 - Gallery ngang ở dưới: hiển thị mọi ảnh trong dự án (mới nhất trước), chỉ render vùng đang cuộn tới và tải thumbnail thật theo lô; double-click ảnh mở thẳng trong tab Gán nhãn; ảnh đã review có ghi chú. Trạng thái tổng kết và thông báo “Đã lưu” thoáng qua ở thanh cuối.
 
@@ -28,12 +29,11 @@ Workspace desktop tối, gọn và thiên về thao tác: nền than chì nhiề
 - Nút “Nhập model .onnx” trong khu vực Gợi ý AI (có thể gập gọn thành một thanh nhớ trạng thái) mở hộp chọn tệp `.onnx` (không cần xác nhận tin cậy vì ONNX không chạy mã); khi dự án chưa có ảnh, tab Gán nhãn vẫn hiện panel Model để nhập trước. Danh sách hiển thị mọi checkpoint hợp lệ, đánh dấu “class khác dự án”; khi dự án chưa có nhãn có nút “Dùng class của model cho dự án”. Trường “Ngưỡng confidence (%)” 1–99, mặc định 35. Thanh công cụ canvas có “Đã review”, “Duyệt tất cả (n)”, “Loại tất cả”, khóa zoom khi chuyển ảnh, ẩn/hiện nhãn box (`H`), đường gióng chữ thập khi vẽ và nút `?` mở bảng phím tắt; danh sách ảnh bên trái kéo chỉnh được độ rộng, hỗ trợ tìm theo tên hoặc `#N`. Inference áp dụng vào ảnh đang mở hoặc toàn bộ project theo batch có giới hạn. Hiển thị trạng thái chạy/dừng, lỗi, kết quả và thao tác làm mới registry. Hủy giữ các chunk đã lưu; ảnh thay đổi trong lúc chạy bị bỏ qua khi commit.
 - Mỗi lần export tạo thư mục phiên bản mới với `data.yaml` và manifest; thao tác không sửa dự án hay ảnh nguồn.
 
-## Lọc ảnh trùng và ảnh mờ
+## Lọc ảnh trùng và ảnh mờ khi trích
 
-- Khi trích: công tắc “Gộp ảnh gần giống” và thanh “Độ khác biệt” (1–30%, mặc định 5%); thanh “Độ nét” dùng chung thang `0–500` với tab Lọc ảnh.
-- Tab Lọc ảnh: cột trái chứa hai bộ lọc (gộp ảnh gần giống, bỏ ảnh mờ) với thanh ngưỡng và nút Quét/Dừng có tiến độ; bên phải là thẻ tổng kết, danh sách nhóm (viền xanh = giữ, mờ đi = bỏ, khóa = có nhãn, có nút Giữ cả nhóm và xem ảnh sắc nét phóng to `lossless`) và lưới ảnh mờ kèm điểm nét (có nút Bỏ/Giữ tất cả ảnh mờ), phân trang “Hiện thêm”. Thanh hành động dính đáy giữ nguyên kèm nút Khôi phục đề xuất và xác nhận chuyển ảnh vào Thùng rác.
+- Khi trích: công tắc “Gộp ảnh gần giống” và thanh “Độ khác biệt” (1–30%, mặc định 5%); công tắc “Bỏ ảnh mờ” với thanh “Độ nét” thang `0–500`. Tab Lọc ảnh cho ảnh đã có trong dự án đã bị gỡ (user request 2026-11-30).
 
-Ba vùng làm việc giữ đồng thời trên màn hình. Splitter giữa source/preview/settings và trên gallery kéo được bằng chuột hoặc phím mũi tên; kích thước lưu ở local storage. Ở cửa sổ hẹp hơn 1240px, panel co theo CSS trong khi nội dung settings/gallery cuộn độc lập. Cửa sổ Tauri khởi tạo ở 1440×960, tối thiểu 1024×700.
+Ba vùng làm việc giữ đồng thời trên màn hình. Splitter giữa source/preview/settings và trên gallery kéo được bằng chuột; kích thước lưu trong `<AppData>/ui-prefs.json`. Cửa sổ khởi tạo ở 1440×960, tối thiểu 1024×700.
 
 ## Exact Center Crop
 
@@ -49,8 +49,8 @@ Ba vùng làm việc giữ đồng thời trên màn hình. Splitter giữa sour
 
 ## Tương tác và tiếp cận
 
-- Chỉ số media do OpenCV đọc từ đường dẫn người dùng chọn. Không có hình demo hay detection giả.
-- Dialog native chọn nguồn, dự án, model và thư mục đầu ra.
-- Các điều khiển có nhãn, focus ring nhìn thấy được, disabled/loading/error/empty states và hỗ trợ `prefers-reduced-motion`.
+- Chỉ số media do engine Rust (`windows` Media Foundation và `image`/`zune-png`) đọc từ đường dẫn người dùng chọn. Không có hình demo hay detection giả.
+- Dialog native (`rfd`) chọn nguồn, dự án, model và thư mục đầu ra.
+- Các điều khiển có nhãn, focus ring nhìn thấy được, disabled/loading/error/empty states và tích hợp AccessKit.
 - Màu không phải tín hiệu duy nhất; trạng thái có chữ và icon.
-- Timeline seek chạy qua tiến trình nền; request cũ không được cập nhật preview sau request mới.
+- Timeline seek chạy trên luồng nền (`PreviewTextureLoader`); request cũ bị bỏ qua khi có request mới hơn.

@@ -1,7 +1,22 @@
 # Nhật ký thay đổi
 
+## 3.0.0 — 2026-11-30 — Ứng dụng desktop Rust thuần (egui + wgpu)
+
+- Chuyển toàn bộ ứng dụng desktop sang Rust thuần (`eframe/egui 0.37` + `wgpu` DX12/Vulkan); xóa hoàn toàn Tauri, React, TypeScript, WebView2, Node/pnpm và các script `.mjs`; chuyển CI sang `cargo xtask check/build/smoke` và nâng phiên bản lên `3.0.0`.
+- Bổ sung zoom lăn chuột rời rạc `1,15×`, phóng to ảnh mượt `TextureFilter::Linear` (như X-AnyLabeling), vẽ box liên tiếp không đổi nhầm class box cũ và chức năng xóa lớp dự án (`delete_project_class`).
+
+- Bổ sung công cụ tạo dự án 100.000 ảnh tổng hợp bằng hard link (`engine-rs/examples/make_big_project.rs`) và ghi số gốc RAM/khởi động app Tauri cũ (N0).
+- Dựng Cargo workspace (`engine-rs`, `app`, `xtask`) và khung ứng dụng desktop Rust thuần `app/` dùng `eframe 0.37` + `egui 0.37` + `wgpu` (ưu tiên DX12, fallback Vulkan), nhúng font Inter (OFL) + bộ icon Lucide (ISC), bảng màu tối theo `DESIGN.md`, bố cục 3 tab với thanh kéo và trang mẫu giao diện `F12` (N1).
+- Xây lớp backend `app/src/backend/`: chạy lệnh ngắn in-process trên thread pool 3 luồng, hàng đợi ghi tuần tự FIFO cho `.ffproj`/phiên, worker subprocess `frameforge-engine.exe` cho 3 lệnh dài có hủy và `CREATE_NO_WINDOW`, cùng kiểm tra nền `health` + GPU DirectML trên toolbar (N2).
+- Hoàn thiện quản lý dự án/phiên trong app Rust thuần (`app/src/state/`): lưu tùy chọn tại `<AppData>/ui-prefs.json` (nhớ 8 dự án gần nhất, kích thước chia cột, tỷ lệ phóng), phím tắt `Ctrl+N`/`O`/`S`, tự tìm ảnh bị di chuyển (`relocate_images`), kéo thả `.ffproj`/thư mục ảnh, luồng Nhập ảnh tự tạo `.ffproj` khi workspace trống, khóa đóng cửa sổ khi còn thay đổi chưa lưu và tự khôi phục/lưu phiên nền (N3).
+- Hoàn thiện tab Gán nhãn Rust thuần (`app/src/textures.rs`, `app/src/ui/label/`): giải mã PNG/ảnh trực tiếp ra texture GPU (không base64, LRU 3 ảnh + prefetch trước/sau, bộ lọc `Nearest`/`Linear` phần cứng), danh sách ảnh ảo hóa 49 px cho 100.000+ ảnh, vẽ/sửa/8 tay nắm/xoay vòng box trùng, undo/redo, phím tắt đầy đủ + hộp `?`, quản lý lớp, xóa vào Thùng rác, nhập model `.onnx` và chạy gợi ý AI đơn/batch qua worker subprocess (N4).
+- Hoàn thiện tab Trích xuất Rust thuần (`app/src/ui/extract/`): giải mã frame xem trước và thumbnail trực tiếp sang texture GPU (LRU 600 thumbnail dùng chung `thumb-cache`, bỏ base64), overlay Cắt tâm/Lưới đúng tọa độ nguồn, timeline + phím `Space`/`←`/`→` + `Từ đây`/`Đến đây`, worker `extract_frames` có tiến độ/hủy/xác nhận ghi đè, gallery ảo hóa và mở thư mục trong Explorer (N5).
+- Hoàn thiện tab Dataset Rust thuần (`app/src/ui/dataset.rs`): tự kiểm tra `validate_dataset` debounce 250 ms, preset chia tập và ảnh trống, chip class bắt buộc, mục Nâng cao và cảnh báo gập gọn, liên kết mục `Không xuất` nhảy thẳng sang bộ lọc tab Gán nhãn, nhớ thư mục xuất theo dự án trong `ui-prefs.json`, xuất YOLO, mở Explorer và sao chép đường dẫn (N6).
+- Hoàn thiện công cụ `cargo xtask` (`check`, `build`, `smoke`) và chế độ worker tách tiến trình `frameforge.exe --engine-worker`, đóng gói thư mục portable 2 tệp (`frameforge.exe` + `DirectML.dll`, 61,11 MiB) với RAM tab Trích xuất ~229 MB trên 4.215 ảnh (-75% so với Tauri cũ) (chuẩn bị N7).
+
 ## Chưa phát hành — Engine Rust
 
+- Gỡ tab Lọc ảnh (quét ảnh trùng/mờ trong dự án); thanh bước còn 1 Trích xuất → 2 Gán nhãn → 3 Dataset. Gộp ảnh gần giống và bỏ ảnh mờ khi trích xuất video vẫn giữ.
 - Nhập thư mục ảnh vào dự án mới tạo giờ hiện ảnh ngay trong tab Gán nhãn; trước đó khung ảnh trống cho tới khi mở lại app.
 - Khi chưa có dự án, bấm Nhập ảnh chọn thư mục ảnh trước rồi tự tạo dự án `<tên thư mục>.ffproj` trong thư mục đó (mở lại nếu đã có), không hỏi lưu dự án trước.
 - Độ nét và so ảnh trùng dùng đúng công thức ảnh xám của OpenCV như bản cũ.

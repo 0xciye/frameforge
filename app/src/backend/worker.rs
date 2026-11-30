@@ -147,7 +147,6 @@ pub fn locate_engine_exe() -> Result<PathBuf, String> {
     for candidate in [
         "target/release/frameforge-engine.exe",
         "target/debug/frameforge-engine.exe",
-        "engine/dist/frameforge-engine/frameforge-engine.exe",
     ] {
         let p = PathBuf::from(candidate);
         if p.is_file() {

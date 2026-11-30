@@ -14,39 +14,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-
-      - name: Install Rust stable and rustfmt
+      - name: Install Rust stable, rustfmt and clippy
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
 
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Format, lint and run workspace tests
+        run: cargo xtask check
 
-      - name: Build frontend
-        run: pnpm build
+      - name: Build portable Windows folder
+        run: cargo xtask build
 
-      - name: Run frontend unit tests
-        run: pnpm test:ui
-
-      - name: Check Rust formatting
-        run: |
-          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-          cargo fmt --manifest-path engine-rs/Cargo.toml --all -- --check
-
-      - name: Run Rust engine tests
-        run: cargo test --manifest-path engine-rs/Cargo.toml --locked
-
-      - name: Compile and test Tauri application
-        run: pnpm test:rust
-
-      # build_engine.mjs builds engine-rs in release, stages it in engine/dist and smoke-tests it.
-      - name: Build portable Windows app
-        run: pnpm build:portable
+      - name: Smoke-check portable binary
+        env:
+          FRAMEFORGE_ALLOW_NO_GPU: "1"
+        run: cargo xtask smoke

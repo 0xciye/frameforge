@@ -2,17 +2,17 @@
 
 <div align="center">
   <p><strong>Tạo dataset object detection từ video và ảnh — chạy cục bộ trên máy.</strong></p>
-  <p>Tauri 2 · React · TypeScript · Rust · ONNX Runtime · YOLO</p>
+  <p>Rust · egui + wgpu (DX12/Vulkan) · ONNX Runtime DirectML · YOLO</p>
 </div>
 
-FrameForge tạo dataset object detection bằng một pipeline duy nhất: **nhập model → nhập ảnh/video → model gắn nhãn → người dùng duyệt/gán lại → lưu dataset**. FrameForge không huấn luyện hay đánh giá model. Bản portable mở trực tiếp cửa sổ FrameForge với giao diện được đóng gói bên trong app; không cần mở trình duyệt hoặc chạy server localhost.
+FrameForge là ứng dụng desktop Rust thuần tạo dataset object detection bằng một pipeline duy nhất: **nhập model → nhập ảnh/video → model gắn nhãn → người dùng duyệt/gán lại → lưu dataset**. FrameForge không huấn luyện hay đánh giá model. Bản portable mở trực tiếp cửa sổ FrameForge vẽ bằng GPU; không dùng WebView2, trình duyệt, Node hay Python.
 
 ## Quy trình chính
 
 | Bước | Khả năng |
 |---|---|
 | 1. Nhập model | Trong tab Gán nhãn (kể cả khi chưa có ảnh), “Nhập model .onnx” nhập model object detection xuất từ Ultralytics (YOLOv8, YOLO11, YOLO26 hoặc kiến trúc tùy biến); FrameForge đọc class, cỡ ảnh và dạng đầu ra từ metadata, kiểm tra checksum. Dự án chưa có nhãn có thể dùng class của model. |
-| 2. Nhập ảnh/video | Tab Trích xuất: preview frame thật, Exact Center Crop theo pixel, lọc ảnh mờ và gộp frame gần giống (giữ ảnh nét nhất). Tab Lọc ảnh: dọn ảnh trùng/mờ đã có trong dự án. |
+| 2. Nhập ảnh/video | Tab Trích xuất: preview frame thật, Exact Center Crop theo pixel, lọc ảnh mờ và gộp frame gần giống (giữ ảnh nét nhất). |
 | 3. Model gắn nhãn | Nút **Auto label** mở tab Gán nhãn; chọn ngưỡng confidence (mặc định 35%) rồi chạy gợi ý cho ảnh hiện tại hoặc cả project. Box AI ở trạng thái chờ duyệt. |
 | 4. Duyệt/gán lại | Duyệt hoặc loại từng gợi ý hoặc tất cả gợi ý của ảnh, vẽ/sửa box thủ công, xác nhận ảnh trống. Nút **Nhập ảnh** trên toolbar thêm một hoặc nhiều thư mục ảnh có sẵn (quét cả thư mục con) vào dự án đã lưu, ảnh dùng tại chỗ; ảnh đã có JSON vào dự án cùng nhãn của nó. Chỉ khi có JSON của công cụ khác app mới hỏi đánh dấu ảnh có box là đã review. Nhãn lưu trong file JSON LabelMe/X-AnyLabeling cạnh từng ảnh (`anh.png` → `anh.json`, user request 2026-10-25); `.ffproj` chỉ giữ danh sách ảnh, cài đặt và bản sao nhãn để truy vấn nhanh. FrameForge ghi JSON sau mỗi thay đổi nhãn và đọc lại khi mở dự án, kiểm tra hoặc xuất dataset, chạy auto label; file bị sửa bên ngoài (so SHA-256 với lần ghi/đọc cuối) thắng. `shapes` chỉ chứa nhãn thật (box thủ công, box AI đã duyệt); gợi ý AI chờ duyệt/bị loại, trạng thái review và candidate âm tính nằm trong khóa `frameforge`, `checked` = ảnh đã review. Shape khác loại hoặc nhãn ngoài class dự án được giữ nguyên trong file. Phím tắt class: `1`–`9` theo thứ tự class ID và chữ cái đầu tên class khi không trùng; đang chọn box thì đổi class box đó, không thì chọn class để vẽ box tiếp theo. Danh sách ảnh lọc được theo Tất cả / Chưa xong / Đã review / Có gợi ý AI chờ duyệt / Ảnh trống chờ xác nhận / Có box của từng class; phím `A`/`D` (hoặc PageUp/PageDown) ảnh trước/sau trong danh sách đang lọc, `N` ảnh chưa xong kế tiếp, `Enter` đánh dấu đã review rồi sang ảnh chưa xong kế tiếp, `E` xác nhận ảnh trống, `V` chọn, `W` vẽ lớp gần nhất, `H` ẩn/hiện nhãn box, `Delete`/`Backspace` xóa box, `?` mở bảng phím tắt; toàn app dùng `Ctrl+S`/`Ctrl+O`/`Ctrl+N`; chữ `A`, `D`, `N`, `V`, `W`, `H`, `E` không dùng làm phím class. Trích xuất video không cần chọn thư mục khi dự án đã lưu: mặc định ghi vào `<tên dự án>_frames` cạnh file `.ffproj` (engine tạo thư mục; allowlist Rust nhận thư mục chưa tồn tại nếu thư mục cha có sẵn), vẫn đổi được bằng nút chọn thư mục. |
 | 5. Lưu dataset | Tab Dataset kiểm tra dữ liệu, chia theo video/đoạn và xuất YOLO có provenance cùng negative sampling. |
@@ -20,7 +20,7 @@ FrameForge tạo dataset object detection bằng một pipeline duy nhất: **nh
 ## Giới hạn và hành vi
 
 - **Video và kích thước ảnh đầu ra tối đa 4K UHD 3840×2160.** Chọn **Dùng kích thước nguồn** để giữ nguyên kích thước frame. Exact Center Crop và Crop lưới giữ pixel gốc; PNG mặc định lưu không mất dữ liệu. Bộ lọc độ nét đo trực tiếp trên vùng crop.
-- **Lọc ảnh gần trùng:** ảnh liên tiếp thay đổi ít hơn ngưỡng (mặc định 5% trên thumbnail xám 32×32) được gom nhóm, chỉ giữ ảnh nét nhất; tab Lọc ảnh áp dụng lên ảnh có sẵn, không bao giờ bỏ ảnh đã có nhãn và chỉ chuyển ảnh vào Thùng rác sau khi bạn xác nhận.
+- **Gộp frame gần trùng khi trích xuất:** crop liên tiếp thay đổi ít hơn ngưỡng (mặc định 5% trên thumbnail xám 32×32) được gom nhóm, chỉ ghi crop nét nhất. Không còn tab Lọc ảnh cho ảnh đã có trong dự án (gỡ 2026-11-30); xóa ảnh thừa bằng nút thùng rác trong tab Gán nhãn.
 - **Negative sampling** mặc định nhắm tỷ lệ tối đa 10% trên dataset cuối và cũng bỏ ảnh gần trùng (dHash ≤1).
 - Model `.onnx` được kiểm tra metadata detection, class schema và checksum trước khi dùng; chỉ chạy trên GPU qua DirectML (RX 6600 khoảng 13 ms/ảnh 640 px); không có GPU thì báo lỗi, không chạy CPU. YOLO26 cần xuất ONNX với `end2end=False`. Gợi ý AI cần review trước khi vào dataset.
 - Checkpoint không ghi `imgsz` sẽ đọc `args.yaml` cùng run; nếu cả hai thiếu metadata, dùng mặc định 640 và báo rõ.
@@ -35,39 +35,33 @@ FrameForge chỉ gán box: thủ công, hoặc bằng model YOLO nhập qua “N
 
 ## Bắt đầu
 
-Cần Node.js, pnpm và Rust stable/toolchain desktop; không cần Python (engine viết bằng Rust trong `engine-rs/`). Từ thư mục repository:
+Chỉ cần Rust stable (MSVC trên Windows); không cần Python hay Node.js. Từ thư mục repository:
 
 Windows (PowerShell):
 
 ```powershell
-pnpm install --frozen-lockfile
-pnpm build:engine
-pnpm tauri dev
+cargo run -p frameforge --release
 ```
 
 Engine Rust dùng onnxruntime DirectML qua crate `ort` (tự tải khi build) và giải mã video bằng Media Foundation trên GPU. DirectML đã chạy thật trên RX 6600 của máy này; GPU khác chưa kiểm chứng.
 
 ## Phát triển
 
-```sh
-pnpm test:ui
-pnpm test:engine
-pnpm build
-cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-pnpm check:rust
-pnpm test:rust
-pnpm tauri build
+```powershell
+cargo xtask check
+cargo xtask build
+cargo xtask smoke
 ```
 
-UI dùng React/TypeScript được đóng gói vào `dist` và nạp trực tiếp qua Tauri custom protocol (kể cả khi chạy `pnpm tauri dev`, không có Vite dev server hay localhost). Tauri gọi engine Rust (`engine-rs`) qua JSON-lines. Bản Windows portable nằm tại `src-tauri/target/release/FrameForge/`; mở `frameforge.exe` trong thư mục đó. Xem trạng thái và giới hạn xác minh trong [DEVELOPMENT.md](DEVELOPMENT.md).
+Workspace gồm 3 crate Rust: `app` (giao diện `eframe/egui 0.37` + `wgpu` DX12/Vulkan), `engine-rs` (engine xử lý media, SQLite `.ffproj`, sidecar JSON, dataset và inference ONNX DirectML) và `xtask` (kiểm tra, đóng gói portable, smoke-check). Lệnh ngắn gọi trực tiếp in-process; tác vụ dài có hủy chạy trên tiến trình con `frameforge.exe --engine-worker`. Bản Windows portable nằm tại `target/release/FrameForge/` (2 tệp: `frameforge.exe` và `DirectML.dll`). Xem trạng thái và số đo chi tiết trong [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Trạng thái
 
-Pipeline nhập model, trích xuất media, gợi ý AI, duyệt nhãn và xuất dataset đã được triển khai; các phần huấn luyện, đánh giá model, Champion/Challenger, lineage dataset và Smart Folder Discovery đã được gỡ. Benchmark extraction hiện có dùng fixture H.264 FHD tổng hợp lặp lại: 14.400 crop từ 4 giờ nguồn trong 519 giây, RSS đỉnh khoảng 892 MiB. Chưa click-through toàn pipeline bằng checkpoint YOLO thật. Xem [DEVELOPMENT.md](DEVELOPMENT.md) để biết phạm vi kiểm chứng và giới hạn.
+Pipeline nhập model, trích xuất media, gợi ý AI, duyệt nhãn và xuất dataset đã hoàn thiện đầy đủ trong ứng dụng desktop Rust thuần; các phần huấn luyện, đánh giá model, Champion/Challenger, lineage dataset, tab Lọc ảnh và Smart Folder Discovery đã được gỡ. Xem [DEVELOPMENT.md](DEVELOPMENT.md) để biết số đo thực tế trước/sau, phạm vi kiểm chứng và giới hạn.
 
-## Tình trạng phát hành v1.0
+## Tình trạng phát hành
 
-FrameForge phiên bản `2.0.0`, chỉ hỗ trợ Windows (user request 2026-11-29: đã gỡ macOS). Engine viết bằng Rust, không cần Python: thư mục portable 51,2 MB (bản 2.0.0 cũ dùng Python là 239 MB). Bản portable mới đã build, mở được và đóng sạch; inference DirectML trên RX 6600 cho kết quả giống bản Python. Kiểm tra máy sạch, click-through inference với model/dataset thật và soak video thực vẫn là cổng phát hành. Xem [DEVELOPMENT.md](DEVELOPMENT.md).
+FrameForge phiên bản `3.0.0` (2026-11-30), chỉ hỗ trợ Windows. Toàn bộ giao diện và engine viết bằng Rust thuần, không cần WebView2, Node hay Python: thư mục portable 2 tệp **61,11 MiB** (`frameforge.exe` + `DirectML.dll`), RAM khi mở 4.215 ảnh ở tab Trích xuất khoảng **229 MB** (giảm ~75% so với bản Tauri cũ 907–934 MB), 1 tiến trình, CPU rảnh 0,00 s. Kiểm tra máy sạch và soak video thực nhiều codec vẫn là giới hạn chưa kiểm chứng. Xem [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Giấy phép
 
@@ -76,3 +70,8 @@ Mã nguồn FrameForge được cấp phép theo GNU AGPL phiên bản 3 trở l
 ## Tài liệu
 
 [Phạm vi sản phẩm](PRODUCT.md) · [Thiết kế](DESIGN.md) · [Trạng thái phát triển](DEVELOPMENT.md) · [Hướng dẫn agent](AGENTS.md)
+
+
+## Model VALORANT đã chuyển tương thích — 2026-11-30
+
+Đã tạo riêng `VALORANT_HEAVY_640_FP16_FRAMEFORGE.onnx` cạnh model gốc trong `sysx_revamp/src/models/onnx`, không đưa model vào Git. Bỏ hậu xử lý end2end không tương thích DirectML, đổi box sang xywh và xuất thô `[1,9,33600]`; giữ nguyên 184 tensor trọng số/bias và 5 class. Engine Rust release và engine portable hiện có đều nhập và chạy 20 ảnh thật qua DirectML ở confidence 35%, trả 30 box. Chưa click-through UI hoặc so sánh chất lượng với đầu ra end2end gốc.

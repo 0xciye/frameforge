@@ -1,6 +1,5 @@
 [workspace]
 members = ["engine-rs", "app", "xtask"]
-exclude = ["src-tauri"]
 resolver = "3"
 
 [profile.release]

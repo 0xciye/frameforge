@@ -4,40 +4,26 @@
 
 | Khả năng | Trạng thái | Ghi chú |
 |---|---|---|
-| Tauri 2 + React/TypeScript workspace | IMPLEMENTED | Giao diện tiếng Việt theo ảnh tham chiếu |
-| Phạm vi pipeline | IMPLEMENTED | Chỉ còn nhập model → nhập ảnh/video → model gắn nhãn → người dùng duyệt/gán lại → lưu dataset. Training, fine-tune, evaluation, Champion/Challenger, lineage/replay dataset, Smart Folder Discovery và ONNX inspect đã gỡ khỏi UI, Tauri allowlist và engine. |
-| Windows portable không phụ thuộc localhost | TESTED_WINDOWS_LOCAL | `pnpm build:portable` build app với Tauri custom protocol, bundle frontend và engine; mở executable thành cửa sổ `FrameForge`, không có server nghe cổng 1420. Chưa kiểm tra trên máy sạch hoặc GPU/DirectML. |
-| Python JSON-lines IPC | TESTED_WINDOWS_LOCAL | Cửa sổ Tauri dev trên Windows báo engine sẵn sàng (2026-11-18); `test_commands.py` kiểm tra giao thức JSON-lines và tập command khớp với allowlist Rust |
-| Nhập media, metadata, preview, timeline | TESTED_ENGINE | Dialog, kéo thả, OpenCV đọc ảnh/video thật; video tối đa 3840×2160 (fixture 4K đọc và trích đúng pixel trên Windows); seek bằng tác vụ nền. Chưa click-through lại UI trên Windows sau rework |
-| Exact Center Crop, preview overlay | IMPLEMENTED | Preview dùng frame nguồn và vẽ khung cam liền nét theo pixel nguồn; engine test kiểm tra tọa độ crop. Chưa kiểm tra overlay bằng mắt trên Windows |
-| Trích frame, lọc crop, letterbox/grid, JPG/PNG | TESTED_ENGINE | Fixture video; blur và độ khác biệt tính trên crop nguồn; crop liên tiếp gần giống gộp nhóm, chỉ ghi crop nét nhất (`test_cleanup.py`). |
-| Tab Lọc ảnh (`find_similar_images`) | TESTED_WINDOWS_LOCAL | Nhóm ảnh liên tiếp, giữ ảnh nét nhất, bảo vệ ảnh có nhãn/đã review, liệt kê ảnh mờ. Đã quét và đổi Giữ/Bỏ trong bản debug Windows với dự án mẫu; chưa thử chuyển ảnh vào Thùng rác từ UI. |
-| Dự án SQLite `.ffproj` | TESTED_ENGINE | Create/save/load; schema v1/v2/v3 migrate lên v4 khi ghi; annotation và negative candidate AI lưu provenance/fingerprint; autosave bảo toàn provenance |
-| Migration ngưỡng dHash project/session | TESTED_ENGINE | Giá trị legacy 5 chuyển về 1 một lần; version marker giữ lựa chọn mới; `extraction_settings` của ảnh không đổi |
-| Inference ONNX (`onnx_detector.py`) | TESTED_WINDOWS_LOCAL | onnxruntime-directml: letterbox như Ultralytics, đầu ra end2end `[1,N,6]` và thô `[1,4+nc,A]` (NMS theo class), đổi box về pixel ảnh gốc; confidence lọc `>=` (mặc định 35%), bỏ box sát biên crop. Test với model ONNX tí hon có đầu ra cố định (`test_onnx_detector.py`). Model thật `VALORANT_HEAVY_640_FP16.onnx` (kiến trúc `yc`, 5 class, end2end) nạp và chạy được: DirectML trên RX 6600 khoảng 12,8 ms/ảnh 640 px. Chỉ chạy GPU, tắt fallback CPU (2026-11-29). YOLO26 train thật bằng `yolo-train` trên dataset mẫu, xuất `best_320.onnx` (`end2end=False`), chạy qua engine đóng gói trên 20 ảnh val (40 object): YOLO26n fine-tune khớp 39/40 (IoU ≥ 0,5, mean IoU 0,91, 0 box thừa), YOLO26s 5 epoch khớp 35/40 (mean IoU 0,76, 6 box thừa). Bản `end2end=True` bị từ chối vì có node DirectML không chạy. |
-| Auto-label ảnh hiện tại, batch project và candidate negative | IMPLEMENTED_UNVERIFIED | Nút Auto label trên toolbar mở tab Gán nhãn; inference ảnh hiện tại/batch project, progress, review và candidate negative dùng engine thật. Engine test batch nhiều chunk, fingerprint recheck và export; box sát biên không tạo negative. Chưa click-through inference với checkpoint YOLO thật. |
-| Gán nhãn thủ công | IMPLEMENTED | Khai báo lớp theo dự án, thêm lớp với ID ổn định, vẽ/sửa/di chuyển/resize/xóa box; undo/redo, review, autosave SQLite; lưu dự án trước khi chỉnh sửa |
-| Dataset validation, negative sampling, grouped splits và YOLO export | TESTED_ENGINE | Negative sampling theo seed (mặc định 10%, 0–100%), loại ảnh gần như trùng bằng dHash ≤1; export loại box/candidate AI đang chờ hoặc bị loại |
-| Nhập model `.onnx` | TESTED_ENGINE | Nút “Nhập model .onnx” trong tab Gán nhãn, không hỏi xác nhận tin cậy (ONNX không chạy mã). Giới hạn 2 GiB, sao chép riêng và xác minh checksum, đọc metadata `task`/`names`/`description`/`end2end`, shape đầu vào cố định; bản ghi `.pt` cũ không còn dùng được. |
-| Khôi phục phiên làm việc | TESTED_WINDOWS_LOCAL | Snapshot riêng tư lưu project và trạng thái workspace; frontend tự lưu sau debounce, tự khôi phục không hiện hộp thoại. Sửa mojibake tên project trong snapshot legacy, không ghi vào `.ffproj` gốc. Nếu dự án gốc mất hoặc checksum đổi, snapshot mở thành dự án chưa lưu. Regression test và portable app mới pass; snapshot local đã được phục hồi tên chính xác khi mở app. |
-| Windows 10/11, DirectML, RX 6600, đóng gói | TESTED_WINDOWS_LOCAL | Portable folder vừa build và mở được trên máy Windows phát triển này; UI chạy không cần localhost. Chưa kiểm tra Windows máy sạch, DirectML hoặc RX 6600. CI run `38723939528` cũng build/smoke-check thành công trên runner. |
-| CI frontend/engine/Rust | PASSED_GITHUB_ACTIONS | CI chỉ chạy `windows-latest`: test UI/engine/Rust, build portable, smoke-check engine; đã bỏ macOS và Ubuntu (2026-11-29), cấu hình mới chưa có run nào. Run cũ `38723939528` pass trên Ubuntu, macOS, Windows. CI không xác nhận GPU/DirectML hoặc cài đặt trên máy người dùng. |
-| Đóng gói Windows portable folder | BUILT_WINDOWS_CI | Workflow CI dựng thư mục `FrameForge` gồm app executable và engine runtime, không dùng installer; cần xác minh artifact CI mới và cài/chạy click-through trên máy Windows thật. |
-| Python runtime và dependencies trong app portable | TESTED_WINDOWS_LOCAL | PyInstaller gom OpenCV và onnxruntime, loại PyTorch/Ultralytics. Engine 234 MB (trước 922 MB với PyTorch CPU); thư mục portable `src-tauri\target\release\FrameForge` tổng 239 MB (`frameforge.exe` + engine). Smoke-check trong bản đóng gói chạy inference bằng DirectML và ra đúng box; model thật chạy 20 ảnh trong 2,49 s tính cả khởi động engine. |
-| Ký executable Windows | NOT_REQUIRED | Chưa ký; không phải điều kiện phát hành vì chỉ dùng trên máy phát triển này |
+| Ứng dụng desktop Rust thuần (`eframe/egui 0.37 + wgpu`) | TESTED_WINDOWS_LOCAL | Giao diện tiếng Việt vẽ trực tiếp bằng GPU (DX12 ưu tiên, fallback Vulkan, không OpenGL), nhúng Inter v4.1 + Lucide; 3 tab (1 Trích xuất · 2 Gán nhãn · 3 Dataset); gỡ hoàn toàn Tauri/React/WebView2/Node (2026-11-30). |
+| Phạm vi pipeline | IMPLEMENTED | Chỉ còn nhập model → nhập ảnh/video → model gắn nhãn → người dùng duyệt/gán lại → lưu dataset. Training, fine-tune, evaluation, Champion/Challenger, lineage/replay dataset, tab Lọc ảnh và Smart Folder Discovery đã gỡ. |
+| Windows portable Rust thuần (`cargo xtask build`) | TESTED_WINDOWS_LOCAL | Thư mục `target/release/FrameForge/` gồm đúng 2 tệp (`frameforge.exe` + `DirectML.dll`, ~61,1 MiB); không cần WebView2, Node hay Python; `cargo xtask smoke` xác nhận `health=ok` + GPU DirectML trên RX 6600. Chưa kiểm chứng máy sạch. |
+| Backend in-process & worker tách tiến trình | TESTED_WINDOWS_LOCAL | Lệnh ngắn gọi trực tiếp thư viện `frameforge-engine` trên thread pool 3 luồng + hàng đợi ghi tuần tự FIFO; 3 lệnh dài có hủy chạy trên tiến trình con `frameforge.exe --engine-worker` (`CREATE_NO_WINDOW`, `cancel_file`, giới hạn stderr 256 KiB). |
+| Nhập media, metadata, preview, timeline | TESTED_WINDOWS_LOCAL | Dialog native (`rfd`), kéo thả, Windows Media Foundation D3D11 + `image`/`zune-png` giải mã trực tiếp sang texture GPU (không base64); video tối đa 3840×2160; seek chạy luồng nền bỏ request cũ. |
+| Exact Center Crop, preview overlay | TESTED_WINDOWS_LOCAL | Preview hiển thị frame nguồn thật trên texture GPU và vẽ khung cam liền nét (hoặc lưới mảnh) đúng pixel nguồn; đã kiểm chứng trên ảnh chụp bản portable và unit test `grid.rs`. |
+| Trích frame, lọc crop, letterbox/grid, JPG/PNG | TESTED_ENGINE | Blur và độ khác biệt (`gray_pixel` khớp OpenCV) tính trên crop nguồn; crop liên tiếp gần giống gộp nhóm, chỉ ghi crop nét nhất; worker `extract_frames` có tiến độ, hủy và xác nhận ghi đè. |
+| Dự án SQLite `.ffproj` & sidecar JSON | TESTED_ENGINE | Create/save/load; schema v1/v2/v3 migrate lên v4 khi ghi; đồng bộ 2 chiều với JSON LabelMe cạnh ảnh (`sidecar.rs`); annotation và negative candidate AI lưu provenance/fingerprint. |
+| Inference ONNX GPU-only (`onnx_detector.rs`) | TESTED_WINDOWS_LOCAL | `ort` DirectML: chỉ chạy GPU (`disable_cpu_ep_fallback=1`), delay-load `DirectML.dll`, letterbox như Ultralytics, đầu ra thô NMS IoU 0,7; mặc định confidence 35%. Đã chạy thật trên RX 6600 với YOLO26n/s và `VALORANT_HEAVY_640_FP16_FRAMEFORGE.onnx`. |
+| Auto-label, Gán nhãn thủ công & lớp dự án | TESTED_WINDOWS_LOCAL | Texture GPU mượt (`TextureFilter::Linear` theo X-AnyLabeling), zoom lăn chuột `1,15×`, vẽ box liên tiếp, 8 tay nắm, undo/redo giữ tombstone `rejected`, thêm & xóa lớp (`delete_project_class`), xóa ảnh vào Thùng rác (`Shift+Delete`), duyệt/loại AI và xác nhận ảnh trống (`Enter`/`E`). Người dùng đã chạy thử trực tiếp trên dự án `valorant` (4.215 ảnh). |
+| Dataset validation, negative sampling & YOLO export | TESTED_WINDOWS_LOCAL | Tự chạy `validate_dataset` debounce 250 ms, đối chiếu khớp 100% `data.yaml` + YOLO `.txt` + sidecar `.json` giữa `frameforge.exe --engine-worker` và `frameforge-engine.exe`; negative sampling theo seed + dHash ≤1; mục `Không xuất` nhảy thẳng sang bộ lọc tab Gán nhãn. |
+| Khôi phục phiên & tùy chọn cục bộ | TESTED_WINDOWS_LOCAL | Snapshot phiên tự lưu/khôi phục qua hàng đợi FIFO (`light` khi dự án đã lưu không đổi); tùy chọn UI (`ui-prefs.json` ghi nguyên tử trong App Data thay cho `localStorage`). |
+| CI GitHub Actions (`windows-latest`) | IMPLEMENTED | Chuyển sang Rust thuần: `cargo xtask check`, `cargo xtask build`, `FRAMEFORGE_ALLOW_NO_GPU=1 cargo xtask smoke`; cấu hình mới chưa có run trên GitHub Actions. |
+| Ký executable Windows | NOT_REQUIRED | Chưa ký; chỉ nhắm chạy trên máy Windows phát triển này. |
 
-Thứ tự tiếp theo: dùng checkpoint YOLO detection thật (YOLOv8, YOLO11 hoặc YOLO26) đã nhập để click-through toàn pipeline nhập model → trích xuất → inference → duyệt/gán lại → xuất dataset trên app đóng gói; build lại portable app khi thay đổi runtime engine. Sau đó tiếp tục Windows validation. Video đầu vào tối đa 4K UHD (3840×2160); video vượt giới hạn bị từ chối.
+Thứ tự tiếp theo: tiếp tục sử dụng thực tế bản portable `3.0.0`, bổ sung soak test video 4K nhiều codec nếu cần và kiểm chứng trên máy sạch khi muốn phân phối rộng.
 
-## Cổng phát hành v1.0
+## Trạng thái phát hành 3.0.0
 
-**Trạng thái: phiên bản `2.0.0` (2026-11-29); chỉ nhắm chạy trên máy Windows phát triển này.** Windows portable từng mở được trên máy phát triển hiện tại, nhưng máy sạch và GPU/DirectML chưa xác minh. Trước khi gắn tag hoặc phát hành `2.0.0`, cần đóng các cổng sau:
-
-- Xác minh Windows portable folder trên máy Windows sạch và làm click-through inference bằng model/dataset thật. DirectML/RX 6600 vẫn cần kiểm chứng riêng trên phần cứng đích.
-- Nhận CI xanh mới cho thay đổi hiện tại; cấu hình ký Windows portable executable trước khi phân phối tải xuống công khai.
-- Click-through nhập model/inference/review/export bằng checkpoint YOLO thật; không dùng fixture để kết luận chất lượng model.
-- Chạy soak extraction bằng video FHD thực, nhiều codec/nội dung và thời lượng dài hơn batch fixture tổng hợp đã ghi ở trên.
-
-Thay đổi trong lượt rà soát này: nhập checkpoint `.pt` bằng bản sao riêng đã xác minh trước khi nạp, kiểm tra lại sau khi nạp và giới hạn đọc/sao chép 2 GiB; Rust chỉ giữ tối đa 256 KiB stderr cho mỗi request nhưng vẫn drain pipe. Sửa Windows để ghi hash label trên đúng byte UTF-8 và dùng đường dẫn Unicode khi đọc/ghi ảnh. Runtime PyInstaller được bundle cho app portable, workflow CI chuyển từ build MSI sang thư mục portable Windows. Nút Auto label mở tab Gán nhãn để dùng inference thật. Frontend build, 110 engine tests, Rust fmt/check đều pass ở lượt đó. Windows máy sạch, checkpoint thật và soak footage thật vẫn là cổng mở.
+**Phiên bản `3.0.0` (2026-11-30): ứng dụng desktop Rust thuần (`egui + wgpu`), chỉ hỗ trợ Windows.** Đã gỡ hoàn toàn Tauri, React, TypeScript, WebView2, Node/pnpm và Python. Các giới hạn chưa kiểm chứng còn lại: máy Windows sạch, GPU ngoài RX 6600, và soak test nhiều giờ video thực đa codec.
 
 ## Đo hiệu năng media
 
@@ -45,7 +31,121 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
 
 Đây là một lượt chạy khoảng 8,7 phút với nội dung tổng hợp lặp lại và một codec. Kết quả xác nhận batch dài theo thời lượng nguồn; chưa xác nhận soak nhiều giờ theo thời gian thực, video người dùng, nội dung đa dạng hoặc codec khác. Đây là media extraction benchmark, không phải model deployment benchmark.
 
+## Nhật ký chuyển sang app desktop Rust thuần (egui + wgpu, 2026-11-30)
+
+### N0 — Số gốc app Tauri cũ và công cụ tạo dự án 100.000 ảnh tổng hợp
+
+- **Môi trường đo:** Windows 11, CPU i3-12100F (4 nhân, 8 luồng), RAM 15,9 GB, GPU RX 6600 8 GB.
+- **Đo app Tauri cũ** (`src-tauri\target\release\FrameForge\frameforge.exe`, `measure_app.ps1`, 3 lượt liên tiếp, mở sẵn dự án `valorant` 4.215 ảnh):
+  - Lượt 1: `window=126 ms`, Working Set **934 MB**, Private **769 MB**, CPU rảnh 5 s: `0,00 s`
+  - Lượt 2: `window=38 ms`, Working Set **907 MB**, Private **748 MB**, CPU rảnh 5 s: `0,02 s`
+  - Lượt 3: `window=35 ms`, Working Set **907 MB**, Private **748 MB**, CPU rảnh 5 s: `0,02 s`
+  - Cây tiến trình: `frameforge×1`, `frameforge-engine×1`, `msedgewebview2×6`, `conhost×1`.
+  - Frame time trong WebView (zoom/pan 4K + 300 box, chuyển ảnh A/D, cuộn 100.000 dòng): chưa đo.
+- **Công cụ tổng hợp 100.000 ảnh (`engine-rs/examples/make_big_project.rs`):** tạo 100 ảnh mẫu 640×640 PNG trong thư mục tạm rồi `std::fs::hard_link` thành 100.000 ảnh (chia nhóm 1.000 link/mẫu để đúng giới hạn 1.023 hard link của NTFS), tạo `.ffproj` qua `create_project` + `import_images`, đặt `FRAMEFORGE_APP_DATA` trong thư mục tạm.
+  - Chạy thật `--count 100000 --cleanup`: **100.000 ảnh** trong **18,90 s** (`hard_link`: 16,63 s, `import_images`: **2,21 s**), kích thước `.ffproj`: **45,62 MB**.
+
+### N1 — Workspace Cargo, khung app Rust thuần (`egui + eframe + wgpu`) và trang mẫu giao diện
+
+- **Workspace & crate:** Tạo Cargo workspace ở gốc (`Cargo.toml`: `engine-rs`, `app`, `xtask`; `exclude = ["src-tauri"]`), `.cargo/config.toml` (`cargo xtask`), cập nhật `scripts/build_engine.mjs` để nhận cả `target/release` của workspace (app Tauri cũ vẫn build/test bình thường).
+- **Phiên bản crate đã chọn (`Cargo.lock`):** `eframe 0.37.0` (bật `wgpu`, `accesskit`, `clipboard`, `persistence`; tắt `glow`), `egui 0.37.0`, `egui-wgpu 0.37.0`, `wgpu 30.0.2`, `rfd 0.18.0`, `image 0.25.10`, `winresource 0.1.34`.
+- **Renderer GPU:** `wgpu` ưu tiên DirectX 12 trên GPU rời (`native_adapter_selector`), tự fallback sang Vulkan nếu không có DX12 (không dùng OpenGL); báo lỗi tiếng Việt qua `rfd::MessageDialog` nếu không khởi tạo được adapter. Chạy thật trên máy phát triển xác nhận `wgpu Dx12 · AMD Radeon RX 6600`.
+- **Font, icon & theme:** Nhúng Inter v4.1 (OFL: Regular, Medium, SemiBold) và `lucide.ttf` (ISC, 51 icon trong `app/assets/icons/lucide.rs`); bảng màu khớp token `src/App.css`, tỷ lệ giao diện mặc định `1.12` (`Ctrl+=`/`Ctrl+-`/`Ctrl+0`), thanh cuộn/focus ring/nút/slider/công tắc tùy biến trong `app/src/ui/widgets.rs`. 3 unit test trong `app/src/theme.rs` xác minh tỷ lệ tương phản WCAG AA `>= 4,5:1`, đủ glyph tiếng Việt `ạ ả ấ ầ ẩ ẫ ậ ư ơ đ Ư Ơ Đ` trong cả 3 độ đậm Inter và đủ icon cốt lõi trong `lucide.ttf`.
+- **Bố cục & trang mẫu F12:** Toolbar 52 px (hiện `CARGO_PKG_VERSION`, 3 thanh logo xanh, trạng thái `Chờ nối engine`), thanh bước 42 px (`1 Trích xuất · 2 Gán nhãn · 3 Dataset`), thanh trạng thái 28 px, 3 tab rỗng đúng kích thước cùng các thanh kéo chia cột/hàng hoạt động, và trang mẫu giao diện (bản debug, phím `F12`).
+- **Đo sơ bộ khung rỗng N1** (`target\release\frameforge.exe`, 14,0 MiB, `measure_app.ps1`, 2 lượt, chưa nạp dự án):
+  - Lượt 1: `window=226 ms`, Working Set **216 MB**, Private **356 MB**, CPU rảnh 5 s: **0,00 s**, 1 tiến trình `frameforge×1`.
+  - Lượt 2: `window=25 ms`, Working Set **199 MB**, Private **348 MB**, CPU rảnh 5 s: **0,00 s**, 1 tiến trình `frameforge×1`.
+- **Chưa kiểm chứng trực tiếp:** gõ tiếng Việt Telex bằng Unikey/EVKey và dán chuỗi có dấu trực tiếp trong cửa sổ (chờ người dùng duyệt N1 và thử gõ trong trang mẫu `F12`).
+
+### N2 — Lớp backend in-process, hàng đợi ghi tuần tự và worker subprocess (`app/src/backend/`)
+
+- **Thay đổi:**
+  - `app/src/backend/mod.rs`: kết nối trực tiếp `frameforge-engine` dạng thư viện cho lệnh ngắn trên thread pool 3 luồng (`run_short`) và 1 luồng ghi tuần tự FIFO (`run_write`) cho mọi lệnh sửa `.ffproj`/snapshot phiên; trả sự kiện qua `crossbeam_channel` kèm `ctx.request_repaint()`.
+  - `app/src/backend/worker.rs`: quản lý tiến trình `frameforge-engine.exe` riêng cho 3 lệnh dài có thể hủy (`extract_frames`, `predict_crops`, `auto_label_project`), cờ `CREATE_NO_WINDOW`, hủy bằng `cancel_file` / kill, đọc `stderr` giới hạn 256 KiB.
+  - `app/src/backend/security.rs`: giữ các luật bảo mật thật (`canonical_allowed_directory` dùng `dunce::canonicalize`, kiểm tra đuôi `.onnx`/`.ffproj`, giới hạn 10.000 đường dẫn).
+  - `app/build.rs`: delay-load `DirectML.dll` cho `frameforge.exe`.
+  - `app/src/main.rs` & `toolbar.rs`: chạy nền `health` và `inference_capabilities` lúc khởi động, hiển thị trạng thái engine và GPU DirectML thật trên toolbar.
+- **Kiểm thử:** Thêm 6 unit test mới (FIFO hàng đợi ghi, lỗi engine tiếng Việt, `health` + `inference_capabilities` in-process, giới hạn `stderr` 256 KiB, `open_directory` ngoài thư mục cho phép, kiểm tra đuôi/giới hạn đường dẫn). Tổng test `frameforge`: **9 passed**.
+
+### N3 — Quản lý dự án, phiên khôi phục, tùy chọn người dùng và kéo thả (`app/src/state/`, `main.rs`)
+
+- **Thay đổi:**
+  - `app/src/state/project.rs`: cấu trúc kiểu hóa `ProjectState`, `ProjectImage`, `Annotation`, `NegativeCandidate`, `InferenceAttempt`, `MediaSource`; định dạng số tiếng Việt (`4.215`), rút gọn đường dẫn giữa và quy tắc tự tạo `<thư mục>\<tên thư mục>.ffproj`.
+  - `app/src/state/prefs.rs`: lưu/đọc nguyên tử `<AppData>/ui-prefs.json` thay cho `localStorage` (tối đa 8 dự án gần nhất, ảnh cuối mỗi dự án, thư mục xuất mỗi dự án, kích thước splitter, trạng thái bảng AI, `ui_scale`).
+  - `app/src/state/session.rs`: `SessionSnapshot` và debounce `save_session` thích ứng theo số ảnh (`900 / 2.500 / 5.000 ms`, hạn chờ tối đa `15 s`), dùng chế độ `light` khi dự án đã lưu không đổi.
+  - `app/src/ui/toolbar.rs` & `steps.rs`: nút Mới/Mở/Lưu/Nhập ảnh thật, menu popup 8 dự án gần nhất, dấu chưa lưu (`•`), badge số ảnh thật trên thanh bước (`còn N` / tổng số đã review).
+  - `app/src/main.rs`: phím tắt `Ctrl+N`/`Ctrl+O`/`Ctrl+S`, đối số `--project <đường dẫn>`, `relocate_images` khi mở dự án thiếu ảnh, luồng Nhập ảnh cho workspace trống tự tạo/mở `<thư mục>\<tên>.ffproj` và hỏi đánh dấu `Đã review` khi có JSON cạnh ảnh rồi nạp lại bằng `load_project`, lớp phủ kéo thả `.ffproj`/thư mục ảnh, khóa đóng cửa sổ `CancelClose` khi chưa lưu hoặc còn worker đang chạy, khôi phục phiên lúc khởi động.
+- **Kiểm thử:** Thêm 3 unit test mới (`project_folder_auto_path_and_formatting`, `prefs_remember_caps_at_8_and_persists_atomically`, `session_debounce_scales_and_caps_at_15s`). Tổng test `frameforge`: **12 passed**, `engine-rs`: **17 passed**, `clippy --no-deps -D warnings` sạch, `pnpm test:ui` (28), `pnpm build`, `pnpm test:rust` đều pass.
+
+### N4 — Tab Gán nhãn đầy đủ và cache texture GPU (`app/src/textures.rs`, `app/src/ui/label/`)
+
+- **Thay đổi:**
+  - `engine-rs/src/media.rs`: thêm hàm thư viện `decode_rgb_with_fingerprint` đọc tệp 1 lần (vừa tính SHA-256 vừa giải mã PNG bằng `zune-png` SIMD, fallback `image`), bỏ hoàn toàn base64 và nén lại PNG khi nạp ảnh tab Gán nhãn.
+  - `app/src/textures.rs`: cache texture GPU LRU tối đa 3 ảnh đầy đủ, 2 luồng giải mã nền với hàng đợi ưu tiên ảnh đang xem trước prefetch ảnh trước/sau trong danh sách lọc, bộ lọc phần cứng `Linear` ở cả phóng to và thu nhỏ (tương đương `QPainter.RenderHint.SmoothPixmapTransform` của X-AnyLabeling theo yêu cầu người dùng 2026-11-30).
+  - `app/src/ui/label/`:
+    - `geometry.rs` & `filters.rs`: port đầy đủ thuật toán hình học box (`boxes_at`, `move_box`, `resize_box`, 8 tay nắm, bảng màu HSL theo class ID) và lọc O(n) theo chỉ số (`Tất cả`, `Chưa xong`, `Đã review`, `Có gợi ý AI chờ duyệt`, `Ảnh trống chờ xác nhận`, theo từng class, tìm tên hoặc `#N`, phím tắt `1–9` + chữ cái đầu duy nhất trừ `A/D/N/V/W/H/E`).
+    - `history.rs`: stack undo/redo theo ảnh giữ tombstone `rejected` cho gợi ý AI.
+    - `image_list.rs`: danh sách ảo hóa `ScrollArea::show_rows` (49 px cố định), bộ đệm O(1) chỉ tính lại khi thay revision/lọc/tìm, nút `Duyệt N ảnh`.
+    - `canvas.rs`: vẽ texture GPU, zoom 25%–3200% quanh con trỏ, pan chuột phải/giữa/Space, khóa zoom, ẩn/hiện nhãn (`H`), đường gióng chữ thập khi vẽ, hộp thoại phím tắt `?`, nút Duyệt/Loại tất cả AI, `Đã review`, xóa vào Thùng rác (`Shift+Delete`).
+    - `model_panel.rs` & `mod.rs`: bảng `Gợi ý AI` gập gọn (nhớ trong `ui-prefs.json`), `Nhập model .onnx`, chọn/xóa model, đổi lớp dự án theo model khi dự án chưa có nhãn, ngưỡng tin cậy 1–99% (mặc định 35%), gợi ý ảnh hiện tại (`predict_crops`) và hàng loạt (`auto_label_project`) chạy worker subprocess có thanh tiến độ/hủy, xác nhận ảnh trống (`E`), khai báo/thêm lớp (append-only sau khi có box), đầy đủ phím tắt không tranh khi đang nhập liệu.
+- **Số đo thực tế N4** (Windows 11, i3-12100F, RAM 15,9 GB, RX 6600 8 GB, bản release `target\release\frameforge.exe` 43,96 MiB, chạy trên bản sao tạm `.ffproj` và `FRAMEFORGE_APP_DATA` tạm):
+  - **RAM khi mở bản sao `valorant.ffproj` (4.215 ảnh, tab Gán nhãn, 3 lượt `measure_app.ps1`, đợi 10 s):** Working Set **212 MB** (app Tauri cũ: **907–934 MB**, giảm **~77%**, đạt mục tiêu `≤ 250 MB`), Private **358 MB**, `window=35–77 ms`, CPU rảnh 5 s: **0,00 s**, **1 tiến trình** `frameforge×1`.
+  - **Chuyển ảnh A/D (PNG 640×640, bản sao `valorant`, 20 mẫu):** p50 **4,85 ms**, p95 **9,43 ms**, max **9,58 ms** (mục tiêu `≤ 20 ms`).
+  - **Chuyển ảnh A/D (PNG 3840×2160 tổng hợp, 4 mẫu):** p50 **27,47 ms**, p95 **29,64 ms**, max **29,64 ms** (mục tiêu `≤ 120 ms`).
+  - **Zoom/pan ảnh 4K có 300 box (61 khung hình wgpu sống):** CPU `ui()` p50 **1,40 ms** / p95 **1,65 ms**; khoảng thời gian khung hình GPU p50 **4,14 ms** / p95 **4,62 ms** (mục tiêu `p95 ≤ 8 ms`).
+  - **Cuộn danh sách 100.000 ảnh (`make_big_project`, 61 khung hình nhảy dọc toàn danh sách):** CPU `ui()` p50 **2,47 ms** / p95 **3,58 ms** / max **4,07 ms**; khoảng thời gian khung hình GPU p50 **4,14 ms** / p95 **4,98 ms** (mục tiêu `p95 ≤ 8 ms`).
+- **Kiểm thử:** Thêm 9 unit test (5 test hình học từ `geometry.test.ts` + 4 test lọc/phím tắt/100k ảnh từ `filters.test.ts`). Tổng test `frameforge`: **21 passed**, `engine-rs`: **17 passed**, `clippy --no-deps -D warnings` sạch, `pnpm test:ui` (28), `pnpm build`, `pnpm test:rust` đều pass.
+- **Chưa kiểm chứng tương tác chuột trực tiếp trong cửa sổ:** thao tác kéo vẽ/resize box, nhập model `.onnx` thật và chạy Auto label/Thùng rác trong giao diện mới (chờ người dùng duyệt điểm dừng N4).
+
+### N5 — Tab Trích xuất đầy đủ, preview video GPU và gallery thumbnail ảo hóa (`app/src/ui/extract/`)
+
+- **Thay đổi:**
+  - `engine-rs/src/media.rs`: thêm `decode_preview_frame_rgb` và `decode_thumbnail_rgb` (dùng chung `<AppData>/thumb-cache`) trả thẳng byte RGB không mã hóa JPEG/base64 cho giao diện Rust thuần.
+  - `app/src/textures.rs`: thêm `PreviewTextureLoader` (1 luồng nền, tự bỏ qua các lệnh tua cũ khi kéo timeline nhanh) và `ThumbnailTextureCache` (2 luồng giải mã nền, LRU tối đa 600 texture GPU, tối đa 64 yêu cầu đồng thời).
+  - `app/src/ui/extract/`:
+    - `grid.rs`: port `axis_starts`, `grid_crop_rects` (khớp pixel-for-pixel `extractGrid.ts`), `shorten_middle_path`, `shorten_middle_text`, `format_time`, `format_bytes` cùng 5 bộ unit test.
+    - `options.rs`: `ExtractionOptions` đầy đủ mặc định (PNG, 320×320 cắt tâm, gộp trùng 5%, lọc mờ 60, giới hạn 4K UHD) và `ExtractionProgress`.
+    - `mod.rs`: danh sách nguồn media (thêm tệp/thư mục, chọn tất cả, gỡ nguồn, hỏi tách luồng nhập ảnh gán nhãn vs nguồn cắt frame), xem trước frame thật với overlay Cắt tâm cam liền nét và lưới mảnh chế độ Lưới, thanh tua timeline + phím `Space`/`←`/`→` + `Từ đây`/`Đến đây`, bảng thiết lập đầy đủ, worker `extract_frames` có tiến độ/hủy/xác nhận ghi đè và xóa nhãn cũ khi ảnh bị ghi đè, gallery ảo hóa mở trực tiếp ảnh ở tab Gán nhãn và nút mở thư mục đầu ra trong Explorer (`dunce::canonicalize`).
+- **Kiểm thử:** Thêm 5 unit test mới (`axis_starts`, `grid_crop_rects`, `shorten_middle_path`, `shorten_middle_text`). Tổng test `frameforge`: **28 passed**, `engine-rs`: **17 passed**, `clippy --no-deps -D warnings` sạch, `pnpm test:ui` (28), `pnpm build`, `pnpm test:rust` đều pass.
+
+### N6 — Tab Dataset đầy đủ (`app/src/ui/dataset.rs`)
+
+- **Thay đổi:**
+  - `app/src/ui/dataset.rs`: tự động gọi `validate_dataset` in-process khi mở tab và sau mỗi thay đổi cài đặt (debounce 250 ms, không có bước Kiểm tra riêng), nút `Tính lại`, preset chia tập (`80/10/10`, `70/20/10`, `70/15/15`, `90/10/0`, `Tùy chỉnh`), preset ảnh trống tối đa (`0/5/10/25%/Tất cả/Tùy chỉnh`), chip `Chỉ ảnh có đủ class`, mục `Nâng cao` gập gọn (Chia theo Video nguồn / Đoạn video, số giây mỗi đoạn, Seed), thanh phân bố Train/Val/Test và số box từng lớp, mục `Không xuất` bấm nhảy thẳng sang bộ lọc tương ứng của tab Gán nhãn (`PendingAi`, `EmptyPending`, `Todo`, `All`), cảnh báo gập gọn, nhớ thư mục xuất theo từng dự án trong `ui-prefs.json`, gọi `export_yolo_dataset`, nút `Mở thư mục` (`open_directory_in_explorer`) và `Sao chép đường dẫn` vào clipboard.
+- **Kiểm thử:** `cargo fmt --check`, `clippy --no-deps -D warnings`, `cargo test --workspace` (28 + 17 test), `pnpm test:ui` (28), `pnpm build`, `pnpm test:rust` (9 + 17) đều pass.
+
+### N7 (chuẩn bị chuyển giao) — `xtask`, đóng gói portable 2 tệp và kiểm chứng trước khi xóa app cũ
+
+- **Thay đổi:**
+  - `app/src/main.rs` & `app/src/backend/worker.rs`: thêm chế độ tự làm worker (`frameforge.exe --engine-worker`) cho 3 lệnh dài có hủy (`extract_frames`, `predict_crops`, `auto_label_project`), vẫn chạy trên tiến trình hệ điều hành tách biệt (`CREATE_NO_WINDOW`, `cancel_file`, giới hạn stderr 256 KiB) nhưng bỏ được tệp `frameforge-engine.exe` trùng lặp (~30,5 MB) khỏi thư mục portable.
+  - `xtask/src/main.rs`: hoàn thiện `cargo xtask check` (`fmt --check` + `clippy -D warnings` + `cargo test --workspace`), `cargo xtask build` (đóng gói thư mục `target/release/FrameForge/` gồm `frameforge.exe` + `DirectML.dll`) và `cargo xtask smoke` (kiểm tra `health` JSON-lines và `inference_capabilities` DirectML trên `frameforge.exe --engine-worker`, tôn trọng `FRAMEFORGE_ALLOW_NO_GPU=1` cho CI).
+  - `Cargo.toml`: đặt `opt-level = "s"` riêng cho gói `frameforge`, giữ `opt-level = 3` cho `frameforge-engine`.
+  - `app/src/ui/extract/mod.rs`: đổi hai nút thêm tệp/thư mục trên thanh `Nguồn media` thành nút biểu tượng gọn để không chồng chữ `Tất cả` ở bề rộng hẹp.
+- **Số đo thực tế bản portable `target\release\FrameForge\`** (Windows 11, i3-12100F, RAM 15,9 GB, RX 6600 8 GB, bản sao `valorant.ffproj` 4.215 ảnh):
+  - **Kích thước thư mục portable:** **61,11 MiB** (2 tệp: `frameforge.exe` 43,44 MiB + `DirectML.dll` 17,67 MiB; mục tiêu `≤ 60 MB`, vượt 1,11 MiB do gộp `wgpu`/font/ONNX trong cùng nhị phân).
+  - **RAM tab Trích xuất (3 lượt, mở `valorant_copy.ffproj`, đợi 10 s + CPU rảnh 5 s):**
+    - Lượt 1: `window=107 ms`, Working Set **230,6 MB**, Private **378,3 MB**, CPU rảnh 5 s: **0,00 s**, 1 tiến trình `frameforge×1`.
+    - Lượt 2: `window=39 ms`, Working Set **228,9 MB**, Private **375,9 MB**, CPU rảnh 5 s: **0,00 s**, 1 tiến trình `frameforge×1`.
+    - Lượt 3: `window=41 ms`, Working Set **229,0 MB**, Private **376,1 MB**, CPU rảnh 5 s: **0,00 s**, 1 tiến trình `frameforge×1`.
+    - So với app Tauri cũ trên cùng dữ liệu/tab (**907–934 MB** WS, **748–769 MB** Private, 9 tiến trình): giảm **~75%** Working Set (đạt mục tiêu `≤ 250 MB`).
+  - **Đối chiếu hành vi (thư mục tạm 3 ảnh thật):** `validate_dataset` khớp từng byte, `export_yolo_dataset` (`data.yaml` sau chuẩn hóa đường dẫn gốc, 3 tệp nhãn `.txt` và 3 sidecar `.json`) khớp 100% giữa `frameforge.exe --engine-worker` và `frameforge-engine.exe`.
+  - **Smoke-check portable (`cargo xtask smoke`):** `health=ok`, DirectML GPU xác nhận trên AMD Radeon RX 6600.
+- **Trạng thái cổng dừng N7:** Đã được người dùng duyệt toàn bộ.
+
+### N7–N8 — Xóa app Tauri/React/Node cũ, nâng phiên bản `3.0.0` và hoàn tất chuyển đổi Rust thuần
+
+- **Thay đổi:**
+  - Xóa toàn bộ mã và cấu hình app cũ: `src/`, `src-tauri/`, `scripts/`, `public/`, `engine/`, `dist/`, `node_modules/`, `index.html`, `package.json`, `pnpm-lock.yaml`, `tsconfig*.json`, `vite.config.ts`.
+  - Chuyển biểu tượng ứng dụng `icon.ico` và `icon.png` sang `app/assets/icons/`; cập nhật `app/build.rs` và `app/src/backend/worker.rs` không còn tham chiếu `src-tauri/` hay `engine/dist/`.
+  - Cập nhật `Cargo.toml` (bỏ `exclude = ["src-tauri"]`), `.gitignore` (bỏ dòng Node/dist/Tauri), `.github/workflows/ci.yml` (Rust thuần: `cargo xtask check`, `cargo xtask build`, `FRAMEFORGE_ALLOW_NO_GPU=1 cargo xtask smoke`).
+  - Nâng phiên bản `app/Cargo.toml` và `engine-rs/Cargo.toml` từ `2.0.0` lên `3.0.0`; cập nhật `AGENTS.md`, `DESIGN.md`, `PRODUCT.md`, `README.md`, `DEVELOPMENT.md` và `CHANGELOG.md`.
+- **Kiểm chứng cuối trên repo Rust thuần (`3.0.0`):** `cargo xtask check`, `cargo xtask build`, `cargo xtask smoke` (xác nhận `version=3.0.0`, `health=ok`, DirectML GPU RX 6600).
+
 ## Nhật ký cải thiện hiệu năng (2026-11-29)
+
+### 2026-11-30 — Gỡ tab Lọc ảnh
+
+- User đánh giá tab không hữu ích nên gỡ: `src/ImageCleanup.tsx`/`.css`, tab `clean` trong `App.tsx`/`WorkspaceTab`, `removeImagesFromState`, lệnh `find_similar_images` (`engine-rs/src/cleanup.rs`, `SUPPORTED_COMMANDS`, `READS_SIDECARS`, health capabilities, Tauri allowlist + danh sách lệnh hủy được, test tích hợp, bench). Allowlist test giờ khẳng định lệnh này bị từ chối. Bước đánh số lại 1 Trích xuất → 2 Gán nhãn → 3 Dataset. `similarity.rs` giữ nguyên vì trích xuất vẫn dùng. Phiên khôi phục luôn mở tab Trích xuất nên snapshot cũ có `active_tab: "clean"` không gây lỗi.
 
 ### 2026-11-30 — Nhập thư mục ảnh vào dự án trống
 
@@ -680,3 +780,11 @@ Windows chưa được build hoặc xác nhận. Các việc còn lại: xác nh
 
 - **Source:** Worktree ban đầu sạch tại `8807a5d`; không có thay đổi source chưa commit cần dọn. Rà danh sách file tracked không thấy cache/build, media/model hoặc mẫu token/private key thông dụng. Lượt này chỉ chỉnh tài liệu hướng dẫn publish và ghi nhận trạng thái.
 - **GitHub:** Đã cài GitHub CLI arm64 chính thức, xác minh SHA-256 và đăng nhập thành công. Nhánh `feature/manual-labeling` đã push lên `origin`; PR #1 được squash-merge vào `main` (merge commit `1d90c1b`). `main` được đặt làm default branch và local checkout đã fast-forward theo remote. Tại thời điểm merge, PR ở trạng thái `CLEAN`, không có CI checks hoặc branch protection.
+
+
+### 2026-11-30 — Bản ONNX VALORANT tương thích DirectML
+
+- Tệp ngoài repo: `C:\Users\CiyE\Desktop\sysx_revamp\src\models\onnx\VALORANT_HEAVY_640_FP16_FRAMEFORGE.onnx`; giữ nguyên tệp gốc. SHA-256 bản sửa: `cd9a56e75dc682607e88a8f8d754fc413cee7bfbc24bee44e3426ba78a94d4c6`. Báo cáo `.verification.json` cạnh model lưu kết quả inference thật.
+- Model gốc có metadata hợp lệ nhưng engine Rust từ chối phần end2end do DirectML không hỗ trợ hết node. Bản sửa cắt nhánh TopK/Gather, đổi tọa độ xyxy sang xywh trước khi nhân stride, xuất float32 `[1,9,33600]`, metadata `end2end=False`; tính toán FP16, toàn bộ 184 tensor weight/bias và 5 class giữ nguyên. FrameForge dùng NMS hiện có. Không sửa source app hoặc thêm công cụ xuất model vào repo.
+- Đã kiểm tra nhập và inference 20 ảnh thật trong `Desktop/dataset/valorant` bằng `target/release/frameforge-engine.exe` và engine của `Desktop/FrameForge 2.0.0`; cả hai trả `device_actual=directml`, 30 box ở ngưỡng 0,35. Registry thử nghiệm nằm trong thư mục tạm riêng; không sửa dự án, nhãn hoặc registry sử dụng thật. Checksum xác nhận model gốc không đổi.
+- Giới hạn: chưa click-through UI, chưa so sánh độ chính xác với đầu ra end2end gốc; smoke xác nhận nhập/inference thực, không phải đánh giá chất lượng. Không chạy lại test/build toàn app vì chỉ tạo model ngoài repo và bổ sung tài liệu.
