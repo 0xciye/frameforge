@@ -28,7 +28,7 @@ impl ImageFilter {
     }
 }
 
-const RESERVED_KEYS: &[char] = &['a', 'd', 'n', 'v', 'w', 'h', 'e'];
+const RESERVED_KEYS: &[char] = &['a', 'd', 'n', 'v', 'w', 'h'];
 
 pub fn matches_filter(image: &ProjectImage, filter: ImageFilter) -> bool {
     match filter {

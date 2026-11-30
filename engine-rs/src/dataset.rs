@@ -330,6 +330,8 @@ fn split_groups(
     (assigned, warnings)
 }
 
+/// Keeps at most `negative_ratio` empty images per boxed image; `1.0` or a small enough number of
+/// empty images keeps them all.
 fn sample_negative_images(
     samples: Vec<Sample>,
     config: &SplitConfig,
@@ -345,14 +347,15 @@ fn sample_negative_images(
     let neg_total = negatives_indices.len();
     let ratio = config.negative_ratio;
 
-    let (kept, target) = if (ratio - 1.0).abs() < f64::EPSILON {
-        (samples, neg_total)
+    let target = if (ratio - 1.0).abs() < f64::EPSILON {
+        neg_total
     } else {
-        let target = if positives > 0 {
-            ((positives as f64) * ratio / (1.0 - ratio)).floor() as usize
-        } else {
-            0
-        };
+        // The epsilon keeps 0.29 * 100 at 29 instead of 28.999….
+        ((positives as f64) * ratio + 1e-9).floor() as usize
+    };
+    let kept = if neg_total <= target {
+        samples
+    } else {
         let mut candidates: Vec<(String, String, String, usize)> = negatives_indices
             .iter()
             .map(|&i| {
@@ -393,26 +396,25 @@ fn sample_negative_images(
             recent.add(h);
             selected.insert(idx);
         }
-        let kept: Vec<Sample> = samples
+        samples
             .into_iter()
             .enumerate()
             .filter(|(i, s)| !s.annotations.is_empty() || selected.contains(i))
             .map(|(_, s)| s)
-            .collect();
-        (kept, target)
+            .collect()
     };
 
     let retained_neg = kept.iter().filter(|s| s.annotations.is_empty()).count();
     let excluded = neg_total.saturating_sub(retained_neg);
-    let actual_ratio = if kept.is_empty() {
+    let actual_ratio = if positives == 0 {
         0.0
     } else {
-        (retained_neg as f64) / (kept.len() as f64)
+        (retained_neg as f64) / (positives as f64)
     };
     let mut warnings = Vec::new();
     if excluded > 0 {
         warnings.push(format!(
-            "Áp dụng giới hạn negative {:.1}% trên dataset cuối: giữ {retained_neg}/{neg_total} ảnh đã review, loại {excluded} ảnh do vượt quota hoặc gần như trùng (dHash ≤1).",
+            "Giữ {retained_neg}/{neg_total} ảnh trống, tối đa {:.0}% của {positives} ảnh có box.",
             ratio * 100.0
         ));
     }

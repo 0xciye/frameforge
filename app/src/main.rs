@@ -31,8 +31,8 @@ use crate::backend::types::{
 use crate::backend::worker::WORKER_CANCELLED;
 use crate::state::prefs::UiPrefs;
 use crate::state::project::{
-    Annotation, MediaSource, ProjectImage, ProjectState, format_vi_count, project_name_from_path,
-    project_path_for_image_folder,
+    Annotation, MediaSource, NegativeCandidate, ProjectImage, ProjectState, format_vi_count,
+    project_name_from_path, project_path_for_image_folder,
 };
 use crate::state::session::{SessionSnapshot, session_save_delay_ms};
 use crate::textures::{ImageTextureCache, PreviewTextureLoader, ThumbnailTextureCache};
@@ -236,6 +236,7 @@ enum ActiveModal {
     },
     ConfirmBulkReview {
         image_paths: Vec<String>,
+        empty_count: usize,
     },
     ConfirmDeleteModel {
         run_id: String,
@@ -974,8 +975,14 @@ impl FrameForgeApp {
                         next_path,
                     });
                 }
-                LabelCommand::BulkReviewImages(image_paths) => {
-                    self.active_modal = Some(ActiveModal::ConfirmBulkReview { image_paths });
+                LabelCommand::BulkReviewImages {
+                    image_paths,
+                    empty_count,
+                } => {
+                    self.active_modal = Some(ActiveModal::ConfirmBulkReview {
+                        image_paths,
+                        empty_count,
+                    });
                 }
                 LabelCommand::ImportModel => {
                     if let Some(file) = rfd::FileDialog::new()
@@ -1639,6 +1646,35 @@ impl FrameForgeApp {
         merge_local_labels(&self.project.images, loaded, &unsaved);
     }
 
+    /// Returns `false` when the reviewed image is not in the open project.
+    fn apply_candidate_review(&mut self, data: &Value) -> bool {
+        let Some(image) = data
+            .get("image_path")
+            .and_then(Value::as_str)
+            .and_then(|path| self.project.images.iter_mut().find(|i| i.path == path))
+        else {
+            return false;
+        };
+        let reviewed: Option<NegativeCandidate> = data
+            .get("negative_candidate")
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        if let Some(reviewed) = reviewed
+            && let Some(slot) = image
+                .negative_candidates
+                .iter_mut()
+                .find(|c| c.id == reviewed.id)
+        {
+            *slot = reviewed;
+        }
+        if image.active_box_count() == 0
+            && let Some(status) = data.get("status").and_then(Value::as_str)
+        {
+            image.status = status.to_owned();
+        }
+        self.project_revision = self.project_revision.wrapping_add(1);
+        true
+    }
+
     fn handle_pending_job(
         &mut self,
         job_id: JobId,
@@ -1964,14 +2000,7 @@ impl FrameForgeApp {
                 self.label.bulk_reviewing = false;
                 match result {
                     Ok(data) => {
-                        let reviewed = data
-                            .get("reviewed_image_count")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        self.label.bulk_review_message = Some(format!(
-                            "Đã duyệt {} ảnh",
-                            format_vi_count(reviewed as usize)
-                        ));
+                        self.label.bulk_review_message = Some(bulk_review_summary(&data));
                         if let Some(pp) = self.project_path.clone() {
                             self.dispatch_load_project(pp, None, false, true);
                         }
@@ -2206,13 +2235,17 @@ impl FrameForgeApp {
             } => {
                 self.label.reviewing_candidate_id = None;
                 match result {
-                    Ok(_) => {
+                    Ok(data) => {
                         self.label.inference_message = Some(if action == "confirmed_negative" {
-                            "Đã xác nhận ảnh âm tính.".to_owned()
+                            "Đã xác nhận ảnh trống.".to_owned()
                         } else {
                             "Đã loại candidate âm tính.".to_owned()
                         });
-                        self.dispatch_load_project(project_path, None, false, true);
+                        if self.project_path.as_deref() == Some(project_path.as_str())
+                            && !self.apply_candidate_review(&data)
+                        {
+                            self.dispatch_load_project(project_path, None, false, true);
+                        }
                     }
                     Err(err) => {
                         self.label.inference_error = Some(err);
@@ -2609,11 +2642,20 @@ impl FrameForgeApp {
                     }
                 }
             }
-            ActiveModal::ConfirmBulkReview { image_paths } => {
-                let body = format!(
+            ActiveModal::ConfirmBulkReview {
+                image_paths,
+                empty_count,
+            } => {
+                let mut body = format!(
                     "Đánh dấu Đã review cho {} ảnh trong danh sách đang lọc?",
                     format_vi_count(image_paths.len())
                 );
+                if empty_count > 0 {
+                    body.push_str(&format!(
+                        "\n{} ảnh không có nhãn sẽ thành ảnh trống.",
+                        format_vi_count(empty_count)
+                    ));
+                }
                 match confirm_modal(
                     ctx,
                     &mut open,
@@ -2639,7 +2681,10 @@ impl FrameForgeApp {
                     }
                     Some(false) => {}
                     None => {
-                        self.active_modal = Some(ActiveModal::ConfirmBulkReview { image_paths });
+                        self.active_modal = Some(ActiveModal::ConfirmBulkReview {
+                            image_paths,
+                            empty_count,
+                        });
                     }
                 }
             }
@@ -3320,6 +3365,25 @@ impl eframe::App for FrameForgeApp {
         self.show_active_modal(&ctx);
         self.tick_bench_after_ui(ui_start);
     }
+}
+
+fn bulk_review_summary(data: &Value) -> String {
+    let count = |key: &str| data.get(key).and_then(Value::as_u64).unwrap_or(0) as usize;
+    let mut parts = vec![format!(
+        "Đã duyệt {} ảnh",
+        format_vi_count(count("reviewed_image_count"))
+    )];
+    for (key, label) in [
+        ("reviewed_empty_count", "ảnh trống"),
+        ("skipped_not_empty_count", "ảnh giữ lại vì có thể còn vật"),
+        ("skipped_changed_count", "ảnh đã đổi hoặc mất"),
+    ] {
+        let n = count(key);
+        if n > 0 {
+            parts.push(format!("{} {label}", format_vi_count(n)));
+        }
+    }
+    parts.join(" · ")
 }
 
 fn merge_local_labels(local: &[ProjectImage], loaded: &mut ProjectState, unsaved: &HashSet<&str>) {

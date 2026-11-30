@@ -2,6 +2,9 @@
 
 ## Chưa phát hành
 
+- Duyệt N ảnh duyệt cả ảnh không có nhãn; ảnh có thể còn vật hoặc đã đổi được giữ lại.
+- Ảnh trống khi xuất được tính theo phần trăm số ảnh có box; ít hơn mức chọn thì giữ hết.
+- `Enter` xác nhận ảnh trống rồi sang ảnh kế tiếp, thay phím `E`.
 - Mỗi object chỉ còn một box mỗi lớp: không còn hai `head` trên cùng một người, giữ box có confidence cao nhất; box vẽ sau thay box cũ bên dưới.
 - Gợi ý AI ghi đè toàn bộ box của ảnh; chỉ hỏi lại khi ảnh có box bạn đã vẽ hoặc duyệt.
 - Trích xuất video, auto label và gợi ý một ảnh chạy lại được; trước đó luôn báo "Tác vụ engine thất bại".

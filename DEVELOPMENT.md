@@ -13,7 +13,7 @@
 | Trích frame, lọc crop, letterbox/grid, JPG/PNG | TESTED_ENGINE | Blur và độ khác biệt (`gray_pixel` khớp OpenCV) tính trên crop nguồn; crop liên tiếp gần giống gộp nhóm, chỉ ghi crop nét nhất; worker `extract_frames` có tiến độ, hủy và xác nhận ghi đè. |
 | Dự án SQLite `.ffproj` & sidecar JSON | TESTED_ENGINE | Create/save/load; schema v1/v2/v3 migrate lên v4 khi ghi; đồng bộ 2 chiều với JSON LabelMe cạnh ảnh (`sidecar.rs`); annotation và negative candidate AI lưu provenance/fingerprint. |
 | Inference ONNX GPU-only (`onnx_detector.rs`) | TESTED_WINDOWS_LOCAL | `ort` DirectML: chỉ chạy GPU (`disable_cpu_ep_fallback=1`), delay-load `DirectML.dll`, letterbox như Ultralytics, đầu ra thô NMS IoU 0,7; mặc định confidence 35%. Đã chạy thật trên RX 6600 với YOLO26n/s và `VALORANT_HEAVY_640_FP16_FRAMEFORGE.onnx`. |
-| Auto-label, Gán nhãn thủ công & lớp dự án | TESTED_WINDOWS_LOCAL | Texture GPU mượt (`TextureFilter::Linear` theo X-AnyLabeling), zoom lăn chuột `1,15×`, vẽ box liên tiếp, 8 tay nắm, undo/redo giữ tombstone `rejected`, thêm & xóa lớp (`delete_project_class`), xóa ảnh vào Thùng rác (`Shift+Delete`), duyệt/loại AI và xác nhận ảnh trống (`Enter`/`E`). Người dùng đã chạy thử trực tiếp trên dự án `valorant` (4.215 ảnh). |
+| Auto-label, Gán nhãn thủ công & lớp dự án | TESTED_WINDOWS_LOCAL | Texture GPU mượt (`TextureFilter::Linear` theo X-AnyLabeling), zoom lăn chuột `1,15×`, vẽ box liên tiếp, 8 tay nắm, undo/redo giữ tombstone `rejected`, thêm & xóa lớp (`delete_project_class`), xóa ảnh vào Thùng rác (`Shift+Delete`), duyệt/loại AI và xác nhận ảnh trống (`Enter`). Người dùng đã chạy thử trực tiếp trên dự án `valorant` (4.215 ảnh). |
 | Dataset validation, negative sampling & YOLO export | TESTED_WINDOWS_LOCAL | Tự chạy `validate_dataset` debounce 250 ms, đối chiếu khớp 100% `data.yaml` + YOLO `.txt` + sidecar `.json` (kiểm chứng 2026-11-30); negative sampling theo seed + dHash ≤1; mục `Không xuất` nhảy thẳng sang bộ lọc tab Gán nhãn. |
 | Khôi phục phiên & tùy chọn cục bộ | TESTED_WINDOWS_LOCAL | Snapshot phiên tự lưu/khôi phục qua hàng đợi FIFO (`light` khi dự án đã lưu không đổi); tùy chọn UI (`ui-prefs.json` ghi nguyên tử trong App Data thay cho `localStorage`). |
 | CI GitHub Actions (`windows-latest`) | IMPLEMENTED | `cargo xtask check`, `cargo xtask build`, `FRAMEFORGE_ALLOW_NO_GPU=1 cargo xtask smoke`. |
@@ -90,6 +90,13 @@ i3-12100F, RAM 15,9 GB, RX 6600, Windows 11, dự án `valorant` 4.215 ảnh:
 - Trích video VP9 4K60: đoạn 3 s ở giây 150 mất 1,9 s; cả video 3,7 phút lấy 1 crop/giây mất 88 s.
 
 ## Nhật ký
+
+### 2026-11-30 — Duyệt cả ảnh không nhãn, ảnh trống tính theo ảnh có box
+
+- `review_images` duyệt cả ảnh không có box và xác nhận candidate âm tính khi SHA-256 tệp khớp fingerprint. Giữ lại ảnh đã đổi/mất (`skipped_changed_count`), ảnh mà mọi box chạm biên crop hoặc người dùng đã loại candidate (`skipped_not_empty_count`).
+- `sample_negative_images`: mức tối đa là `floor(ảnh có box × tỷ lệ)` (trước là tỷ lệ trên dataset cuối); ảnh trống không vượt mức thì giữ hết và không tính dHash. `negative_ratio_actual` cũng tính trên số ảnh có box.
+- `Enter` xác nhận ảnh trống rồi sang ảnh chưa xong kế tiếp; bỏ phím `E`. Kết quả xác nhận được áp thẳng vào ảnh thay vì nạp lại cả dự án.
+- **Kiểm chứng:** `cargo xtask check` (app 37 test, engine 21), `build`, `smoke` pass. Bản sao 4.214 ảnh VALORANT (3.997 ảnh có box, 217 ảnh trống): duyệt toàn bộ 589 ms, thêm 192 ảnh trống; mức 0/5/10/25%/Tất cả giữ 0/199/217/217/217 ảnh trống; xuất mức 5% được 4.196 ảnh. Bấm thật trên bản release với 20 ảnh tạm: `Enter` xác nhận 2 ảnh trống, “Duyệt 20 ảnh” xác nhận 6 ảnh còn lại, tab Dataset hiện 1 ảnh trống giữ và 7 ảnh vượt giới hạn.
 
 ### 2026-11-30 — Một object một box mỗi lớp, gợi ý AI ghi đè
 

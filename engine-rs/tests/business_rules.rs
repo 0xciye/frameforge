@@ -263,9 +263,25 @@ fn dataset_negative_sampling_is_seeded_and_dedups_near_duplicates() {
     );
     assert_eq!(r1["data"]["positive_image_count"], 8);
     assert!(
-        r1["data"]["reviewed_negative_count"].as_u64().unwrap() <= 2,
-        "20% negative ratio on 8 positives should keep at most 2 negatives: {r1}"
+        r1["data"]["reviewed_negative_count"].as_u64().unwrap() == 1,
+        "20% of 8 boxed images is at most 1 empty image: {r1}"
     );
+
+    // The cap is relative to boxed images, and a cap above the empty images keeps them all,
+    // exact duplicates included.
+    let half = req(
+        "validate_dataset",
+        json!({ "path": proj_str, "seed": 123, "negative_ratio": 0.5 }),
+    );
+    assert_eq!(half["data"]["negative_sample_target_count"], 4, "{half}");
+    assert_eq!(half["data"]["reviewed_negative_count"], 4, "{half}");
+    assert_eq!(half["data"]["negative_ratio_actual"], 0.5, "{half}");
+    let few = req(
+        "validate_dataset",
+        json!({ "path": proj_str, "seed": 123, "negative_ratio": 0.8 }),
+    );
+    assert_eq!(few["data"]["reviewed_negative_count"], 6, "{few}");
+    assert_eq!(few["data"]["negative_samples_excluded_count"], 0, "{few}");
 
     // 0% negative ratio excludes all negatives
     let r0 = req(
@@ -673,4 +689,118 @@ fn one_object_keeps_one_box_when_saving_reviewing_and_exporting() {
         .map(|a| a["id"].as_str().unwrap())
         .collect();
     assert_eq!(kept, ["new", "other"]);
+}
+
+#[test]
+fn bulk_review_includes_empty_images_that_are_safe_to_call_empty() {
+    let dir = TempDir::new().unwrap();
+    let proj_path = dir.path().join("bulk.ffproj");
+    let proj_str = proj_path.to_string_lossy().into_owned();
+    for (command, args) in [
+        (
+            "create_project",
+            json!({ "path": proj_str, "name": "Bulk" }),
+        ),
+        (
+            "set_project_classes",
+            json!({ "path": proj_str, "class_names": ["head"] }),
+        ),
+    ] {
+        assert_eq!(req(command, args)["ok"], true);
+    }
+    let names = ["box", "plain", "cand", "changed", "edge", "not_empty"];
+    let paths: Vec<String> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let p = dir.path().join(format!("{name}.png"));
+            write_distinct_png(&p, 128, 128, i as u32 + 1);
+            canon_str(&p)
+        })
+        .collect();
+    let sha = "a".repeat(64);
+    let image = |i: usize, candidates: Value| {
+        json!({
+            "path": paths[i], "source_path": paths[i], "source_id": names[i],
+            "width": 128, "height": 128, "status": "ready", "annotations": [],
+            "negative_candidates": candidates,
+        })
+    };
+    let candidate = |i: usize, fp: String, status: &str| {
+        json!([{
+            "id": format!("cand-{i}"), "image_fingerprint": fp, "source_model_id": "m1",
+            "checkpoint_sha256": sha, "review_status": status,
+            "created_at": "2026-11-30T00:00:00Z",
+            "reviewed_at": (status != "needs_review").then_some("2026-11-30T00:00:00Z"),
+        }])
+    };
+    let mut project = req("load_project", json!({ "path": proj_str }))["data"].clone();
+    project["images"] = json!([
+        make_box_image(&paths[0], "box", 0, 16.0, 64.0),
+        image(1, json!([])),
+        image(2, candidate(2, fingerprint(&paths[2]), "needs_review")),
+        image(3, candidate(3, "b".repeat(64), "needs_review")),
+        image(4, json!([])),
+        image(5, candidate(5, fingerprint(&paths[5]), "rejected")),
+    ]);
+    let saved = req(
+        "save_project",
+        json!({ "path": proj_str, "project": project }),
+    );
+    assert_eq!(saved["ok"], true, "{saved}");
+    rusqlite::Connection::open(&proj_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO ai_inference_attempts VALUES(?1, 'm1', ?2, ?3, 1, '2026-11-30T00:00:00Z')",
+            rusqlite::params![paths[4], sha, fingerprint(&paths[4])],
+        )
+        .unwrap();
+
+    let reviewed = req(
+        "review_images",
+        json!({ "path": proj_str, "image_paths": paths }),
+    );
+    assert_eq!(reviewed["ok"], true, "{reviewed}");
+    assert_eq!(reviewed["data"]["reviewed_empty_count"], 2, "{reviewed}");
+    assert_eq!(reviewed["data"]["skipped_changed_count"], 1, "{reviewed}");
+    assert_eq!(reviewed["data"]["skipped_not_empty_count"], 2, "{reviewed}");
+
+    let loaded = req("load_project", json!({ "path": proj_str }))["data"].clone();
+    let statuses: HashMap<String, String> = loaded["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["source_id"].as_str().unwrap().to_owned(),
+                i["status"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    for (name, expected) in [
+        ("box", "reviewed"),
+        ("plain", "reviewed"),
+        ("cand", "reviewed"),
+        ("changed", "ready"),
+        ("edge", "ready"),
+        ("not_empty", "ready"),
+    ] {
+        assert_eq!(statuses[name], expected, "{name}");
+    }
+    let confirmed = loaded["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["source_id"] == "cand")
+        .unwrap();
+    assert_eq!(
+        confirmed["negative_candidates"][0]["review_status"],
+        "confirmed_negative"
+    );
+
+    let report = req(
+        "validate_dataset",
+        json!({ "path": proj_str, "negative_ratio": 1.0 }),
+    );
+    assert_eq!(report["data"]["reviewed_negative_count"], 2, "{report}");
 }

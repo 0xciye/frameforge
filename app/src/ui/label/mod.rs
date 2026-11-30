@@ -61,7 +61,10 @@ pub enum LabelCommand {
         box_count: usize,
         next_path: Option<String>,
     },
-    BulkReviewImages(Vec<String>),
+    BulkReviewImages {
+        image_paths: Vec<String>,
+        empty_count: usize,
+    },
     ImportModel,
     DeleteModel(String),
     RefreshModels,
@@ -652,13 +655,21 @@ pub fn show_label_tab(
         match list_action {
             ImageListAction::SelectImage(path) => state.select_image(path, &mut commands),
             ImageListAction::BulkReviewVisible => {
-                let paths: Vec<String> = state
-                    .cached_visible_indices
-                    .iter()
-                    .map(|&i| project.images[i].path.clone())
-                    .collect();
-                if !paths.is_empty() {
-                    commands.push(LabelCommand::BulkReviewImages(paths));
+                let visible = || {
+                    state
+                        .cached_visible_indices
+                        .iter()
+                        .map(|&i| &project.images[i])
+                };
+                let image_paths: Vec<String> = visible().map(|i| i.path.clone()).collect();
+                let empty_count = visible()
+                    .filter(|i| i.active_box_count() == 0 && i.is_todo())
+                    .count();
+                if !image_paths.is_empty() {
+                    commands.push(LabelCommand::BulkReviewImages {
+                        image_paths,
+                        empty_count,
+                    });
                 }
             }
         }
@@ -1174,20 +1185,17 @@ fn show_tools_panel(
                                     11.5,
                                     WARN,
                                 ));
-                                let single_cand = pending_negs.len() == 1;
+                                let confirmable =
+                                    cached_fp.and_then(|fp| confirmable_empty_candidate(img, fp));
                                 for cand in pending_negs {
-                                    let fp_matches =
-                                        cached_fp == Some(cand.image_fingerprint.as_str());
                                     let can_confirm = can_edit
-                                        && single_cand
-                                        && fp_matches
-                                        && img.active_box_count() == 0
+                                        && confirmable.as_ref() == Some(&cand.id)
                                         && state.reviewing_candidate_id.is_none();
                                     ui.horizontal(|ui| {
                                         if styled_button(
                                             ui,
                                             Some(icons::CHECK),
-                                            "Xác nhận trống (E)",
+                                            "Xác nhận trống (Enter)",
                                             ButtonTone::Primary,
                                             can_confirm,
                                             false,
@@ -1590,6 +1598,17 @@ fn review_all_ai_suggestions(
     state.commit_annotations(img, class_names, next, None, fp, commands);
 }
 
+/// The only pending empty-image candidate, when the loaded preview is still the image it was made from.
+fn confirmable_empty_candidate(img: &ProjectImage, fp: &str) -> Option<String> {
+    let mut pending = img
+        .negative_candidates
+        .iter()
+        .filter(|c| c.review_status == "needs_review");
+    let candidate = pending.next()?;
+    (pending.next().is_none() && candidate.image_fingerprint == fp && img.active_box_count() == 0)
+        .then(|| candidate.id.clone())
+}
+
 fn find_next_after_delete(
     state: &LabelWorkspaceState,
     project: &ProjectState,
@@ -1656,7 +1675,6 @@ fn handle_label_shortcuts(
         pressed_v,
         pressed_w,
         pressed_h,
-        pressed_e,
         pressed_z,
         pressed_y,
         pressed_plus,
@@ -1707,7 +1725,6 @@ fn handle_label_shortcuts(
             i.key_pressed(Key::V),
             i.key_pressed(Key::W),
             i.key_pressed(Key::H),
-            i.key_pressed(Key::E),
             i.key_pressed(Key::Z),
             i.key_pressed(Key::Y),
             i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals),
@@ -1873,12 +1890,25 @@ fn handle_label_shortcuts(
         return;
     }
 
-    // Enter: approve all pending AI suggestions + mark reviewed + step to next todo (blocked if pending negative candidate)
+    // Enter: approve all pending AI suggestions, or confirm the pending empty image, then step to next todo
     if pressed_enter {
         if let (Some(img), Some(fp)) = (active_img, cached_fp)
             && can_edit
-            && !img.has_pending_negative()
         {
+            if img.has_pending_negative() {
+                if state.reviewing_candidate_id.is_none()
+                    && let Some(cid) = confirmable_empty_candidate(img, fp)
+                {
+                    state.reviewing_candidate_id = Some(cid.clone());
+                    commands.push(LabelCommand::ReviewNegativeCandidate {
+                        candidate_id: cid,
+                        action: "confirmed_negative".to_owned(),
+                        fingerprint: Some(fp.to_owned()),
+                    });
+                    state.step_image(project, 1, true, commands);
+                }
+                return;
+            }
             let next: Vec<Annotation> = img
                 .annotations
                 .iter()
@@ -1901,31 +1931,6 @@ fn handle_label_shortcuts(
                 commands,
             );
             state.step_image(project, 1, true, commands);
-        }
-        return;
-    }
-
-    // E: confirm pending empty-image negative candidate only when preview loaded & fingerprint matches
-    if pressed_e && !alt {
-        if let (Some(img), Some(fp)) = (active_img, cached_fp)
-            && can_edit
-            && state.reviewing_candidate_id.is_none()
-            && img.active_box_count() == 0
-        {
-            let pending: Vec<_> = img
-                .negative_candidates
-                .iter()
-                .filter(|c| c.review_status == "needs_review")
-                .collect();
-            if pending.len() == 1 && pending[0].image_fingerprint == fp {
-                let cid = pending[0].id.clone();
-                state.reviewing_candidate_id = Some(cid.clone());
-                commands.push(LabelCommand::ReviewNegativeCandidate {
-                    candidate_id: cid,
-                    action: "confirmed_negative".to_owned(),
-                    fingerprint: Some(fp.to_owned()),
-                });
-            }
         }
         return;
     }

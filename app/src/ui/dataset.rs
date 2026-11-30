@@ -423,7 +423,11 @@ pub fn show_dataset_tab(
                         ui.separator();
 
                         // Negative sampling presets
-                        ui.label(theme::semibold_text("Ảnh trống tối đa", 12.5, TEXT));
+                        ui.label(theme::semibold_text(
+                            "Ảnh trống tối đa so với ảnh có box",
+                            12.5,
+                            TEXT,
+                        ));
                         let neg_idx = NEGATIVE_PRESETS
                             .iter()
                             .position(|&v| v == state.config.negative_ratio);

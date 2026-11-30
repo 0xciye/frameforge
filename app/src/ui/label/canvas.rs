@@ -91,7 +91,6 @@ const SHORTCUT_ROWS: &[(&str, &str)] = &[
     ("A / D", "Ảnh trước / sau"),
     ("N", "Ảnh chưa xong kế tiếp"),
     ("Enter", "Duyệt ảnh và sang kế tiếp"),
-    ("E", "Xác nhận ảnh trống"),
     ("V", "Chọn / sửa"),
     ("W", "Vẽ lớp gần nhất"),
     ("1-9 / chữ đầu", "Chọn hoặc đổi lớp"),
