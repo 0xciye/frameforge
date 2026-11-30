@@ -1,12 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::{ColorType, ImageEncoder, Rgb, RgbImage, imageops};
@@ -16,16 +13,13 @@ use serde_json::{Map, Value, json};
 use crate::ProgressFn;
 use crate::error::{EngineError, EngineResult};
 use crate::similarity::{
-    difference_percent, gray_pixel, gray_sharpness, rgb_signature, rgb_to_gray,
-    similarity_threshold,
+    difference_percent, gray_sharpness, rgb_signature, rgb_to_gray, similarity_threshold,
 };
 use crate::util::{norm_case, resolve_existing, resolve_path, sha256_bytes};
 use crate::video::{UHD_HEIGHT, UHD_WIDTH, VideoReader, read_video_frame, require_uhd};
 
 pub const IMAGE_EXTENSIONS: &[&str] = &[".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"];
 pub const VIDEO_EXTENSIONS: &[&str] = &[".avi", ".mkv", ".mov", ".mp4", ".webm"];
-pub const MAX_GALLERY_FILES: usize = 500;
-pub const MAX_THUMBNAIL_REQUEST: usize = 64;
 
 pub fn is_image_ext(path: &Path) -> bool {
     path.extension()
@@ -78,43 +72,6 @@ fn decode_png_fast_rgb(bytes: &[u8]) -> Option<RgbImage> {
     }
 }
 
-fn decode_png_fast_gray(bytes: &[u8]) -> Option<image::GrayImage> {
-    if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
-        return None;
-    }
-    let mut decoder =
-        zune_png::PngDecoder::new(zune_png::zune_core::bytestream::ZCursor::new(bytes));
-    decoder.decode_headers().ok()?;
-    let info = decoder.info()?;
-    if decoder.depth() != Some(zune_png::zune_core::bit_depth::BitDepth::Eight) {
-        return None;
-    }
-    let w = info.width as u32;
-    let h = info.height as u32;
-    let colorspace = decoder.colorspace()?;
-    let pixels = decoder.decode_raw().ok()?;
-    match colorspace {
-        zune_png::zune_core::colorspace::ColorSpace::Luma => {
-            image::GrayImage::from_raw(w, h, pixels)
-        }
-        zune_png::zune_core::colorspace::ColorSpace::RGB => {
-            let mut out = vec![0u8; (w as usize) * (h as usize)];
-            for (d, px) in out.iter_mut().zip(pixels.chunks_exact(3)) {
-                *d = gray_pixel(px[0], px[1], px[2]);
-            }
-            image::GrayImage::from_raw(w, h, out)
-        }
-        zune_png::zune_core::colorspace::ColorSpace::RGBA => {
-            let mut out = vec![0u8; (w as usize) * (h as usize)];
-            for (d, px) in out.iter_mut().zip(pixels.chunks_exact(4)) {
-                *d = gray_pixel(px[0], px[1], px[2]);
-            }
-            image::GrayImage::from_raw(w, h, out)
-        }
-        _ => None,
-    }
-}
-
 pub fn read_rgb_image(path: &Path) -> Option<RgbImage> {
     let bytes = fs::read(path).ok()?;
     if bytes.is_empty() {
@@ -149,32 +106,6 @@ pub fn decode_rgb_with_fingerprint(path: &Path) -> EngineResult<(u32, u32, Vec<u
     Ok((w, h, img.into_raw(), fingerprint))
 }
 
-pub fn read_gray_image(path: &Path) -> Option<image::GrayImage> {
-    let bytes = fs::read(path).ok()?;
-    if bytes.is_empty() {
-        return None;
-    }
-    if let Some(img) = decode_png_fast_gray(&bytes) {
-        return Some(img);
-    }
-    let dyn_img = image::load_from_memory(&bytes).ok()?;
-    match dyn_img {
-        image::DynamicImage::ImageLuma8(g) => Some(g),
-        image::DynamicImage::ImageRgb8(rgb) => Some(rgb_to_gray(&rgb)),
-        image::DynamicImage::ImageRgba8(rgba) => {
-            let (w, h) = rgba.dimensions();
-            let mut out = image::GrayImage::new(w, h);
-            let src = rgba.as_raw();
-            let dst = out.as_mut();
-            for (d, px) in dst.iter_mut().zip(src.chunks_exact(4)) {
-                *d = gray_pixel(px[0], px[1], px[2]);
-            }
-            Some(out)
-        }
-        other => Some(rgb_to_gray(&other.to_rgb8())),
-    }
-}
-
 fn encode_jpeg(img: &RgbImage, quality: u8) -> EngineResult<Vec<u8>> {
     let mut buf = Vec::new();
     let mut enc = JpegEncoder::new_with_quality(&mut buf, quality);
@@ -203,35 +134,15 @@ fn encode_png(img: &RgbImage, _fast: bool) -> EngineResult<Vec<u8>> {
 const THUMB_CACHE_MAX_BYTES_DEFAULT: u64 = 256 * 1024 * 1024;
 static THUMB_CACHE_WRITES: AtomicUsize = AtomicUsize::new(0);
 
-fn thumbnail_jpeg_bytes(img: &RgbImage, max_edge: u32) -> EngineResult<Vec<u8>> {
-    let (w, h) = img.dimensions();
-    let scale = (max_edge as f64 / w.max(h) as f64).min(1.0);
-    let thumb = if scale < 1.0 {
-        let nw = ((w as f64 * scale).round() as u32).max(1);
-        let nh = ((h as f64 * scale).round() as u32).max(1);
-        imageops::resize(img, nw, nh, imageops::FilterType::Triangle)
-    } else {
-        img.clone()
-    };
-    encode_jpeg(&thumb, 68)
-}
-
-fn thumbnail_data_url(img: &RgbImage, max_edge: u32) -> EngineResult<String> {
-    let bytes = thumbnail_jpeg_bytes(img, max_edge)?;
-    Ok(format!("data:image/jpeg;base64,{}", BASE64.encode(bytes)))
-}
-
 fn thumb_cache_dir() -> PathBuf {
     crate::util::app_data_dir().join("thumb-cache")
 }
 
-fn thumb_cache_max_bytes() -> (u64, bool) {
-    if let Some(raw) = std::env::var_os("FRAMEFORGE_THUMB_CACHE_MAX_BYTES")
-        && let Ok(parsed) = raw.to_string_lossy().parse::<u64>()
-    {
-        return (parsed, true);
-    }
-    (THUMB_CACHE_MAX_BYTES_DEFAULT, false)
+fn thumb_cache_max_bytes() -> u64 {
+    std::env::var("FRAMEFORGE_THUMB_CACHE_MAX_BYTES")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(THUMB_CACHE_MAX_BYTES_DEFAULT)
 }
 
 fn thumb_cache_key(path: &Path, size: u64, mtime_ns: u128) -> String {
@@ -244,55 +155,6 @@ fn thumb_cache_key(path: &Path, size: u64, mtime_ns: u128) -> String {
         )
         .as_bytes(),
     )
-}
-
-fn cached_thumbnail_data_url(
-    path: &Path,
-    cache_dir: &Path,
-    max_edge: u32,
-) -> Option<(String, bool)> {
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    let mtime_ns = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let key = thumb_cache_key(path, meta.len(), mtime_ns);
-    let shard_dir = cache_dir.join(&key[..2]);
-    let cache_file = shard_dir.join(format!("{key}.jpg"));
-
-    if let Ok(bytes) = fs::read(&cache_file)
-        && !bytes.is_empty()
-    {
-        // Touch the entry so pruning evicts the least recently used thumbnails, not the oldest.
-        if let Ok(file) = fs::File::options().write(true).open(&cache_file) {
-            let _ = file.set_modified(SystemTime::now());
-        }
-        return Some((
-            format!("data:image/jpeg;base64,{}", BASE64.encode(bytes)),
-            false,
-        ));
-    }
-
-    let img = read_rgb_image(path)?;
-    let bytes = thumbnail_jpeg_bytes(&img, max_edge).ok()?;
-    if fs::create_dir_all(&shard_dir).is_ok() {
-        let seq = THUMB_CACHE_WRITES.fetch_add(1, Ordering::Relaxed);
-        let tmp = shard_dir.join(format!("{key}.tmp.{}.{seq}", std::process::id()));
-        if fs::write(&tmp, &bytes).is_ok() {
-            if fs::rename(&tmp, &cache_file).is_err() {
-                let _ = fs::remove_file(&tmp);
-            }
-        }
-    }
-    Some((
-        format!("data:image/jpeg;base64,{}", BASE64.encode(bytes)),
-        true,
-    ))
 }
 
 fn prune_thumb_cache(cache_dir: &Path, max_bytes: u64) {
@@ -456,7 +318,7 @@ fn read_frame(path: &Path, frame_index: u64) -> EngineResult<RgbImage> {
     read_video_frame(path, frame_index)
 }
 
-/// Decodes a video or image frame straight to RGB bytes (no JPEG/base64 round-trip) for native UI preview.
+/// Decodes a video or image frame straight to RGB bytes for the UI preview.
 /// Returns `(source_w, source_h, disp_w, disp_h, rgb)`.
 pub fn decode_preview_frame_rgb(
     path: &Path,
@@ -481,6 +343,21 @@ pub fn decode_preview_frame_rgb(
 
 /// Decodes a gallery thumbnail straight to RGB bytes using the shared `<AppData>/thumb-cache` on disk.
 pub fn decode_thumbnail_rgb(path: &Path, max_edge: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let cache_dir = thumb_cache_dir();
+    let (thumb, stored) = cached_thumbnail(path, &cache_dir, max_edge)?;
+    if stored
+        && THUMB_CACHE_WRITES
+            .load(Ordering::Relaxed)
+            .is_multiple_of(64)
+    {
+        prune_thumb_cache(&cache_dir, thumb_cache_max_bytes());
+    }
+    let (w, h) = thumb.dimensions();
+    Some((w, h, thumb.into_raw()))
+}
+
+/// Returns the thumbnail and whether it was just written to the cache.
+fn cached_thumbnail(path: &Path, cache_dir: &Path, max_edge: u32) -> Option<(RgbImage, bool)> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() {
         return None;
@@ -491,7 +368,6 @@ pub fn decode_thumbnail_rgb(path: &Path, max_edge: u32) -> Option<(u32, u32, Vec
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let cache_dir = thumb_cache_dir();
     let key = thumb_cache_key(path, meta.len(), mtime_ns);
     let shard_dir = cache_dir.join(&key[..2]);
     let cache_file = shard_dir.join(format!("{key}.jpg"));
@@ -500,12 +376,11 @@ pub fn decode_thumbnail_rgb(path: &Path, max_edge: u32) -> Option<(u32, u32, Vec
         && !bytes.is_empty()
         && let Ok(dyn_img) = image::load_from_memory(&bytes)
     {
+        // Touch the entry so pruning evicts the least recently used thumbnails, not the oldest.
         if let Ok(file) = fs::File::options().write(true).open(&cache_file) {
             let _ = file.set_modified(SystemTime::now());
         }
-        let rgb = dyn_img.to_rgb8();
-        let (w, h) = rgb.dimensions();
-        return Some((w, h, rgb.into_raw()));
+        return Some((dyn_img.to_rgb8(), false));
     }
 
     let img = read_rgb_image(path)?;
@@ -518,167 +393,20 @@ pub fn decode_thumbnail_rgb(path: &Path, max_edge: u32) -> Option<(u32, u32, Vec
     } else {
         img
     };
+    let mut stored = false;
     if let Ok(bytes) = encode_jpeg(&thumb, 82)
         && fs::create_dir_all(&shard_dir).is_ok()
     {
         let seq = THUMB_CACHE_WRITES.fetch_add(1, Ordering::Relaxed);
         let tmp = shard_dir.join(format!("{key}.tmp.{}.{seq}", std::process::id()));
-        if fs::write(&tmp, &bytes).is_ok() && fs::rename(&tmp, &cache_file).is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        if seq.is_multiple_of(64) {
-            let (max_bytes, _) = thumb_cache_max_bytes();
-            prune_thumb_cache(&cache_dir, max_bytes);
-        }
-    }
-    let (tw, th) = thumb.dimensions();
-    Some((tw, th, thumb.into_raw()))
-}
-
-pub fn image_thumbnails(path_values: &Value) -> EngineResult<Value> {
-    let Some(arr) = path_values.as_array() else {
-        return Err(EngineError::msg(format!(
-            "Mỗi lần chỉ tải từ 1 đến {MAX_THUMBNAIL_REQUEST} thumbnail."
-        )));
-    };
-    if arr.is_empty() || arr.len() > MAX_THUMBNAIL_REQUEST {
-        return Err(EngineError::msg(format!(
-            "Mỗi lần chỉ tải từ 1 đến {MAX_THUMBNAIL_REQUEST} thumbnail."
-        )));
-    }
-    let mut keys = Vec::with_capacity(arr.len());
-    for item in arr {
-        let Some(s) = item.as_str().filter(|s| !s.is_empty()) else {
-            return Err(EngineError::msg("Đường dẫn thumbnail không hợp lệ."));
-        };
-        keys.push(s.to_string());
-    }
-    let cache_dir = thumb_cache_dir();
-    let pairs: Vec<(String, Value, bool)> = keys
-        .into_par_iter()
-        .map(|s| {
-            let path = crate::util::expand_user(&s);
-            let (thumb, wrote) = if is_image_ext(&path) {
-                match cached_thumbnail_data_url(&path, &cache_dir, 180) {
-                    Some((url, wrote)) => (Some(url), wrote),
-                    None => (None, false),
-                }
-            } else {
-                (None, false)
-            };
-            (s, thumb.map(Value::String).unwrap_or(Value::Null), wrote)
-        })
-        .collect();
-    let mut thumbnails = Map::with_capacity(pairs.len());
-    let mut new_writes = 0usize;
-    for (k, v, wrote) in pairs {
-        if wrote {
-            new_writes += 1;
-        }
-        thumbnails.insert(k, v);
-    }
-    if new_writes > 0 {
-        let (max_bytes, custom_cap) = thumb_cache_max_bytes();
-        let total = THUMB_CACHE_WRITES.load(Ordering::Relaxed);
-        if custom_cap || (total % 256) < new_writes {
-            prune_thumb_cache(&cache_dir, max_bytes);
-        }
-    }
-    Ok(json!({ "thumbnails": Value::Object(thumbnails) }))
-}
-
-pub fn preview_frame(
-    path_value: &str,
-    frame_index: i64,
-    max_edge: u32,
-    lossless: bool,
-) -> EngineResult<Value> {
-    let source_path = resolve_existing(path_value)?;
-    let is_image = is_image_ext(&source_path);
-    let fi = frame_index.max(0) as u64;
-
-    if is_image {
-        // Read file once: compute fingerprint and serve original PNG/JPEG bytes directly without
-        // decoding and re-encoding when the format and dimensions already satisfy the request.
-        let raw_bytes = fs::read(&source_path)?;
-        if raw_bytes.is_empty() {
-            return Err(EngineError::msg("Không đọc được ảnh nguồn."));
-        }
-        let image_fingerprint = sha256_bytes(&raw_bytes);
-        let (width, height) = image::ImageReader::new(Cursor::new(&raw_bytes))
-            .with_guessed_format()
-            .map_err(|_| EngineError::msg("Không đọc được ảnh nguồn."))?
-            .into_dimensions()
-            .map_err(|_| EngineError::msg("Không đọc được ảnh nguồn."))?;
-        if width == 0 || height == 0 {
-            return Err(EngineError::msg("Không đọc được ảnh nguồn."));
-        }
-
-        let is_png = raw_bytes.len() >= 8 && &raw_bytes[..8] == b"\x89PNG\r\n\x1a\n";
-        let is_jpeg = raw_bytes.len() >= 2 && raw_bytes[0] == 0xFF && raw_bytes[1] == 0xD8;
-
-        let (encoded, mime) = if lossless && is_png {
-            (raw_bytes, "image/png")
-        } else if !lossless && is_jpeg && width.max(height) <= max_edge {
-            (raw_bytes, "image/jpeg")
-        } else {
-            let mut frame = if let Some(rgb) = decode_png_fast_rgb(&raw_bytes) {
-                rgb
-            } else {
-                image::load_from_memory(&raw_bytes)
-                    .map_err(|_| EngineError::msg("Không đọc được ảnh nguồn."))?
-                    .to_rgb8()
-            };
-            if lossless {
-                (encode_png(&frame, true)?, "image/png")
-            } else {
-                let scale = (max_edge as f64 / width.max(height) as f64).min(1.0);
-                if scale < 1.0 {
-                    let nw = ((width as f64 * scale).round() as u32).max(1);
-                    let nh = ((height as f64 * scale).round() as u32).max(1);
-                    frame = imageops::resize(&frame, nw, nh, imageops::FilterType::Triangle);
-                }
-                (encode_jpeg(&frame, 82)?, "image/jpeg")
+        if fs::write(&tmp, &bytes).is_ok() {
+            stored = fs::rename(&tmp, &cache_file).is_ok();
+            if !stored {
+                let _ = fs::remove_file(&tmp);
             }
-        };
-
-        let data_url = format!("data:{mime};base64,{}", BASE64.encode(encoded));
-        return Ok(json!({
-            "data_url": data_url,
-            "width": width,
-            "height": height,
-            "source_width": width,
-            "source_height": height,
-            "frame_index": fi,
-            "image_fingerprint": image_fingerprint,
-        }));
-    }
-
-    let mut frame = read_video_frame(&source_path, fi)?;
-    let (source_width, source_height) = frame.dimensions();
-    let (width, height) = frame.dimensions();
-
-    let (encoded, mime) = if lossless {
-        (encode_png(&frame, true)?, "image/png")
-    } else {
-        let scale = (max_edge as f64 / width.max(height) as f64).min(1.0);
-        if scale < 1.0 {
-            let nw = ((width as f64 * scale).round() as u32).max(1);
-            let nh = ((height as f64 * scale).round() as u32).max(1);
-            frame = imageops::resize(&frame, nw, nh, imageops::FilterType::Triangle);
         }
-        (encode_jpeg(&frame, 82)?, "image/jpeg")
-    };
-
-    let data_url = format!("data:{mime};base64,{}", BASE64.encode(encoded));
-    Ok(json!({
-        "data_url": data_url,
-        "width": width,
-        "height": height,
-        "source_width": source_width,
-        "source_height": source_height,
-        "frame_index": fi,
-    }))
+    }
+    Some((thumb, stored))
 }
 
 fn center_crop(frame: &RgbImage, width: u32, height: u32) -> EngineResult<(RgbImage, Value)> {
@@ -700,45 +428,6 @@ fn center_crop(frame: &RgbImage, width: u32, height: u32) -> EngineResult<(RgbIm
         cropped,
         json!({ "x": x0, "y": y0, "width": width, "height": height }),
     ))
-}
-
-pub fn preview_center_crop(
-    path_value: &str,
-    frame_index: i64,
-    width: i64,
-    height: i64,
-    max_edge: u32,
-) -> EngineResult<Value> {
-    if !(1..=UHD_WIDTH as i64).contains(&width) || !(1..=UHD_HEIGHT as i64).contains(&height) {
-        return Err(EngineError::msg(
-            "Kích thước crop tối đa là 3840 × 2160 px (4K UHD).",
-        ));
-    }
-    let w = width as u32;
-    let h = height as u32;
-    let source_path = resolve_existing(path_value)?;
-    let fi = frame_index.max(0) as u64;
-    let frame = read_frame(&source_path, fi)?;
-    let (sw, sh) = frame.dimensions();
-    let (mut cropped, crop_rect) = center_crop(&frame, w, h)?;
-    let scale = (max_edge as f64 / w.max(h) as f64).min(1.0);
-    if scale < 1.0 {
-        let nw = ((w as f64 * scale).round() as u32).max(1);
-        let nh = ((h as f64 * scale).round() as u32).max(1);
-        cropped = imageops::resize(&cropped, nw, nh, imageops::FilterType::Triangle);
-    }
-    let encoded = encode_jpeg(&cropped, 82)?;
-    Ok(json!({
-        "data_url": format!("data:image/jpeg;base64,{}", BASE64.encode(encoded)),
-        "width": w,
-        "height": h,
-        "frame_index": fi,
-        "source_width": sw,
-        "source_height": sh,
-        "frame_width": sw,
-        "frame_height": sh,
-        "crop_rect": crop_rect,
-    }))
 }
 
 pub fn dhash(frame: &RgbImage) -> u64 {
@@ -1082,7 +771,6 @@ pub fn extract_frames(
     let mut skipped_files = 0usize;
     let mut failed_sources = 0usize;
 
-    let mut exported: Vec<Value> = Vec::new();
     let mut written_images: Vec<Value> = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
     let mut groups: HashMap<String, CropGroup> = HashMap::new();
@@ -1117,7 +805,6 @@ pub fn extract_frames(
                             .is_some_and(|path| failed.contains(path))
                     };
                     written_images.retain(|item| !listed(item));
-                    exported.retain(|item| !listed(item));
                     exported_images -= failures.len();
                     return Err(failures.into_iter().next().map(|(_, error)| error).unwrap());
                 }
@@ -1162,20 +849,7 @@ pub fn extract_frames(
                     "sharpness_score": sharpness,
                     "overwritten": overwritten,
                 });
-                written_images.push(metadata.clone());
-                if exported.len() < MAX_GALLERY_FILES {
-                    let mut item = metadata.as_object().unwrap().clone();
-                    item.insert(
-                        "name".into(),
-                        json!(target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                    );
-                    item.insert("extraction_settings".into(), extraction_settings.clone());
-                    item.insert(
-                        "thumbnail_data_url".into(),
-                        json!(thumbnail_data_url(crop, 180)?),
-                    );
-                    exported.push(Value::Object(item));
-                }
+                written_images.push(metadata);
                 if pending_writes.len() >= WRITE_BATCH {
                     flush_writes!();
                 }
@@ -1553,16 +1227,11 @@ pub fn extract_frames(
         "skipped_files": skipped_files,
         "failed_sources": failed_sources,
         "elapsed_seconds": elapsed,
-        "files": exported,
-        "file_list_truncated": exported_images > exported.len(),
         "images": written_images,
         "extraction_settings": extraction_settings,
         "errors": errors,
     }))
 }
-
-#[allow(dead_code)]
-fn _unused_cursor(_: Cursor<Vec<u8>>) {}
 
 #[cfg(test)]
 mod tests {
@@ -1587,25 +1256,22 @@ mod tests {
         }
         b.save(&img2).unwrap();
 
-        // First call -> cache miss (wrote=true)
-        let (url1, wrote1) = cached_thumbnail_data_url(&img1, &cache_dir, 180).unwrap();
-        assert!(wrote1);
-        assert!(url1.starts_with("data:image/jpeg;base64,"));
+        let (first, stored) = cached_thumbnail(&img1, &cache_dir, 180).unwrap();
+        assert!(stored);
+        assert_eq!(first.dimensions(), (180, 180));
 
-        // Second call -> cache hit (wrote=false) with identical bytes
-        let (url2, wrote2) = cached_thumbnail_data_url(&img1, &cache_dir, 180).unwrap();
-        assert!(!wrote2);
-        assert_eq!(url1, url2);
+        let (again, stored) = cached_thumbnail(&img1, &cache_dir, 180).unwrap();
+        assert!(!stored, "unchanged file must come from the cache");
+        assert_eq!(again.dimensions(), (180, 180));
 
-        // Overwrite img1 with different content -> cache miss (wrote=true) & different thumbnail
+        // New content under the same path must not reuse the old thumbnail.
         b.save(&img1).unwrap();
-        let (url3, wrote3) = cached_thumbnail_data_url(&img1, &cache_dir, 180).unwrap();
-        assert!(wrote3);
-        assert_ne!(url1, url3);
+        let (changed, stored) = cached_thumbnail(&img1, &cache_dir, 180).unwrap();
+        assert!(stored);
+        assert_ne!(first.get_pixel(0, 0), changed.get_pixel(0, 0));
 
         // Populate second image and prune with a tiny byte limit (1 byte)
-        let (_, wrote_b) = cached_thumbnail_data_url(&img2, &cache_dir, 180).unwrap();
-        assert!(wrote_b);
+        assert!(cached_thumbnail(&img2, &cache_dir, 180).unwrap().1);
         prune_thumb_cache(&cache_dir, 1);
 
         let mut remaining = 0usize;

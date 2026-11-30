@@ -221,14 +221,9 @@ fn run_in_process_loop(
             },
         };
         let progress_tx = tx.clone();
-        let progress_cmd = command.clone();
         let progress_rp = Arc::clone(&repaint);
         let mut on_progress = move |payload: Value| {
-            let _ = progress_tx.send(BackendEvent::Progress {
-                job_id,
-                command: progress_cmd.clone(),
-                payload,
-            });
+            let _ = progress_tx.send(BackendEvent::Progress { job_id, payload });
             progress_rp();
         };
 

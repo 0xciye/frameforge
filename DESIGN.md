@@ -3,7 +3,7 @@
 ## Runtime desktop
 
 - Ứng dụng desktop Rust thuần dùng `eframe/egui 0.37` + `wgpu` (ưu tiên DirectX 12 trên GPU rời, tự fallback sang Vulkan, không dùng OpenGL). Nhúng sẵn font Inter v4.1 (OFL) và bộ icon Lucide (ISC); tỷ lệ phóng giao diện mặc định `1,12` (`Ctrl+=`/`Ctrl+-`/`Ctrl+0`).
-- Bản portable `target/release/FrameForge/` mở trực tiếp `frameforge.exe` kèm `DirectML.dll`; không cần trình duyệt, WebView2, Node hay Python. Lệnh ngắn chạy trực tiếp in-process; tác vụ dài có hủy chạy qua tiến trình con `frameforge.exe --engine-worker`.
+- Bản portable `target/release/FrameForge/` mở trực tiếp `frameforge.exe` kèm `DirectML.dll`. Lệnh ngắn chạy trực tiếp in-process; tác vụ dài có hủy chạy qua tiến trình con `frameforge.exe --engine-worker`.
 
 ## Hướng hình ảnh
 
@@ -12,7 +12,7 @@ Workspace desktop tối, gọn và thiên về thao tác: nền than chì nhiề
 ## Bố cục
 
 - Thanh công cụ trên cùng: dự án mới, mở (kèm danh sách 8 dự án gần nhất), lưu, Nhập ảnh, Auto label, Xuất YOLO và trạng thái engine.
-- Thanh bước đánh số theo pipeline: 1 Trích xuất (nhập ảnh/video), 2 Gán nhãn (nhập model, gợi ý AI, duyệt/gán lại), 3 Dataset (lưu dataset), hiển thị số đếm thật của dự án; bước đang mở có nền xanh và số tô đậm. Không có tab huấn luyện. Nút Auto label trên toolbar mở tab Gán nhãn. Cỡ chữ tối thiểu 10px (rework 2026-11-18 tăng từ 7–9px để dễ đọc).
+- Thanh bước đánh số theo pipeline: 1 Trích xuất (nhập ảnh/video), 2 Gán nhãn (nhập model, gợi ý AI, duyệt/gán lại), 3 Dataset (lưu dataset), hiển thị số đếm thật của dự án; bước đang mở có nền xanh và số tô đậm. Nút Auto label trên toolbar mở tab Gán nhãn. Cỡ chữ tối thiểu 10px (rework 2026-11-18 tăng từ 7–9px để dễ đọc).
 - Cột trái: import, kéo thả và chọn nguồn media (có nút chọn/bỏ chọn tất cả); drag overlay phủ toàn cửa sổ phản hồi khi người dùng kéo tệp vào app ở mọi tab.
 - Trung tâm: preview frame thật từ video tối đa 3840×2160 giải mã trực tiếp lên texture GPU, overlay crop tâm cam liền nét hoặc lưới mảnh khớp công thức engine, điều khiển frame/timeline (kèm `Từ đây`/`Đến đây` và phím `Space`/`←`/`→`). Tọa độ overlay dùng kích thước frame nguồn.
 - Cột phải: sampling, filter, chế độ crop, kích thước crop/output, định dạng và thư mục đầu ra (có nút Mở thư mục trong Explorer và Sao chép đường dẫn).
@@ -31,7 +31,7 @@ Workspace desktop tối, gọn và thiên về thao tác: nền than chì nhiề
 
 ## Lọc ảnh trùng và ảnh mờ khi trích
 
-- Khi trích: công tắc “Gộp ảnh gần giống” và thanh “Độ khác biệt” (1–30%, mặc định 5%); công tắc “Bỏ ảnh mờ” với thanh “Độ nét” thang `0–500`. Tab Lọc ảnh cho ảnh đã có trong dự án đã bị gỡ (user request 2026-11-30).
+- Khi trích: công tắc “Gộp ảnh gần giống” và thanh “Độ khác biệt” (1–30%, mặc định 5%); công tắc “Bỏ ảnh mờ” với thanh “Độ nét” thang `0–500`.
 
 Ba vùng làm việc giữ đồng thời trên màn hình. Splitter giữa source/preview/settings và trên gallery kéo được bằng chuột; kích thước lưu trong `<AppData>/ui-prefs.json`. Cửa sổ khởi tạo ở 1440×960, tối thiểu 1024×700.
 

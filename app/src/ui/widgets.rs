@@ -8,9 +8,8 @@ use crate::theme::{
     self, BLUE, BLUE_BORDER, BLUE_HOVER, BLUE_ICON, BLUE_SOFT, BLUE_STRONG, BLUE_TEXT_SOFT,
     BUTTON_SUBTLE_BG, BUTTON_SUBTLE_BORDER, BUTTON_SUBTLE_HOVER, BUTTON_SUBTLE_HOVER_BORDER,
     DANGER, DANGER_BG, DANGER_BORDER, DANGER_BTN_BG, DANGER_BTN_BORDER, DANGER_BTN_HOVER,
-    DANGER_TEXT, FOCUS_RING, LINE, LINE_SOFT, PANEL_BG, PANEL_INSET, SPLITTER_BAR,
-    SPLITTER_BAR_ACTIVE, TEXT, TEXT_DISABLED, TEXT_MUTED, TEXT_SECONDARY, TOOL_HOVER_BG,
-    TOOL_HOVER_BORDER,
+    DANGER_TEXT, FOCUS_RING, LINE, LINE_SOFT, PANEL_BG, SPLITTER_BAR, SPLITTER_BAR_ACTIVE, TEXT,
+    TEXT_DISABLED, TEXT_MUTED, TEXT_SECONDARY, TOOL_HOVER_BG, TOOL_HOVER_BORDER,
 };
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -51,14 +50,6 @@ pub fn panel_frame() -> Frame {
         .corner_radius(CornerRadius::same(7))
 }
 
-#[allow(dead_code)]
-pub fn inset_frame() -> Frame {
-    Frame::new()
-        .fill(PANEL_INSET)
-        .stroke(Stroke::new(1.0, LINE_SOFT))
-        .corner_radius(CornerRadius::same(6))
-}
-
 pub fn panel_heading(
     ui: &mut Ui,
     title: &str,
@@ -89,7 +80,6 @@ pub fn panel_heading(
 }
 
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 pub enum ButtonTone {
     Primary,
     Secondary,

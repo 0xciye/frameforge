@@ -50,8 +50,6 @@ use crate::ui::label::model_panel::{InferenceProgressState, RegisteredModel};
 use crate::ui::label::{LabelCommand, LabelWorkspaceState, show_label_tab};
 use crate::ui::steps::show_step_bar;
 use crate::ui::toolbar::{ActiveTab, ToolbarAction, show_toolbar};
-#[cfg(debug_assertions)]
-use crate::ui::widget_gallery::{WidgetGalleryState, show_widget_gallery};
 use crate::ui::widgets::{confirm_modal, error_banner};
 
 /// UI preferences are written at most once per second instead of on every image switch.
@@ -88,8 +86,6 @@ fn parse_launch_args() -> LaunchArgs {
                     initial_tab = match val.as_str() {
                         "label" => ActiveTab::Label,
                         "dataset" => ActiveTab::Dataset,
-                        #[cfg(debug_assertions)]
-                        "gallery" => ActiveTab::WidgetGallery,
                         _ => ActiveTab::Extract,
                     };
                 }
@@ -104,7 +100,7 @@ fn parse_launch_args() -> LaunchArgs {
                     screenshot_out = Some(PathBuf::from(val));
                 }
             }
-            "--bench-n4" => {
+            "--bench" => {
                 if let Some(val) = args.next() {
                     bench_mode = match val.as_str() {
                         "switch" => Some(BenchMode::Switch),
@@ -373,8 +369,6 @@ struct FrameForgeApp {
     extract: ExtractWorkspaceState,
     label: LabelWorkspaceState,
     dataset: DatasetWorkspaceState,
-    #[cfg(debug_assertions)]
-    gallery: WidgetGalleryState,
     screenshot_out: Option<PathBuf>,
     frame_counter: u32,
     bench: Option<BenchRunner>,
@@ -454,8 +448,6 @@ impl FrameForgeApp {
             extract,
             label,
             dataset: DatasetWorkspaceState::default(),
-            #[cfg(debug_assertions)]
-            gallery: WidgetGalleryState::default(),
             screenshot_out: launch.screenshot_out,
             frame_counter: 0,
             bench: launch
@@ -589,8 +581,6 @@ impl FrameForgeApp {
             ActiveTab::Extract => "extract",
             ActiveTab::Label => "label",
             ActiveTab::Dataset => "dataset",
-            #[cfg(debug_assertions)]
-            ActiveTab::WidgetGallery => "extract",
         };
         let session_meta = json!({
             "project_path": self.project_path,
@@ -1447,9 +1437,7 @@ impl FrameForgeApp {
     fn poll_backend_events(&mut self) {
         for event in self.backend.poll_events() {
             match event {
-                BackendEvent::Progress {
-                    job_id, payload, ..
-                } => {
+                BackendEvent::Progress { job_id, payload } => {
                     if self.active_extract_job == Some(job_id) {
                         if let Ok(prog) = serde_json::from_value::<ExtractionProgress>(payload) {
                             self.extract.progress = Some(prog);
@@ -3108,8 +3096,6 @@ impl FrameForgeApp {
         let mut cmd_new = false;
         let mut cmd_open = false;
         let mut cmd_save = false;
-        #[cfg(debug_assertions)]
-        let mut toggle_gallery = false;
 
         ctx.input(|i| {
             if i.modifiers.command {
@@ -3132,10 +3118,6 @@ impl FrameForgeApp {
                     cmd_save = true;
                 }
             }
-            #[cfg(debug_assertions)]
-            if i.key_pressed(Key::F12) {
-                toggle_gallery = true;
-            }
         });
 
         if reset_scale {
@@ -3154,15 +3136,6 @@ impl FrameForgeApp {
             self.request_open_project(None);
         } else if cmd_save {
             self.request_save_project(None);
-        }
-
-        #[cfg(debug_assertions)]
-        if toggle_gallery {
-            self.active_tab = if self.active_tab == ActiveTab::WidgetGallery {
-                ActiveTab::Extract
-            } else {
-                ActiveTab::WidgetGallery
-            };
         }
     }
 }
@@ -3331,8 +3304,6 @@ impl eframe::App for FrameForgeApp {
                         engine_ready,
                     );
                 }
-                #[cfg(debug_assertions)]
-                ActiveTab::WidgetGallery => show_widget_gallery(ui, &mut self.gallery),
             });
 
         if !extract_commands.is_empty() {

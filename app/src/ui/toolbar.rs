@@ -22,8 +22,6 @@ pub enum ActiveTab {
     Extract,
     Label,
     Dataset,
-    #[cfg(debug_assertions)]
-    WidgetGallery,
 }
 
 pub enum ToolbarAction {

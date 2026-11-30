@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -49,7 +47,6 @@ pub fn canonical_allowed_directory(
     Ok(canonical)
 }
 
-#[allow(dead_code)]
 pub fn open_directory_in_explorer(dir: &Path, allowed_roots: &[PathBuf]) -> Result<(), String> {
     let canonical = canonical_allowed_directory(dir, allowed_roots)?;
     Command::new("explorer.exe")

@@ -341,26 +341,3 @@ pub fn import_images(
         "error_count": total_errors,
     }))
 }
-
-pub fn import_labelme_folder(
-    project_value: &str,
-    folder_value: &str,
-    mark_reviewed: bool,
-) -> EngineResult<Value> {
-    let folder = resolve_existing(folder_value)?;
-    if !folder.is_dir() {
-        return Err(EngineError::msg(
-            "Hãy chọn thư mục chứa ảnh và JSON LabelMe/X-AnyLabeling.",
-        ));
-    }
-    let mut res = import_images(
-        project_value,
-        &json!([folder.to_string_lossy()]),
-        mark_reviewed,
-        false,
-    )?;
-    if let Some(obj) = res.as_object_mut() {
-        obj.insert("folder".into(), json!(folder.to_string_lossy()));
-    }
-    Ok(res)
-}

@@ -9,8 +9,6 @@ use crate::theme::{
     STEPBAR_HEIGHT, TEXT, TEXT_MUTED, TEXT_SECONDARY, TOPBAR_BG,
 };
 use crate::ui::toolbar::ActiveTab;
-#[cfg(debug_assertions)]
-use crate::ui::widgets::{ButtonTone, styled_button};
 use crate::ui::widgets::{apply_cursor, draw_focus_ring};
 
 fn step_button(
@@ -250,32 +248,6 @@ pub fn show_step_bar(
                 {
                     *active_tab = ActiveTab::Dataset;
                 }
-
-                #[cfg(debug_assertions)]
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let is_gallery = *active_tab == ActiveTab::WidgetGallery;
-                    let tone = if is_gallery {
-                        ButtonTone::Primary
-                    } else {
-                        ButtonTone::Secondary
-                    };
-                    if styled_button(
-                        ui,
-                        Some(icons::EYE),
-                        "F12 · Mẫu giao diện",
-                        tone,
-                        true,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        *active_tab = if is_gallery {
-                            ActiveTab::Extract
-                        } else {
-                            ActiveTab::WidgetGallery
-                        };
-                    }
-                });
             });
         });
 }

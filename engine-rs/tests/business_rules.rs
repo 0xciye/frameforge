@@ -35,6 +35,10 @@ fn canon_str(path: &Path) -> String {
         .into_owned()
 }
 
+fn fingerprint(path: &str) -> String {
+    frameforge_engine::util::sha256_bytes(&fs::read(path).unwrap())
+}
+
 fn make_box_image(path: &str, source_id: &str, frame_index: i64, x_min: f64, x_max: f64) -> Value {
     json!({
         "path": path,
@@ -447,11 +451,7 @@ fn sidecar_external_edit_wins_and_preserves_unknown_shapes() {
     assert!((anns[0]["x_max"].as_f64().unwrap() - 90.0).abs() < 1e-3);
 
     // Save a new manual box via save_annotations -> unknown polygon must stay in sidecar JSON!
-    let preview = req(
-        "preview_frame",
-        json!({ "path": img_str, "frame_index": 0, "lossless": true }),
-    );
-    let fp = preview["data"]["image_fingerprint"].as_str().unwrap();
+    let fp = fingerprint(&img_str);
     let saved = req(
         "save_annotations",
         json!({
@@ -654,15 +654,11 @@ fn one_object_keeps_one_box_when_saving_reviewing_and_exporting() {
         .sum();
     assert_eq!(boxes, 3, "{report}");
 
-    let fingerprint = {
-        use sha2::{Digest, Sha256};
-        hex::encode(Sha256::digest(fs::read(&images[1]).unwrap()))
-    };
     let response = req(
         "save_annotations",
         json!({
             "path": proj_str, "image_path": images[1], "status": "reviewed",
-            "image_fingerprint": fingerprint,
+            "image_fingerprint": fingerprint(&images[1]),
             "annotations": [
                 manual("old", [20.0, 20.0, 40.0, 40.0]),
                 manual("new", [21.0, 21.0, 41.0, 41.0]),

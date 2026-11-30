@@ -29,9 +29,6 @@ pub type ProgressFn<'a> = &'a mut dyn FnMut(Value);
 pub const SUPPORTED_COMMANDS: &[&str] = &[
     "health",
     "inspect_sources",
-    "preview_frame",
-    "preview_center_crop",
-    "image_thumbnails",
     "extract_frames",
     "create_project",
     "save_project",
@@ -42,7 +39,6 @@ pub const SUPPORTED_COMMANDS: &[&str] = &[
     "relocate_images",
     "review_images",
     "import_images",
-    "import_labelme_folder",
     "review_ai_negative_candidate",
     "load_project",
     "save_session",
@@ -83,9 +79,6 @@ pub fn handle_health() -> Value {
         "capabilities": [
             "health",
             "inspect_sources",
-            "preview_frame",
-            "preview_center_crop",
-            "image_thumbnails",
             "extract_frames",
             "save_annotations",
             "ai_annotation_review",
@@ -94,7 +87,7 @@ pub fn handle_health() -> Value {
             "project_persistence",
             "project_class_schema",
             "inference_capabilities",
-            "yolo11n_inference",
+            "onnx_inference",
             "project_batch_inference",
             "candidate_negative_review",
             "model_registry",
@@ -167,24 +160,6 @@ fn dispatch(
                 .unwrap_or_default();
             Ok(media::inspect_sources(&paths))
         }
-        "preview_frame" => {
-            let path = req_str(args, "path")?;
-            let frame_index = opt_i64(args, "frame_index", 0)?;
-            let lossless = args.get("lossless").and_then(Value::as_bool) == Some(true);
-            media::preview_frame(path, frame_index, 1600, lossless)
-        }
-        "preview_center_crop" => {
-            let path = req_str(args, "path")?;
-            let frame_index = opt_i64(args, "frame_index", 0)?;
-            let width = req_val(args, "width")?
-                .as_i64()
-                .ok_or_else(|| EngineError::msg("Chiều rộng crop không hợp lệ."))?;
-            let height = req_val(args, "height")?
-                .as_i64()
-                .ok_or_else(|| EngineError::msg("Chiều cao crop không hợp lệ."))?;
-            media::preview_center_crop(path, frame_index, width, height, 1600)
-        }
-        "image_thumbnails" => media::image_thumbnails(args.get("paths").unwrap_or(&Value::Null)),
         "extract_frames" => {
             let paths: Vec<String> = args
                 .get("paths")
@@ -293,12 +268,6 @@ fn dispatch(
             let dry_run = opt_bool(args, "dry_run", false)?;
             labelme::import_images(path, paths, mark_reviewed, dry_run)
         }
-        "import_labelme_folder" => {
-            let path = req_str(args, "path")?;
-            let folder = req_str(args, "folder")?;
-            let mark_reviewed = opt_bool(args, "mark_reviewed", false)?;
-            labelme::import_labelme_folder(path, folder, mark_reviewed)
-        }
         "review_ai_negative_candidate" => {
             let path = req_str(args, "path")?;
             let cand_id = req_str(args, "candidate_id")?;
@@ -308,8 +277,7 @@ fn dispatch(
         }
         "load_project" => {
             let path = req_str(args, "path")?;
-            let compact = opt_bool(args, "compact", false)?;
-            project_store::load_project_wire(path, compact)
+            project_store::load_project(path)
         }
         "save_session" => {
             let project = req_val(args, "project")?;

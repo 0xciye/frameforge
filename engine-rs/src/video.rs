@@ -358,10 +358,6 @@ mod win_mf {
             Self::open_with(path, None)
         }
 
-        pub fn decodes_on_gpu(&self) -> bool {
-            self.gpu.is_some()
-        }
-
         fn open_with(path: &Path, gpu: Option<GpuCopy>) -> EngineResult<Self> {
             let unreadable = || {
                 EngineError::msg(

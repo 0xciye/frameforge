@@ -5,7 +5,7 @@
   <p>Rust · egui + wgpu (DX12/Vulkan) · ONNX Runtime DirectML · YOLO</p>
 </div>
 
-FrameForge là ứng dụng desktop Rust thuần tạo dataset object detection bằng một pipeline duy nhất: **nhập model → nhập ảnh/video → model gắn nhãn → người dùng duyệt/gán lại → lưu dataset**. FrameForge không huấn luyện hay đánh giá model. Bản portable mở trực tiếp cửa sổ FrameForge vẽ bằng GPU; không dùng WebView2, trình duyệt, Node hay Python.
+FrameForge là ứng dụng desktop Rust thuần tạo dataset object detection bằng một pipeline duy nhất: **nhập model → nhập ảnh/video → model gắn nhãn → người dùng duyệt/gán lại → lưu dataset**. FrameForge không huấn luyện hay đánh giá model. Bản portable mở trực tiếp cửa sổ FrameForge vẽ bằng GPU.
 
 ## Quy trình chính
 
@@ -20,10 +20,9 @@ FrameForge là ứng dụng desktop Rust thuần tạo dataset object detection 
 ## Giới hạn và hành vi
 
 - **Video và kích thước ảnh đầu ra tối đa 4K UHD 3840×2160.** Chọn **Dùng kích thước nguồn** để giữ nguyên kích thước frame. Exact Center Crop và Crop lưới giữ pixel gốc; PNG mặc định lưu không mất dữ liệu. Bộ lọc độ nét đo trực tiếp trên vùng crop.
-- **Gộp frame gần trùng khi trích xuất:** crop liên tiếp thay đổi ít hơn ngưỡng (mặc định 5% trên thumbnail xám 32×32) được gom nhóm, chỉ ghi crop nét nhất. Không còn tab Lọc ảnh cho ảnh đã có trong dự án (gỡ 2026-11-30); xóa ảnh thừa bằng nút thùng rác trong tab Gán nhãn.
+- **Gộp frame gần trùng khi trích xuất:** crop liên tiếp thay đổi ít hơn ngưỡng (mặc định 5% trên thumbnail xám 32×32) được gom nhóm, chỉ ghi crop nét nhất. Xóa ảnh thừa bằng nút thùng rác trong tab Gán nhãn.
 - **Negative sampling** mặc định nhắm tỷ lệ tối đa 10% trên dataset cuối và cũng bỏ ảnh gần trùng (dHash ≤1).
 - Model `.onnx` được kiểm tra metadata detection, class schema và checksum trước khi dùng; chỉ chạy trên GPU qua DirectML (RX 6600 khoảng 13 ms/ảnh 640 px); không có GPU thì báo lỗi, không chạy CPU. YOLO26 cần xuất ONNX với `end2end=False`. Gợi ý AI cần review trước khi vào dataset.
-- Checkpoint không ghi `imgsz` sẽ đọc `args.yaml` cùng run; nếu cả hai thiếu metadata, dùng mặc định 640 và báo rõ.
 
 ## Lớp của dự án
 
@@ -35,7 +34,7 @@ FrameForge chỉ gán box: thủ công, hoặc bằng model YOLO nhập qua “N
 
 ## Bắt đầu
 
-Chỉ cần Rust stable (MSVC trên Windows); không cần Python hay Node.js. Từ thư mục repository:
+Cần Rust stable (MSVC trên Windows). Từ thư mục repository:
 
 Windows (PowerShell):
 
@@ -57,11 +56,11 @@ Workspace gồm 3 crate Rust: `app` (giao diện `eframe/egui 0.37` + `wgpu` DX1
 
 ## Trạng thái
 
-Pipeline nhập model, trích xuất media, gợi ý AI, duyệt nhãn và xuất dataset đã hoàn thiện đầy đủ trong ứng dụng desktop Rust thuần; các phần huấn luyện, đánh giá model, Champion/Challenger, lineage dataset, tab Lọc ảnh và Smart Folder Discovery đã được gỡ. Xem [DEVELOPMENT.md](DEVELOPMENT.md) để biết số đo thực tế trước/sau, phạm vi kiểm chứng và giới hạn.
+Pipeline nhập model, trích xuất media, gợi ý AI, duyệt nhãn và xuất dataset đã hoàn thiện đầy đủ trong ứng dụng desktop Rust thuần. Xem [DEVELOPMENT.md](DEVELOPMENT.md) để biết số đo thực tế trước/sau, phạm vi kiểm chứng và giới hạn.
 
 ## Tình trạng phát hành
 
-FrameForge phiên bản `3.0.0` (2026-11-30), chỉ hỗ trợ Windows. Toàn bộ giao diện và engine viết bằng Rust thuần, không cần WebView2, Node hay Python: thư mục portable 2 tệp **61,11 MiB** (`frameforge.exe` + `DirectML.dll`), RAM khi mở 4.215 ảnh ở tab Trích xuất khoảng **229 MB** (giảm ~75% so với bản Tauri cũ 907–934 MB), 1 tiến trình, CPU rảnh 0,00 s. Kiểm tra máy sạch và soak video thực nhiều codec vẫn là giới hạn chưa kiểm chứng. Xem [DEVELOPMENT.md](DEVELOPMENT.md).
+FrameForge phiên bản `3.0.0` (2026-11-30), chỉ hỗ trợ Windows. Toàn bộ giao diện và engine viết bằng Rust thuần: thư mục portable 2 tệp khoảng **61 MiB** (`frameforge.exe` + `DirectML.dll`), RAM khi mở 4.215 ảnh ở tab Trích xuất khoảng **229 MB**, 1 tiến trình, CPU rảnh 0,00 s. Kiểm tra máy sạch và soak video thực nhiều codec vẫn là giới hạn chưa kiểm chứng. Xem [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Giấy phép
 
@@ -74,4 +73,4 @@ Mã nguồn FrameForge được cấp phép theo GNU AGPL phiên bản 3 trở l
 
 ## Model VALORANT đã chuyển tương thích — 2026-11-30
 
-Đã tạo riêng `VALORANT_HEAVY_640_FP16_FRAMEFORGE.onnx` cạnh model gốc trong `sysx_revamp/src/models/onnx`, không đưa model vào Git. Bỏ hậu xử lý end2end không tương thích DirectML, đổi box sang xywh và xuất thô `[1,9,33600]`; giữ nguyên 184 tensor trọng số/bias và 5 class. Engine Rust release và engine portable hiện có đều nhập và chạy 20 ảnh thật qua DirectML ở confidence 35%, trả 30 box. Chưa click-through UI hoặc so sánh chất lượng với đầu ra end2end gốc.
+Đã tạo riêng `VALORANT_HEAVY_640_FP16_FRAMEFORGE.onnx` cạnh model gốc trong `sysx_revamp/src/models/onnx`, không đưa model vào Git. Bỏ hậu xử lý end2end không tương thích DirectML, đổi box sang xywh và xuất thô `[1,9,33600]`; giữ nguyên 184 tensor trọng số/bias và 5 class. Engine Rust release và engine portable đều nhập và chạy 20 ảnh thật qua DirectML ở confidence 35%, trả 30 box. Chưa click-through UI hoặc so sánh chất lượng với đầu ra end2end gốc.

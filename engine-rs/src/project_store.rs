@@ -485,48 +485,7 @@ pub fn project_images_for_inference(
     }))
 }
 
-fn split_dir_and_name(p: &str) -> Option<(&str, &str)> {
-    let pos = p.rfind(['\\', '/'])?;
-    let name = &p[pos + 1..];
-    if name.is_empty() {
-        return None;
-    }
-    Some((&p[..=pos], name))
-}
-
-fn intern_string(
-    table: &mut Vec<String>,
-    index: &mut HashMap<String, usize>,
-    value: &str,
-) -> usize {
-    if let Some(&idx) = index.get(value) {
-        return idx;
-    }
-    let idx = table.len();
-    table.push(value.to_string());
-    index.insert(value.to_string(), idx);
-    idx
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CompactImageSource {
-    path: String,
-    name: String,
-    kind: String,
-    width: i64,
-    height: i64,
-    fps: Option<f64>,
-    frame_count: Option<i64>,
-    duration_seconds: Option<f64>,
-    size_bytes: Option<i64>,
-}
-
 pub fn load_project(path_value: &str) -> EngineResult<Value> {
-    load_project_wire(path_value, false)
-}
-
-pub fn load_project_wire(path_value: &str, compact: bool) -> EngineResult<Value> {
     let path = resolve_existing(path_value)?;
     if !has_ext(&path, ".ffproj") || !path.is_file() {
         return Err(EngineError::msg(
@@ -623,20 +582,14 @@ pub fn load_project_wire(path_value: &str, compact: bool) -> EngineResult<Value>
             obj.insert("x_max".into(), json!(r.get::<_, f64>(5)?));
             obj.insert("y_max".into(), json!(r.get::<_, f64>(6)?));
             let confidence: Option<f64> = r.get(7)?;
-            if !compact || confidence.is_some() {
-                obj.insert("confidence".into(), json!(confidence));
-            }
+            obj.insert("confidence".into(), json!(confidence));
             obj.insert("source".into(), json!(source));
             obj.insert("review_status".into(), json!(review_status));
             if has_prov {
                 let model_id: Option<String> = r.get(10)?;
                 let ckpt_sha: Option<String> = r.get(11)?;
-                if !compact || model_id.is_some() {
-                    obj.insert("source_model_id".into(), json!(model_id));
-                }
-                if !compact || ckpt_sha.is_some() {
-                    obj.insert("checkpoint_sha256".into(), json!(ckpt_sha));
-                }
+                obj.insert("source_model_id".into(), json!(model_id));
+                obj.insert("checkpoint_sha256".into(), json!(ckpt_sha));
             }
             Ok((image_path, Value::Object(obj)))
         })?;
@@ -663,9 +616,7 @@ pub fn load_project_wire(path_value: &str, compact: bool) -> EngineResult<Value>
             obj.insert("review_status".into(), json!(r.get::<_, String>(5)?));
             obj.insert("created_at".into(), json!(r.get::<_, String>(6)?));
             let reviewed_at: Option<String> = r.get(7)?;
-            if !compact || reviewed_at.is_some() {
-                obj.insert("reviewed_at".into(), json!(reviewed_at));
-            }
+            obj.insert("reviewed_at".into(), json!(reviewed_at));
             Ok((ip, Value::Object(obj)))
         })?;
         for r in rows {
@@ -721,14 +672,6 @@ pub fn load_project_wire(path_value: &str, compact: bool) -> EngineResult<Value>
          FROM images"
     };
 
-    let mut path_prefixes: Vec<String> = Vec::new();
-    let mut prefix_index: HashMap<String, usize> = HashMap::new();
-    let mut source_ids: Vec<String> = Vec::new();
-    let mut source_id_index: HashMap<String, usize> = HashMap::new();
-    let mut source_paths: Vec<String> = Vec::new();
-    let mut source_path_index: HashMap<String, usize> = HashMap::new();
-    let mut image_index_by_path: HashMap<String, (usize, i64, i64)> = HashMap::new();
-
     let mut images = Vec::new();
     {
         let mut stmt = conn.prepare(img_sql)?;
@@ -749,109 +692,40 @@ pub fn load_project_wire(path_value: &str, compact: bool) -> EngineResult<Value>
         })?;
         for r in rows {
             let (ip, sp, fi, w, h, status, sid, ts, sharp, cr, es) = r?;
-            let img_idx = images.len();
-            if compact {
-                image_index_by_path.insert(ip.clone(), (img_idx, w, h));
-            }
             let mut obj = Map::new();
-            if compact {
-                if let Some((dir, name)) = split_dir_and_name(&ip) {
-                    let d = intern_string(&mut path_prefixes, &mut prefix_index, dir);
-                    obj.insert("d".into(), json!(d));
-                    obj.insert("f".into(), json!(name));
-                } else {
-                    obj.insert("path".into(), json!(ip));
-                }
-                match sp {
-                    Some(ref s) if s == &ip => {}
-                    Some(ref s) => {
-                        let spi = intern_string(&mut source_paths, &mut source_path_index, s);
-                        obj.insert("sp".into(), json!(spi));
-                    }
-                    None => {
-                        obj.insert("source_path".into(), Value::Null);
-                    }
-                }
-                if let Some(fi_val) = fi {
-                    obj.insert("frame_index".into(), json!(fi_val));
-                }
-                obj.insert("w".into(), json!(w));
-                obj.insert("h".into(), json!(h));
-                if status != "ready" {
-                    obj.insert("status".into(), json!(status));
-                }
-                if has_v2 {
-                    if let Some(ref sid_val) = sid {
-                        let sidi = intern_string(&mut source_ids, &mut source_id_index, sid_val);
-                        obj.insert("sid".into(), json!(sidi));
-                    }
-                    if let Some(ts_val) = ts {
-                        obj.insert("timestamp_seconds".into(), json!(ts_val));
-                    }
-                    if let Some(sharp_val) = sharp {
-                        obj.insert("sharpness_score".into(), json!(sharp_val));
-                    }
-                    if let Some(cr_str) = cr
-                        && let Ok(v) = serde_json::from_str::<Value>(&cr_str)
-                    {
-                        obj.insert("crop_rect".into(), v);
-                    }
-                    if let Some(es_str) = es
-                        && let Ok(v) = serde_json::from_str::<Value>(&es_str)
-                    {
-                        obj.insert("extraction_settings".into(), v);
-                    }
-                }
-                if let Some(anns) = annotations.remove(&ip)
-                    && !anns.is_empty()
+            obj.insert("path".into(), json!(ip));
+            obj.insert("source_path".into(), json!(sp));
+            obj.insert("frame_index".into(), json!(fi));
+            obj.insert("width".into(), json!(w));
+            obj.insert("height".into(), json!(h));
+            obj.insert("status".into(), json!(status));
+            if has_v2 {
+                obj.insert("source_id".into(), json!(sid));
+                obj.insert("timestamp_seconds".into(), json!(ts));
+                obj.insert("sharpness_score".into(), json!(sharp));
+                if let Some(cr_str) = cr
+                    && let Ok(v) = serde_json::from_str::<Value>(&cr_str)
                 {
-                    obj.insert("annotations".into(), Value::Array(anns));
+                    obj.insert("crop_rect".into(), v);
                 }
-                if let Some(cands) = negative_candidates.remove(&ip)
-                    && !cands.is_empty()
+                if let Some(es_str) = es
+                    && let Ok(v) = serde_json::from_str::<Value>(&es_str)
                 {
-                    obj.insert("negative_candidates".into(), Value::Array(cands));
+                    obj.insert("extraction_settings".into(), v);
                 }
-                if let Some(atts) = inference_attempts.remove(&ip)
-                    && !atts.is_empty()
-                {
-                    obj.insert("inference_attempts".into(), Value::Array(atts));
-                }
-            } else {
-                obj.insert("path".into(), json!(ip));
-                obj.insert("source_path".into(), json!(sp));
-                obj.insert("frame_index".into(), json!(fi));
-                obj.insert("width".into(), json!(w));
-                obj.insert("height".into(), json!(h));
-                obj.insert("status".into(), json!(status));
-                if has_v2 {
-                    obj.insert("source_id".into(), json!(sid));
-                    obj.insert("timestamp_seconds".into(), json!(ts));
-                    obj.insert("sharpness_score".into(), json!(sharp));
-                    if let Some(cr_str) = cr
-                        && let Ok(v) = serde_json::from_str::<Value>(&cr_str)
-                    {
-                        obj.insert("crop_rect".into(), v);
-                    }
-                    if let Some(es_str) = es
-                        && let Ok(v) = serde_json::from_str::<Value>(&es_str)
-                    {
-                        obj.insert("extraction_settings".into(), v);
-                    }
-                }
-                obj.insert(
-                    "annotations".into(),
-                    Value::Array(annotations.remove(&ip).unwrap_or_default()),
-                );
-                obj.insert(
-                    "negative_candidates".into(),
-                    Value::Array(negative_candidates.remove(&ip).unwrap_or_default()),
-                );
-                obj.insert(
-                    "inference_attempts".into(),
-                    Value::Array(inference_attempts.remove(&ip).unwrap_or_default()),
-                );
             }
+            obj.insert(
+                "annotations".into(),
+                Value::Array(annotations.remove(&ip).unwrap_or_default()),
+            );
+            obj.insert(
+                "negative_candidates".into(),
+                Value::Array(negative_candidates.remove(&ip).unwrap_or_default()),
+            );
+            obj.insert(
+                "inference_attempts".into(),
+                Value::Array(inference_attempts.remove(&ip).unwrap_or_default()),
+            );
             images.push(Value::Object(obj));
         }
     }
@@ -861,21 +735,6 @@ pub fn load_project_wire(path_value: &str, compact: bool) -> EngineResult<Value>
         let mut out = Vec::new();
         for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
             let s = row?;
-            if compact
-                && let Ok(src) = serde_json::from_str::<CompactImageSource>(&s)
-                && src.kind == "image"
-                && src.fps.is_none()
-                && src.frame_count == Some(1)
-                && src.duration_seconds == Some(0.0)
-                && let Some(size_bytes) = src.size_bytes
-                && let Some(&(img_idx, iw, ih)) = image_index_by_path.get(&src.path)
-                && iw == src.width
-                && ih == src.height
-                && split_dir_and_name(&src.path).map(|(_, f)| f) == Some(src.name.as_str())
-            {
-                out.push(json!([img_idx, size_bytes]));
-                continue;
-            }
             out.push(
                 serde_json::from_str(&s)
                     .map_err(|e| EngineError::msg(format!("Không đọc được dự án: {e}")))?,
@@ -908,12 +767,6 @@ pub fn load_project_wire(path_value: &str, compact: bool) -> EngineResult<Value>
     result.insert("settings".into(), Value::Object(settings));
     result.insert("images".into(), Value::Array(images));
     result.insert("class_names".into(), json!(class_names));
-    if compact {
-        result.insert("wire_format".into(), json!("compact-v1"));
-        result.insert("path_prefixes".into(), json!(path_prefixes));
-        result.insert("source_ids".into(), json!(source_ids));
-        result.insert("source_paths".into(), json!(source_paths));
-    }
     Ok(Value::Object(result))
 }
 
@@ -1062,14 +915,4 @@ pub fn delete_project_class(path_value: &str, class_id: usize) -> EngineResult<V
         "deleted_class": removed_name,
         "deleted_boxes": deleted_boxes,
     }))
-}
-
-pub fn open_valid_project(path_value: &str) -> EngineResult<std::path::PathBuf> {
-    let path = resolve_existing(path_value)?;
-    if !has_ext(&path, ".ffproj") || !path.is_file() || !is_frameforge_project(&path)? {
-        return Err(EngineError::msg(
-            "Hãy chọn một tệp dự án FrameForge .ffproj.",
-        ));
-    }
-    Ok(path)
 }

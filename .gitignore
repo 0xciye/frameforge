@@ -1,6 +1,5 @@
 # Build artifacts
 target
-engine-rs/target
 
 # SQLite WAL / side files
 *.ffproj-shm

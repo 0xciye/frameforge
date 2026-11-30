@@ -10,7 +10,7 @@ use ort::session::Session;
 use ort::value::{Tensor, TensorElementType, ValueType};
 use rayon::prelude::*;
 use regex::Regex;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::error::{EngineError, EngineResult};
 use crate::media::read_rgb_image;
@@ -804,17 +804,4 @@ impl OnnxDetector {
         }
         Ok(out)
     }
-}
-
-#[allow(dead_code)]
-pub fn model_info_json(info: &ModelInfo) -> Value {
-    json!({
-        "class_names": info.class_names,
-        "input_height": info.input_height,
-        "input_width": info.input_width,
-        "end2end": info.end2end,
-        "architecture": info.architecture,
-        "model": info.model_label,
-        "exporter_version": info.ultralytics_version,
-    })
 }

@@ -25,7 +25,6 @@ pub const BLUE_BORDER: Color32 = Color32::from_rgb(0x2f, 0x5a, 0x88);
 pub const BLUE_TEXT_SOFT: Color32 = Color32::from_rgb(0xee, 0xf5, 0xff);
 pub const BLUE_ICON: Color32 = Color32::from_rgb(0x7a, 0xb6, 0xff);
 
-#[allow(dead_code)]
 pub const OK: Color32 = Color32::from_rgb(0x4f, 0xbf, 0x83);
 pub const WARN: Color32 = Color32::from_rgb(0xe3, 0xb4, 0x57);
 pub const DANGER: Color32 = Color32::from_rgb(0xf2, 0x8c, 0x83);
@@ -38,7 +37,6 @@ pub const DANGER_BTN_BORDER: Color32 = Color32::from_rgb(0x89, 0x52, 0x49);
 
 pub const FOCUS_RING: Color32 = Color32::from_rgb(0x78, 0xb2, 0xff);
 pub const SELECTION_BG: Color32 = Color32::from_rgb(0x28, 0x6b, 0xb0);
-#[allow(dead_code)]
 pub const CROP_ORANGE: Color32 = Color32::from_rgb(0xff, 0xad, 0x52);
 
 pub const BUTTON_SUBTLE_BG: Color32 = Color32::from_rgb(0x24, 0x26, 0x2a);
@@ -48,8 +46,6 @@ pub const BUTTON_SUBTLE_HOVER_BORDER: Color32 = Color32::from_rgb(0x4e, 0x79, 0x
 pub const TOOL_HOVER_BG: Color32 = Color32::from_rgb(0x25, 0x27, 0x2b);
 pub const TOOL_HOVER_BORDER: Color32 = Color32::from_rgb(0x38, 0x3a, 0x40);
 pub const INPUT_BG: Color32 = Color32::from_rgb(0x16, 0x17, 0x19);
-#[allow(dead_code)]
-pub const INPUT_BORDER: Color32 = Color32::from_rgb(0x3a, 0x3c, 0x42);
 pub const SPLITTER_BAR: Color32 = Color32::from_rgb(0x45, 0x48, 0x4f);
 pub const SPLITTER_BAR_ACTIVE: Color32 = Color32::from_rgb(0x65, 0xa8, 0xfb);
 

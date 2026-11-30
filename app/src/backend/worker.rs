@@ -133,55 +133,6 @@ impl WorkerManager {
     }
 }
 
-pub fn locate_worker_command() -> Result<(PathBuf, Vec<&'static str>), String> {
-    if let Ok(exe) = std::env::current_exe()
-        && exe
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case("frameforge.exe"))
-    {
-        return Ok((exe, vec!["--engine-worker"]));
-    }
-    locate_engine_exe().map(|p| (p, Vec::new()))
-}
-
-pub fn locate_engine_exe() -> Result<PathBuf, String> {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let portable = dir
-            .join("engine-runtime")
-            .join("frameforge-engine")
-            .join("frameforge-engine.exe");
-        if portable.is_file() {
-            return Ok(portable);
-        }
-        let sibling = dir.join("frameforge-engine.exe");
-        if sibling.is_file() {
-            return Ok(sibling);
-        }
-        // In `cargo test`, test binaries live inside `target/debug/deps/`.
-        if let Some(parent) = dir.parent() {
-            let parent_bin = parent.join("frameforge-engine.exe");
-            if parent_bin.is_file() {
-                return Ok(parent_bin);
-            }
-        }
-    }
-
-    for candidate in [
-        "target/release/frameforge-engine.exe",
-        "target/debug/frameforge-engine.exe",
-    ] {
-        let p = PathBuf::from(candidate);
-        if p.is_file() {
-            return Ok(p);
-        }
-    }
-
-    Err("Không tìm thấy frameforge-engine.exe để chạy tác vụ nền.".to_owned())
-}
-
 pub fn read_bounded_diagnostics<R: Read>(mut reader: R) -> String {
     let mut retained = Vec::with_capacity(4096);
     let mut buf = [0u8; 8192];
@@ -258,9 +209,10 @@ fn park_warm(warm: &Arc<Mutex<WarmSlot>>, process: WorkerProcess) {
 }
 
 fn spawn_process(app_data_dir: &Path) -> Result<WorkerProcess, String> {
-    let (engine_exe, worker_args) = locate_worker_command()?;
+    let engine_exe = std::env::current_exe()
+        .map_err(|err| format!("Không xác định được tệp chạy của FrameForge: {err}"))?;
     let mut cmd = Command::new(&engine_exe);
-    cmd.args(&worker_args)
+    cmd.arg("--engine-worker")
         .env("FRAMEFORGE_APP_DATA", app_data_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -415,11 +367,7 @@ impl WorkerManager {
                     match classify_worker_line(&line, &request_id) {
                         WorkerLine::Ignored => {}
                         WorkerLine::Progress(payload) => {
-                            let _ = tx.send(BackendEvent::Progress {
-                                job_id,
-                                command: command.to_owned(),
-                                payload,
-                            });
+                            let _ = tx.send(BackendEvent::Progress { job_id, payload });
                             repaint();
                         }
                         WorkerLine::Final(msg) => {

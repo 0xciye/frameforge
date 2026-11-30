@@ -7,11 +7,9 @@ use crate::state::project::ProjectState;
 pub struct JobId(pub u64);
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub enum BackendEvent {
     Progress {
         job_id: JobId,
-        command: String,
         payload: Value,
     },
     Finished {
@@ -41,14 +39,9 @@ pub struct HealthResponse {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
 pub struct InferenceCapabilities {
     #[serde(default)]
     pub available: bool,
-    #[serde(default)]
-    pub onnxruntime_version: Option<String>,
-    #[serde(default)]
-    pub providers: Vec<String>,
     #[serde(default)]
     pub preferred_device: Option<String>,
     #[serde(default)]

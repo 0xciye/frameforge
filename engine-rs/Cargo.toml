@@ -2,14 +2,9 @@
 name = "frameforge-engine"
 version = "3.0.0"
 edition = "2024"
-description = "FrameForge pure Rust local JSON-lines engine"
-
-[[bin]]
-name = "frameforge-engine"
-path = "src/main.rs"
+description = "FrameForge media, project, dataset and inference engine"
 
 [dependencies]
-base64 = "0.22"
 chrono = { version = "0.4", features = ["clock"] }
 dunce = "1"
 half = "2"
