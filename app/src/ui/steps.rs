@@ -173,7 +173,31 @@ fn step_connector(ui: &mut Ui) {
     );
 }
 
-pub fn show_step_bar(ui: &mut Ui, active_tab: &mut ActiveTab) {
+pub fn show_step_bar(
+    ui: &mut Ui,
+    active_tab: &mut ActiveTab,
+    total_images: usize,
+    todo_images: usize,
+    reviewed_images: usize,
+) {
+    let label_badge = if total_images > 0 {
+        Some(if todo_images > 0 {
+            format!(
+                "còn {}",
+                crate::state::project::format_vi_count(todo_images)
+            )
+        } else {
+            crate::state::project::format_vi_count(total_images)
+        })
+    } else {
+        None
+    };
+    let dataset_badge = if reviewed_images > 0 {
+        Some(crate::state::project::format_vi_count(reviewed_images))
+    } else {
+        None
+    };
+
     Frame::new()
         .fill(TOPBAR_BG)
         .stroke(Stroke::NONE)
@@ -206,7 +230,7 @@ pub fn show_step_bar(ui: &mut Ui, active_tab: &mut ActiveTab) {
                     "2",
                     icons::SETTINGS_2,
                     "Gán nhãn",
-                    None,
+                    label_badge.as_deref(),
                     *active_tab == ActiveTab::Label,
                 )
                 .clicked()
@@ -219,7 +243,7 @@ pub fn show_step_bar(ui: &mut Ui, active_tab: &mut ActiveTab) {
                     "3",
                     icons::DATABASE,
                     "Dataset",
-                    None,
+                    dataset_badge.as_deref(),
                     *active_tab == ActiveTab::Dataset,
                 )
                 .clicked()

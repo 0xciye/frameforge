@@ -468,7 +468,6 @@ pub fn horizontal_splitter(
     response
 }
 
-#[allow(dead_code)]
 pub fn confirm_modal(
     ctx: &egui::Context,
     open: &mut bool,

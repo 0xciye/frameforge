@@ -24,7 +24,6 @@ const READ_POOL_THREADS: usize = 3;
 pub struct Backend {
     next_id: AtomicU64,
     read_tx: Sender<Task>,
-    #[allow(dead_code)]
     write_tx: Sender<Task>,
     event_tx: Sender<BackendEvent>,
     event_rx: Receiver<BackendEvent>,
@@ -87,7 +86,6 @@ impl Backend {
         job_id
     }
 
-    #[allow(dead_code)]
     pub fn run_write(&self, command: impl Into<String>, arguments: Value) -> JobId {
         let job_id = self.alloc_id();
         let _ = self.write_tx.send(Task {
@@ -117,12 +115,10 @@ impl Backend {
         self.workers.cancel(job_id)
     }
 
-    #[allow(dead_code)]
     pub fn cancel_all_workers(&self) {
         self.workers.cancel_all();
     }
 
-    #[allow(dead_code)]
     pub fn has_active_worker_jobs(&self) -> bool {
         self.workers.has_active_jobs()
     }
@@ -135,7 +131,6 @@ impl Backend {
         out
     }
 
-    #[allow(dead_code)]
     pub fn app_data_dir(&self) -> &PathBuf {
         &self.app_data_dir
     }
