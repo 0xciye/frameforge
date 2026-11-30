@@ -456,6 +456,85 @@ fn read_frame(path: &Path, frame_index: u64) -> EngineResult<RgbImage> {
     read_video_frame(path, frame_index)
 }
 
+/// Decodes a video or image frame straight to RGB bytes (no JPEG/base64 round-trip) for native UI preview.
+/// Returns `(source_w, source_h, disp_w, disp_h, rgb)`.
+pub fn decode_preview_frame_rgb(
+    path: &Path,
+    frame_index: u64,
+    max_edge: u32,
+) -> EngineResult<(u32, u32, u32, u32, Vec<u8>)> {
+    let resolved = resolve_existing(path.to_string_lossy().as_ref())?;
+    let frame = read_frame(&resolved, frame_index)?;
+    let (src_w, src_h) = frame.dimensions();
+    require_uhd(src_w, src_h)?;
+    let display = if max_edge > 0 && (src_w > max_edge || src_h > max_edge) {
+        let scale = (max_edge as f64 / src_w as f64).min(max_edge as f64 / src_h as f64);
+        let nw = ((src_w as f64 * scale).round() as u32).max(1);
+        let nh = ((src_h as f64 * scale).round() as u32).max(1);
+        imageops::resize(&frame, nw, nh, imageops::FilterType::Triangle)
+    } else {
+        frame
+    };
+    let (dw, dh) = display.dimensions();
+    Ok((src_w, src_h, dw, dh, display.into_raw()))
+}
+
+/// Decodes a gallery thumbnail straight to RGB bytes using the shared `<AppData>/thumb-cache` on disk.
+pub fn decode_thumbnail_rgb(path: &Path, max_edge: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let cache_dir = thumb_cache_dir();
+    let key = thumb_cache_key(path, meta.len(), mtime_ns);
+    let shard_dir = cache_dir.join(&key[..2]);
+    let cache_file = shard_dir.join(format!("{key}.jpg"));
+
+    if let Ok(bytes) = fs::read(&cache_file)
+        && !bytes.is_empty()
+        && let Ok(dyn_img) = image::load_from_memory(&bytes)
+    {
+        if let Ok(file) = fs::File::options().write(true).open(&cache_file) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+        let rgb = dyn_img.to_rgb8();
+        let (w, h) = rgb.dimensions();
+        return Some((w, h, rgb.into_raw()));
+    }
+
+    let img = read_rgb_image(path)?;
+    let (w, h) = img.dimensions();
+    let thumb = if w > max_edge || h > max_edge {
+        let scale = (max_edge as f64 / w as f64).min(max_edge as f64 / h as f64);
+        let nw = ((w as f64 * scale).round() as u32).max(1);
+        let nh = ((h as f64 * scale).round() as u32).max(1);
+        imageops::resize(&img, nw, nh, imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    if let Ok(bytes) = encode_jpeg(&thumb, 82)
+        && fs::create_dir_all(&shard_dir).is_ok()
+    {
+        let seq = THUMB_CACHE_WRITES.fetch_add(1, Ordering::Relaxed);
+        let tmp = shard_dir.join(format!("{key}.tmp.{}.{seq}", std::process::id()));
+        if fs::write(&tmp, &bytes).is_ok() && fs::rename(&tmp, &cache_file).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        if seq.is_multiple_of(64) {
+            let (max_bytes, _) = thumb_cache_max_bytes();
+            prune_thumb_cache(&cache_dir, max_bytes);
+        }
+    }
+    let (tw, th) = thumb.dimensions();
+    Some((tw, th, thumb.into_raw()))
+}
+
 pub fn image_thumbnails(path_values: &Value) -> EngineResult<Value> {
     let Some(arr) = path_values.as_array() else {
         return Err(EngineError::msg(format!(

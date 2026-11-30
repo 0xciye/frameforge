@@ -693,7 +693,6 @@ pub fn draw_brand_mark(ui: &mut Ui) {
     }
 }
 
-#[allow(dead_code)]
 pub fn crop_preview_box(ui: &Ui, rect: Rect, label: &str) {
     ui.painter().rect(
         rect,

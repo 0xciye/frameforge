@@ -22,23 +22,26 @@ use egui_wgpu::{WgpuConfiguration, WgpuSetup, wgpu};
 use serde_json::{Value, json};
 
 use crate::backend::Backend;
-use crate::backend::security::{validate_extension, validate_path_limit};
+use crate::backend::security::{
+    open_directory_in_explorer, validate_extension, validate_path_limit,
+};
 use crate::backend::types::{
     BackendEvent, EngineStatus, HealthResponse, InferenceCapabilities, JobId,
 };
 use crate::state::prefs::UiPrefs;
 use crate::state::project::{
-    Annotation, ProjectState, format_vi_count, project_name_from_path,
+    Annotation, MediaSource, ProjectImage, ProjectState, format_vi_count, project_name_from_path,
     project_path_for_image_folder,
 };
 use crate::state::session::{SessionSnapshot, session_save_delay_ms};
-use crate::textures::ImageTextureCache;
+use crate::textures::{ImageTextureCache, PreviewTextureLoader, ThumbnailTextureCache};
 use crate::theme::{
     APP_BG, BLUE, DEFAULT_UI_SCALE, LINE_SOFT, MAX_UI_SCALE, MIN_UI_SCALE, OK, STATUSBAR_HEIGHT,
     TEXT, TEXT_MUTED, TOPBAR_BG,
 };
 use crate::ui::dataset::{DatasetShellState, show_dataset_tab};
-use crate::ui::extract::{ExtractShellState, show_extract_tab};
+use crate::ui::extract::options::{ExtractionOptions, ExtractionProgress};
+use crate::ui::extract::{ExtractCommand, ExtractWorkspaceState, show_extract_tab};
 use crate::ui::label::canvas::SaveStatus;
 use crate::ui::label::model_panel::{InferenceProgressState, RegisteredModel};
 use crate::ui::label::{LabelCommand, LabelWorkspaceState, show_label_tab};
@@ -201,6 +204,10 @@ enum PendingJob {
         project_path: String,
         action: String,
     },
+    InspectSources {
+        input_paths: Vec<String>,
+    },
+    ExtractFrames,
 }
 
 enum ActiveModal {
@@ -252,6 +259,15 @@ enum ActiveModal {
         class_id: usize,
         class_name: String,
         box_count: usize,
+    },
+    ConfirmImportImagesOrSources {
+        input_paths: Vec<String>,
+        sources: Vec<MediaSource>,
+    },
+    ConfirmOverwriteExtract {
+        source_paths: Vec<String>,
+        output_dir: String,
+        options: ExtractionOptions,
     },
 }
 
@@ -308,6 +324,8 @@ fn percentile_ms(samples: &[f64], pct: f64) -> f64 {
 struct FrameForgeApp {
     backend: Backend,
     textures: ImageTextureCache,
+    preview_loader: PreviewTextureLoader,
+    thumbs: ThumbnailTextureCache,
     engine_status: EngineStatus,
     engine_version: Option<String>,
     gpu_ready: bool,
@@ -321,6 +339,7 @@ struct FrameForgeApp {
 
     pending_jobs: HashMap<JobId, PendingJob>,
     active_inference_job: Option<JobId>,
+    active_extract_job: Option<JobId>,
     importing: bool,
     opening_project: bool,
     session_loaded: bool,
@@ -339,7 +358,7 @@ struct FrameForgeApp {
     gpu_label: String,
     status_text: String,
     error_message: Option<String>,
-    extract: ExtractShellState,
+    extract: ExtractWorkspaceState,
     label: LabelWorkspaceState,
     dataset: DatasetShellState,
     #[cfg(debug_assertions)]
@@ -356,7 +375,9 @@ impl FrameForgeApp {
         let repaint_ctx = cc.egui_ctx.clone();
         let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(move || repaint_ctx.request_repaint());
         let backend = Backend::new(Arc::clone(&repaint));
-        let textures = ImageTextureCache::new(repaint);
+        let textures = ImageTextureCache::new(Arc::clone(&repaint));
+        let preview_loader = PreviewTextureLoader::new(Arc::clone(&repaint));
+        let thumbs = ThumbnailTextureCache::new(repaint);
         let prefs = UiPrefs::load(backend.app_data_dir());
         let ui_scale = prefs.ui_scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
         cc.egui_ctx.set_zoom_factor(ui_scale);
@@ -373,7 +394,7 @@ impl FrameForgeApp {
             })
             .unwrap_or_else(|| "wgpu".to_owned());
 
-        let extract = ExtractShellState {
+        let extract = ExtractWorkspaceState {
             source_width: prefs.source_width,
             settings_width: prefs.settings_width,
             gallery_height: prefs.gallery_height,
@@ -386,6 +407,8 @@ impl FrameForgeApp {
         let mut app = Self {
             backend,
             textures,
+            preview_loader,
+            thumbs,
             engine_status: EngineStatus::Checking,
             engine_version: None,
             gpu_ready: false,
@@ -397,6 +420,7 @@ impl FrameForgeApp {
             prefs,
             pending_jobs: HashMap::new(),
             active_inference_job: None,
+            active_extract_job: None,
             importing: false,
             opening_project: false,
             session_loaded: false,
@@ -518,7 +542,10 @@ impl FrameForgeApp {
     }
 
     fn has_unsaved_or_active_work(&self) -> bool {
-        self.dirty || self.backend.has_active_worker_jobs() || self.label.inference_busy
+        self.dirty
+            || self.backend.has_active_worker_jobs()
+            || self.label.inference_busy
+            || self.extract.extracting
     }
 
     fn request_new_project(&mut self) {
@@ -1031,6 +1058,197 @@ impl FrameForgeApp {
         }
     }
 
+    fn dispatch_inspect_sources(&mut self, input_paths: Vec<String>) {
+        if input_paths.is_empty() {
+            return;
+        }
+        self.status_text = "Đang kiểm tra nguồn media".to_owned();
+        let id = self
+            .backend
+            .run_short("inspect_sources", json!({ "paths": input_paths }));
+        self.pending_jobs
+            .insert(id, PendingJob::InspectSources { input_paths });
+    }
+
+    fn add_media_sources(&mut self, sources: Vec<MediaSource>) {
+        let mut added_count = 0usize;
+        for src in sources {
+            let p = src.path.clone();
+            if !self.project.sources.iter().any(|s| s.path == p) {
+                self.project.sources.push(src);
+                added_count += 1;
+            }
+            self.extract.selected_paths.insert(p.clone());
+            if self.extract.active_source_path.is_none() {
+                self.extract.active_source_path = Some(p);
+                self.extract.frame_index = 0;
+            }
+        }
+        if added_count > 0 {
+            self.dirty = true;
+            self.bump_project_revision();
+            self.schedule_session_save();
+            self.status_text = format!("Đã thêm {} nguồn media", format_vi_count(added_count));
+        }
+    }
+
+    fn dispatch_extract_frames(
+        &mut self,
+        source_paths: Vec<String>,
+        output_dir: String,
+        options: ExtractionOptions,
+    ) {
+        self.extract.output_directory = output_dir.clone();
+        self.extract.extracting = true;
+        self.extract.progress = Some(ExtractionProgress::default());
+        self.error_message = None;
+        self.status_text = "Đang trích xuất frame".to_owned();
+        let job_id = self.backend.run_worker(
+            "extract_frames",
+            json!({
+                "paths": source_paths,
+                "output_dir": output_dir,
+                "options": options.to_json_value(),
+            }),
+        );
+        self.active_extract_job = Some(job_id);
+        self.pending_jobs.insert(job_id, PendingJob::ExtractFrames);
+    }
+
+    fn allowed_open_roots(&self) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        if let Some(pp) = self.project_path.as_deref()
+            && let Some(parent) = Path::new(pp).parent()
+        {
+            roots.push(parent.to_path_buf());
+        }
+        if !self.extract.output_directory.trim().is_empty() {
+            roots.push(PathBuf::from(&self.extract.output_directory));
+        }
+        if let Some(def) = self
+            .extract
+            .default_output_dir(self.project_path.as_deref())
+        {
+            roots.push(PathBuf::from(def));
+        }
+        roots
+    }
+
+    fn handle_extract_commands(&mut self, commands: Vec<ExtractCommand>) {
+        for cmd in commands {
+            match cmd {
+                ExtractCommand::AddMediaFiles => {
+                    if let Some(files) = rfd::FileDialog::new()
+                        .set_title("Thêm video và ảnh")
+                        .add_filter(
+                            "Video và ảnh",
+                            &[
+                                "mp4", "mov", "mkv", "avi", "webm", "jpg", "jpeg", "png", "bmp",
+                                "tif", "tiff", "webp",
+                            ],
+                        )
+                        .pick_files()
+                    {
+                        let paths: Vec<String> = files
+                            .into_iter()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect();
+                        self.dispatch_inspect_sources(paths);
+                    }
+                }
+                ExtractCommand::AddMediaFolder => {
+                    if let Some(folders) = rfd::FileDialog::new()
+                        .set_title("Chọn thư mục media")
+                        .pick_folders()
+                    {
+                        let paths: Vec<String> = folders
+                            .into_iter()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect();
+                        self.dispatch_inspect_sources(paths);
+                    }
+                }
+                ExtractCommand::RemoveSource(path) => {
+                    self.project.sources.retain(|s| s.path != path);
+                    self.extract.selected_paths.remove(&path);
+                    if self.extract.active_source_path.as_deref() == Some(path.as_str()) {
+                        self.extract.active_source_path =
+                            self.project.sources.first().map(|s| s.path.clone());
+                        self.extract.frame_index = 0;
+                        self.extract.playing = false;
+                        self.preview_loader.clear();
+                    }
+                    self.dirty = true;
+                    self.bump_project_revision();
+                    self.schedule_session_save();
+                }
+                ExtractCommand::ChooseOutputDir => {
+                    if let Some(dir) = rfd::FileDialog::new()
+                        .set_title("Chọn thư mục lưu frame")
+                        .pick_folder()
+                    {
+                        self.extract.output_directory = dir.to_string_lossy().into_owned();
+                    }
+                }
+                ExtractCommand::OpenOutputDir(dir) => {
+                    let roots = self.allowed_open_roots();
+                    if let Err(err) = open_directory_in_explorer(Path::new(&dir), &roots) {
+                        self.error_message = Some(err);
+                    }
+                }
+                ExtractCommand::StartExtraction {
+                    source_paths,
+                    output_dir,
+                    options,
+                } => {
+                    let destination = match output_dir {
+                        Some(d) if !d.trim().is_empty() => d,
+                        _ => {
+                            let Some(picked) = rfd::FileDialog::new()
+                                .set_title("Chọn thư mục lưu frame")
+                                .pick_folder()
+                            else {
+                                continue;
+                            };
+                            picked.to_string_lossy().into_owned()
+                        }
+                    };
+                    if options.existing_file_behavior == "overwrite" {
+                        self.active_modal = Some(ActiveModal::ConfirmOverwriteExtract {
+                            source_paths,
+                            output_dir: destination,
+                            options,
+                        });
+                    } else {
+                        self.dispatch_extract_frames(source_paths, destination, options);
+                    }
+                }
+                ExtractCommand::CancelExtraction => {
+                    if let Some(job_id) = self.active_extract_job {
+                        let _ = self.backend.cancel_worker(job_id);
+                        self.status_text = "Đang dừng trích xuất...".to_owned();
+                    }
+                }
+                ExtractCommand::OptionsChanged(opts) => {
+                    self.project.settings = opts.to_json_value();
+                    self.dirty = true;
+                    self.schedule_session_save();
+                }
+                ExtractCommand::OpenImageInLabel(path) => {
+                    self.label.image_filter = crate::ui::label::filters::ImageFilter::All;
+                    self.label.search_query.clear();
+                    self.label.active_path = path.clone();
+                    self.label.selected_annotation_id = None;
+                    self.active_tab = ActiveTab::Label;
+                    if let Some(pp) = self.project_path.clone() {
+                        self.prefs.set_last_image(&pp, &path);
+                        self.save_prefs();
+                    }
+                }
+            }
+        }
+    }
+
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let hovered = ctx.input(|i| !i.raw.hovered_files.is_empty());
         if hovered {
@@ -1086,7 +1304,11 @@ impl FrameForgeApp {
             .into_iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
-        self.begin_import_paths(paths);
+        if self.active_tab == ActiveTab::Extract {
+            self.dispatch_inspect_sources(paths);
+        } else {
+            self.begin_import_paths(paths);
+        }
     }
 
     fn poll_backend_events(&mut self) {
@@ -1095,7 +1317,11 @@ impl FrameForgeApp {
                 BackendEvent::Progress {
                     job_id, payload, ..
                 } => {
-                    if self.active_inference_job == Some(job_id) {
+                    if self.active_extract_job == Some(job_id) {
+                        if let Ok(prog) = serde_json::from_value::<ExtractionProgress>(payload) {
+                            self.extract.progress = Some(prog);
+                        }
+                    } else if self.active_inference_job == Some(job_id) {
                         let stage = payload
                             .get("stage")
                             .and_then(Value::as_str)
@@ -1195,6 +1421,8 @@ impl FrameForgeApp {
             PendingJob::CreateProject { path, then_import } => match result {
                 Ok(_) => {
                     self.textures.clear();
+                    self.preview_loader.clear();
+                    self.thumbs.clear();
                     self.project = ProjectState {
                         name: project_name_from_path(Path::new(&path)),
                         ..Default::default()
@@ -1202,6 +1430,9 @@ impl FrameForgeApp {
                     self.project_path = Some(path.clone());
                     self.dirty = false;
                     self.bump_project_revision();
+                    self.extract.sync_from_project(&self.project);
+                    self.extract.output_directory.clear();
+                    self.extract.progress = None;
                     self.label.reset_for_new_project(None, &self.project);
                     self.prefs.remember_project(&path);
                     self.save_prefs();
@@ -1276,6 +1507,11 @@ impl FrameForgeApp {
 
                         if !preserve_active_image || !same_project {
                             self.textures.clear();
+                            self.preview_loader.clear();
+                            self.thumbs.clear();
+                            self.extract.sync_from_project(&self.project);
+                            self.extract.output_directory.clear();
+                            self.extract.progress = None;
                             let saved_last = self.prefs.last_image(&path).map(str::to_owned);
                             self.label
                                 .reset_for_new_project(saved_last.as_deref(), &self.project);
@@ -1814,6 +2050,158 @@ impl FrameForgeApp {
                     }
                 }
             }
+            PendingJob::InspectSources { input_paths } => match result {
+                Ok(data) => {
+                    let sources: Vec<MediaSource> = data
+                        .get("sources")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                        .unwrap_or_default();
+                    let unsupported = data
+                        .get("unsupported_count")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let first_err = data
+                        .get("errors")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .and_then(|e| e.get("message"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+
+                    if sources.is_empty() {
+                        self.error_message =
+                            Some(first_err.unwrap_or_else(|| {
+                                "Không tìm thấy video hoặc ảnh hợp lệ.".to_owned()
+                            }));
+                        self.status_text = "Không có nguồn hợp lệ".to_owned();
+                    } else if sources.iter().all(|s| s.kind == "image") {
+                        self.active_modal = Some(ActiveModal::ConfirmImportImagesOrSources {
+                            input_paths,
+                            sources,
+                        });
+                    } else {
+                        self.add_media_sources(sources);
+                        if unsupported > 0 || first_err.is_some() {
+                            let mut parts = Vec::new();
+                            if unsupported > 0 {
+                                parts.push(format!("{unsupported} tệp không hỗ trợ đã bỏ qua."));
+                            }
+                            if let Some(msg) = first_err {
+                                parts.push(msg);
+                            }
+                            self.error_message = Some(parts.join(" "));
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.error_message = Some(err);
+                    self.status_text = "Kiểm tra nguồn thất bại".to_owned();
+                }
+            },
+            PendingJob::ExtractFrames => {
+                if self.active_extract_job == Some(job_id) {
+                    self.active_extract_job = None;
+                }
+                self.extract.extracting = false;
+                match result {
+                    Ok(data) => {
+                        if let Ok(prog) = serde_json::from_value::<ExtractionProgress>(data.clone())
+                        {
+                            self.extract.progress = Some(prog);
+                        }
+                        let ext_settings = data.get("extraction_settings").cloned();
+                        let written_arr = data
+                            .get("images")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        let mut existing_by_path: HashMap<String, usize> = self
+                            .project
+                            .images
+                            .iter()
+                            .enumerate()
+                            .map(|(i, img)| (img.path.clone(), i))
+                            .collect();
+                        let mut overwritten_labeled = 0usize;
+
+                        for item in written_arr {
+                            let overwritten = item
+                                .get("overwritten")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let Ok(mut parsed) = serde_json::from_value::<ProjectImage>(item)
+                            else {
+                                continue;
+                            };
+                            parsed.extraction_settings = ext_settings.clone();
+                            let img_path = parsed.path.clone();
+                            if overwritten {
+                                self.textures.invalidate(&img_path);
+                                self.thumbs.invalidate(&img_path);
+                                self.label.history.delete_for_path(&img_path);
+                            }
+                            if let Some(&idx) = existing_by_path.get(&img_path) {
+                                if overwritten {
+                                    let prev = &self.project.images[idx];
+                                    if !prev.annotations.is_empty()
+                                        || !prev.negative_candidates.is_empty()
+                                        || prev.status == "reviewed"
+                                    {
+                                        overwritten_labeled += 1;
+                                    }
+                                    parsed.status = "ready".to_owned();
+                                    parsed.annotations.clear();
+                                    parsed.negative_candidates.clear();
+                                    parsed.inference_attempts.clear();
+                                    self.project.images[idx] = parsed;
+                                } else {
+                                    let prev = &self.project.images[idx];
+                                    parsed.status = prev.status.clone();
+                                    parsed.annotations = prev.annotations.clone();
+                                    parsed.negative_candidates = prev.negative_candidates.clone();
+                                    parsed.inference_attempts = prev.inference_attempts.clone();
+                                    self.project.images[idx] = parsed;
+                                }
+                            } else {
+                                existing_by_path.insert(img_path, self.project.images.len());
+                                self.project.images.push(parsed);
+                            }
+                        }
+
+                        self.dirty = true;
+                        self.bump_project_revision();
+                        self.schedule_session_save();
+
+                        let exported = data
+                            .get("exported_images")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as usize;
+                        self.status_text =
+                            format!("Đã trích xuất {} ảnh", format_vi_count(exported));
+                        if overwritten_labeled > 0 {
+                            self.error_message = Some(format!(
+                                "{overwritten_labeled} ảnh bị ghi đè đã được xóa nhãn và gợi ý AI cũ."
+                            ));
+                        } else if let Some(first_err) = data
+                            .get("errors")
+                            .and_then(Value::as_array)
+                            .and_then(|a| a.first())
+                            .and_then(|e| e.get("message"))
+                            .and_then(Value::as_str)
+                        {
+                            self.error_message = Some(first_err.to_owned());
+                        }
+                    }
+                    Err(err) => {
+                        if err.contains("Đã hủy") {
+                            self.status_text = "Đã dừng trích xuất".to_owned();
+                        } else {
+                            self.error_message = Some(err);
+                            self.status_text = "Trích xuất thất bại".to_owned();
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2243,6 +2631,66 @@ impl FrameForgeApp {
                     }
                 }
             }
+            ActiveModal::ConfirmImportImagesOrSources {
+                input_paths,
+                sources,
+            } => {
+                let body = format!(
+                    "Đã chọn {} ảnh. Thêm thẳng vào dự án để gán nhãn tại chỗ hay đưa vào danh sách nguồn để cắt crop?",
+                    format_vi_count(sources.len())
+                );
+                match confirm_modal(
+                    ctx,
+                    &mut open,
+                    "Thêm ảnh",
+                    &body,
+                    "Thêm để gán nhãn",
+                    "Nguồn cắt frame",
+                    false,
+                ) {
+                    Some(true) => {
+                        self.begin_import_paths(input_paths);
+                    }
+                    Some(false) => {
+                        self.add_media_sources(sources);
+                    }
+                    None => {
+                        self.active_modal = Some(ActiveModal::ConfirmImportImagesOrSources {
+                            input_paths,
+                            sources,
+                        });
+                    }
+                }
+            }
+            ActiveModal::ConfirmOverwriteExtract {
+                source_paths,
+                output_dir,
+                options,
+            } => {
+                let body =
+                    format!("Các tệp ảnh trùng tên trong thư mục sau sẽ bị ghi đè:\n{output_dir}");
+                match confirm_modal(
+                    ctx,
+                    &mut open,
+                    "Xác nhận ghi đè",
+                    &body,
+                    "Ghi đè tệp trùng",
+                    "Hủy",
+                    true,
+                ) {
+                    Some(true) => {
+                        self.dispatch_extract_frames(source_paths, output_dir, options);
+                    }
+                    Some(false) => {}
+                    None => {
+                        self.active_modal = Some(ActiveModal::ConfirmOverwriteExtract {
+                            source_paths,
+                            output_dir,
+                            options,
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -2502,6 +2950,8 @@ impl eframe::App for FrameForgeApp {
             Some(self.label.active_path.as_str())
         };
         self.textures.poll(&ctx, keep_path);
+        self.preview_loader.poll(&ctx);
+        self.thumbs.poll(&ctx);
         self.handle_close_guard(&ctx);
         self.handle_global_shortcuts(&ctx);
         self.tick_session_autosave(&ctx);
@@ -2610,14 +3060,25 @@ impl eframe::App for FrameForgeApp {
                 });
             });
 
+        let mut extract_commands = Vec::new();
         let mut label_commands = Vec::new();
         let has_saved_project = self.project_path.is_some();
+        let engine_ready = matches!(self.engine_status, EngineStatus::Ready { .. });
         let modal_open = self.active_modal.is_some();
         egui::CentralPanel::default()
             .frame(Frame::new().fill(APP_BG))
             .show(ui, |ui| match self.active_tab {
                 ActiveTab::Extract => {
-                    show_extract_tab(ui, &mut self.extract, &mut self.status_text)
+                    extract_commands = show_extract_tab(
+                        ui,
+                        &mut self.extract,
+                        &self.project,
+                        self.project_path.as_deref(),
+                        engine_ready,
+                        &mut self.preview_loader,
+                        &mut self.thumbs,
+                        modal_open,
+                    );
                 }
                 ActiveTab::Label => {
                     label_commands = show_label_tab(
@@ -2635,6 +3096,9 @@ impl eframe::App for FrameForgeApp {
                 ActiveTab::WidgetGallery => show_widget_gallery(ui, &mut self.gallery),
             });
 
+        if !extract_commands.is_empty() {
+            self.handle_extract_commands(extract_commands);
+        }
         if !label_commands.is_empty() {
             self.handle_label_commands(label_commands);
         }
