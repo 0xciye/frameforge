@@ -39,7 +39,9 @@ use crate::theme::{
     APP_BG, BLUE, DEFAULT_UI_SCALE, LINE_SOFT, MAX_UI_SCALE, MIN_UI_SCALE, OK, STATUSBAR_HEIGHT,
     TEXT, TEXT_MUTED, TOPBAR_BG,
 };
-use crate::ui::dataset::{DatasetShellState, show_dataset_tab};
+use crate::ui::dataset::{
+    DatasetCommand, DatasetExportResult, DatasetReport, DatasetWorkspaceState, show_dataset_tab,
+};
 use crate::ui::extract::options::{ExtractionOptions, ExtractionProgress};
 use crate::ui::extract::{ExtractCommand, ExtractWorkspaceState, show_extract_tab};
 use crate::ui::label::canvas::SaveStatus;
@@ -208,6 +210,10 @@ enum PendingJob {
         input_paths: Vec<String>,
     },
     ExtractFrames,
+    ValidateDataset {
+        config_key: String,
+    },
+    ExportDataset,
 }
 
 enum ActiveModal {
@@ -360,7 +366,7 @@ struct FrameForgeApp {
     error_message: Option<String>,
     extract: ExtractWorkspaceState,
     label: LabelWorkspaceState,
-    dataset: DatasetShellState,
+    dataset: DatasetWorkspaceState,
     #[cfg(debug_assertions)]
     gallery: WidgetGalleryState,
     screenshot_out: Option<PathBuf>,
@@ -438,7 +444,7 @@ impl FrameForgeApp {
             error_message: None,
             extract,
             label,
-            dataset: DatasetShellState::default(),
+            dataset: DatasetWorkspaceState::default(),
             #[cfg(debug_assertions)]
             gallery: WidgetGalleryState::default(),
             screenshot_out: launch.screenshot_out,
@@ -1131,7 +1137,88 @@ impl FrameForgeApp {
         {
             roots.push(PathBuf::from(def));
         }
+        if !self.dataset.output_directory.trim().is_empty() {
+            roots.push(PathBuf::from(&self.dataset.output_directory));
+        }
+        if let Some(exp) = self.dataset.exported.as_ref() {
+            roots.push(PathBuf::from(&exp.path));
+        }
         roots
+    }
+
+    fn handle_dataset_commands(&mut self, commands: Vec<DatasetCommand>) {
+        for cmd in commands {
+            match cmd {
+                DatasetCommand::Validate { config_key, args } => {
+                    let id = self.backend.run_short("validate_dataset", args);
+                    self.pending_jobs
+                        .insert(id, PendingJob::ValidateDataset { config_key });
+                }
+                DatasetCommand::PickOutputDir => {
+                    if let Some(dir) = rfd::FileDialog::new()
+                        .set_title("Chọn thư mục lưu dataset YOLO")
+                        .pick_folder()
+                    {
+                        let s = dir.to_string_lossy().into_owned();
+                        self.dataset.output_directory = s.clone();
+                        if let Some(pp) = self.project_path.as_deref() {
+                            self.prefs
+                                .export_dir_by_project
+                                .insert(pp.to_lowercase(), s);
+                            self.save_prefs();
+                        }
+                    }
+                }
+                DatasetCommand::Export {
+                    mut args,
+                    output_dir,
+                } => {
+                    let dest = match output_dir {
+                        Some(d) => d,
+                        None => {
+                            let Some(dir) = rfd::FileDialog::new()
+                                .set_title("Chọn thư mục lưu dataset YOLO")
+                                .pick_folder()
+                            else {
+                                continue;
+                            };
+                            let s = dir.to_string_lossy().into_owned();
+                            self.dataset.output_directory = s.clone();
+                            if let Some(pp) = self.project_path.as_deref() {
+                                self.prefs
+                                    .export_dir_by_project
+                                    .insert(pp.to_lowercase(), s.clone());
+                                self.save_prefs();
+                            }
+                            s
+                        }
+                    };
+                    if let Some(obj) = args.as_object_mut() {
+                        obj.insert("output_dir".to_owned(), json!(dest));
+                    }
+                    self.dataset.exporting = true;
+                    self.dataset.exported = None;
+                    self.dataset.error = None;
+                    self.status_text = "Đang xuất dataset YOLO".to_owned();
+                    let id = self.backend.run_short("export_yolo_dataset", args);
+                    self.pending_jobs.insert(id, PendingJob::ExportDataset);
+                }
+                DatasetCommand::OpenExportDir(dir) => {
+                    let roots = self.allowed_open_roots();
+                    if let Err(err) = open_directory_in_explorer(Path::new(&dir), &roots) {
+                        self.dataset.error = Some(err);
+                    }
+                }
+                DatasetCommand::JumpToLabelFilter(filter) => {
+                    self.label.image_filter = filter;
+                    self.label.search_query.clear();
+                    self.active_tab = ActiveTab::Label;
+                }
+                DatasetCommand::SaveProject => self.request_save_project(None),
+                DatasetCommand::ImportImages => self.request_import_images(),
+                DatasetCommand::GoExtract => self.active_tab = ActiveTab::Extract,
+            }
+        }
     }
 
     fn handle_extract_commands(&mut self, commands: Vec<ExtractCommand>) {
@@ -1433,6 +1520,7 @@ impl FrameForgeApp {
                     self.extract.sync_from_project(&self.project);
                     self.extract.output_directory.clear();
                     self.extract.progress = None;
+                    self.dataset.reset_for_project(None);
                     self.label.reset_for_new_project(None, &self.project);
                     self.prefs.remember_project(&path);
                     self.save_prefs();
@@ -1512,6 +1600,12 @@ impl FrameForgeApp {
                             self.extract.sync_from_project(&self.project);
                             self.extract.output_directory.clear();
                             self.extract.progress = None;
+                            let saved_export = self
+                                .prefs
+                                .export_dir_by_project
+                                .get(&path.to_lowercase())
+                                .map(String::as_str);
+                            self.dataset.reset_for_project(saved_export);
                             let saved_last = self.prefs.last_image(&path).map(str::to_owned);
                             self.label
                                 .reset_for_new_project(saved_last.as_deref(), &self.project);
@@ -2202,6 +2296,43 @@ impl FrameForgeApp {
                     }
                 }
             }
+            PendingJob::ValidateDataset { config_key } => {
+                if self.dataset.pending_validate_key == config_key {
+                    self.dataset.validating = false;
+                    match result.and_then(|v| {
+                        serde_json::from_value::<DatasetReport>(v).map_err(|e| e.to_string())
+                    }) {
+                        Ok(report) => {
+                            self.dataset.validated_key = config_key;
+                            self.dataset.report = Some(report);
+                            self.dataset.error = None;
+                        }
+                        Err(err) => {
+                            self.dataset.report = None;
+                            self.dataset.error = Some(err);
+                        }
+                    }
+                }
+            }
+            PendingJob::ExportDataset => {
+                self.dataset.exporting = false;
+                match result.and_then(|v| {
+                    serde_json::from_value::<DatasetExportResult>(v).map_err(|e| e.to_string())
+                }) {
+                    Ok(exp) => {
+                        self.status_text = format!(
+                            "Đã xuất dataset YOLO · {} ảnh",
+                            format_vi_count(exp.image_count)
+                        );
+                        self.dataset.exported = Some(exp);
+                        self.dataset.error = None;
+                    }
+                    Err(err) => {
+                        self.dataset.error = Some(err);
+                        self.status_text = "Xuất dataset thất bại".to_owned();
+                    }
+                }
+            }
         }
     }
 
@@ -2724,6 +2855,14 @@ impl FrameForgeApp {
             ctx.request_repaint();
             return;
         }
+        if self.active_tab == ActiveTab::Dataset
+            && self.project_path.is_some()
+            && !self.project.images.is_empty()
+            && (self.dataset.report.is_none() || self.dataset.validating)
+        {
+            ctx.request_repaint();
+            return;
+        }
         self.frame_counter = self.frame_counter.saturating_add(1);
         if self.frame_counter < 5 {
             ctx.request_repaint();
@@ -3062,6 +3201,7 @@ impl eframe::App for FrameForgeApp {
 
         let mut extract_commands = Vec::new();
         let mut label_commands = Vec::new();
+        let mut dataset_commands = Vec::new();
         let has_saved_project = self.project_path.is_some();
         let engine_ready = matches!(self.engine_status, EngineStatus::Ready { .. });
         let modal_open = self.active_modal.is_some();
@@ -3091,7 +3231,16 @@ impl eframe::App for FrameForgeApp {
                         modal_open,
                     );
                 }
-                ActiveTab::Dataset => show_dataset_tab(ui, &mut self.dataset),
+                ActiveTab::Dataset => {
+                    dataset_commands = show_dataset_tab(
+                        ui,
+                        &mut self.dataset,
+                        &self.project,
+                        self.project_path.as_deref(),
+                        self.project_revision,
+                        engine_ready,
+                    );
+                }
                 #[cfg(debug_assertions)]
                 ActiveTab::WidgetGallery => show_widget_gallery(ui, &mut self.gallery),
             });
@@ -3101,6 +3250,9 @@ impl eframe::App for FrameForgeApp {
         }
         if !label_commands.is_empty() {
             self.handle_label_commands(label_commands);
+        }
+        if !dataset_commands.is_empty() {
+            self.handle_dataset_commands(dataset_commands);
         }
 
         self.handle_dropped_files(&ctx);
