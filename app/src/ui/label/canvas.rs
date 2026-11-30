@@ -18,6 +18,22 @@ use crate::ui::widgets::{ButtonTone, empty_state, icon_button, panel_frame, styl
 pub const MIN_ZOOM: f32 = 0.25;
 pub const MAX_ZOOM: f32 = 32.0;
 pub const ZOOM_STEP: f32 = 1.25;
+const WHEEL_ZOOM_STEP: f32 = 1.15;
+
+fn wheel_zoom_factor(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
+    let notches = match unit {
+        egui::MouseWheelUnit::Line => {
+            if delta_y.abs() >= 2.0 {
+                delta_y / 3.0
+            } else {
+                delta_y
+            }
+        }
+        egui::MouseWheelUnit::Point => delta_y / 60.0,
+        egui::MouseWheelUnit::Page => delta_y,
+    };
+    WHEEL_ZOOM_STEP.powf(notches.clamp(-2.0, 2.0))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -366,16 +382,21 @@ pub fn show_canvas_panel(
                 let img_h = loaded.height as f32;
                 let fit_scale = (stage_rect.width() / img_w).min(stage_rect.height() / img_h);
 
-                // Mouse wheel zoom around pointer
+                // Mouse wheel zoom around pointer (use discrete raw wheel events, not smooth_scroll_delta).
                 if stage_resp.hovered() {
-                    let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-                    if scroll_y.abs() > 0.5 {
-                        let factor = if scroll_y > 0.0 {
-                            ZOOM_STEP
-                        } else {
-                            1.0 / ZOOM_STEP
-                        };
-                        let next_zoom = (*zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+                    let wheel_factor = ui.input(|i| {
+                        let mut factor = 1.0_f32;
+                        for ev in &i.events {
+                            if let egui::Event::MouseWheel { unit, delta, .. } = ev
+                                && delta.y.abs() > 1e-4
+                            {
+                                factor *= wheel_zoom_factor(*unit, delta.y);
+                            }
+                        }
+                        factor
+                    });
+                    if (wheel_factor - 1.0).abs() > 1e-4 {
+                        let next_zoom = (*zoom * wheel_factor).clamp(MIN_ZOOM, MAX_ZOOM);
                         if (next_zoom - *zoom).abs() > f32::EPSILON {
                             let pointer = ui
                                 .input(|i| i.pointer.hover_pos())
@@ -960,4 +981,19 @@ fn show_shortcuts_modal(ctx: &egui::Context, open: &mut bool) {
                     }
                 });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wheel_zoom_steps_are_gentle_and_bounded() {
+        let up_one = wheel_zoom_factor(egui::MouseWheelUnit::Line, 3.0);
+        assert!((up_one - 1.15).abs() < 1e-4);
+        let down_one = wheel_zoom_factor(egui::MouseWheelUnit::Line, -3.0);
+        assert!((down_one - (1.0 / 1.15)).abs() < 1e-4);
+        let huge = wheel_zoom_factor(egui::MouseWheelUnit::Line, 30.0);
+        assert!(huge <= 1.15_f32.powf(2.0) + 1e-4);
+    }
 }
