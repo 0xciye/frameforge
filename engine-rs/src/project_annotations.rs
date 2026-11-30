@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::box_rules::{ObjectBox, redundant_boxes};
 use crate::error::{EngineError, EngineResult};
 use crate::models::verified_checkpoint_record;
 use crate::project_schema::{
@@ -14,6 +15,105 @@ use crate::project_schema::{
 use crate::util::{
     expand_user, has_ext, is_valid_sha256, resolve_existing, sha256_bytes, utc_now_iso,
 };
+
+fn is_active(ann: &Value) -> bool {
+    ann["review_status"].as_str() != Some("rejected")
+}
+
+fn object_box(ann: &Value) -> ObjectBox {
+    let coord = |key: &str| ann[key].as_f64().unwrap_or(0.0);
+    ObjectBox {
+        class_id: ann["class_id"].as_i64().unwrap_or(-1),
+        bbox: [
+            coord("x_min"),
+            coord("y_min"),
+            coord("x_max"),
+            coord("y_max"),
+        ],
+        confidence: (ann["source"].as_str() == Some("ai"))
+            .then(|| ann["confidence"].as_f64().unwrap_or(0.0)),
+    }
+}
+
+/// Keeps the most confident box per object: a redundant AI box becomes a `rejected` tombstone, a
+/// redundant manual box is removed.
+fn drop_redundant_annotations(annotations: &mut Vec<Value>, class_names: &[String]) {
+    let active: Vec<usize> = (0..annotations.len())
+        .filter(|&i| is_active(&annotations[i]))
+        .collect();
+    let boxes: Vec<ObjectBox> = active
+        .iter()
+        .map(|&i| object_box(&annotations[i]))
+        .collect();
+    let mut removed = vec![false; annotations.len()];
+    for (&i, drop) in active.iter().zip(redundant_boxes(&boxes, class_names)) {
+        if !drop {
+            continue;
+        }
+        if annotations[i]["source"].as_str() == Some("ai") {
+            annotations[i]["review_status"] = json!("rejected");
+        } else {
+            removed[i] = true;
+        }
+    }
+    let mut index = 0;
+    annotations.retain(|_| {
+        index += 1;
+        !removed[index - 1]
+    });
+}
+
+/// Applies the one-box-per-object rule to labels already stored for `image_path`.
+pub fn enforce_one_box_per_object(
+    conn: &Connection,
+    image_path: &str,
+    class_names: &[String],
+) -> EngineResult<()> {
+    let mut annotations: Vec<Value> = conn
+        .prepare_cached(
+            "SELECT annotation_id, class_id, x_min, y_min, x_max, y_max, confidence, source,
+                    review_status FROM annotations WHERE image_path = ?1 ORDER BY rowid",
+        )?
+        .query_map(params![image_path], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "class_id": r.get::<_, i64>(1)?,
+                "x_min": r.get::<_, f64>(2)?,
+                "y_min": r.get::<_, f64>(3)?,
+                "x_max": r.get::<_, f64>(4)?,
+                "y_max": r.get::<_, f64>(5)?,
+                "confidence": r.get::<_, Option<f64>>(6)?,
+                "source": r.get::<_, String>(7)?,
+                "review_status": r.get::<_, String>(8)?,
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+    let before: HashMap<String, bool> = annotations
+        .iter()
+        .map(|a| (a["id"].as_str().unwrap_or("").to_string(), is_active(a)))
+        .collect();
+    drop_redundant_annotations(&mut annotations, class_names);
+    let after: HashMap<&str, bool> = annotations
+        .iter()
+        .map(|a| (a["id"].as_str().unwrap_or(""), is_active(a)))
+        .collect();
+    for (id, was_active) in &before {
+        match after.get(id.as_str()) {
+            None => {
+                conn.prepare_cached("DELETE FROM annotations WHERE annotation_id = ?1")?
+                    .execute(params![id])?;
+            }
+            Some(false) if *was_active => {
+                conn.prepare_cached(
+                    "UPDATE annotations SET review_status = 'rejected' WHERE annotation_id = ?1",
+                )?
+                .execute(params![id])?;
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
 
 struct ExistingAnn {
     class_id: i64,
@@ -86,6 +186,11 @@ pub fn save_annotations(
         return Err(EngineError::msg("Kích thước ảnh trong dự án không hợp lệ."));
     }
 
+    let class_names: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT name FROM classes ORDER BY class_id")?;
+        stmt.query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
     let class_ids: HashSet<i64> = {
         let mut stmt = conn.prepare("SELECT class_id FROM classes")?;
         stmt.query_map([], |r| r.get(0))?
@@ -293,6 +398,8 @@ pub fn save_annotations(
             }));
         }
     }
+
+    drop_redundant_annotations(&mut cleaned, &class_names);
 
     if image_status == "reviewed" {
         let has_pending_ai = cleaned.iter().any(|item| {
@@ -615,6 +722,8 @@ pub fn save_ai_suggestions(
             "checkpoint_sha256": checkpoint_sha256,
         }));
     }
+    drop_redundant_annotations(&mut cleaned, &class_names);
+    cleaned.retain(is_active);
 
     let now = utc_now_iso();
     let mut candidate: Option<Value> = None;
@@ -861,6 +970,16 @@ pub fn save_ai_suggestions_batch(
             }
             anns.push((Uuid::new_v4().to_string(), cid, x1, y1, x2, y2, conf));
         }
+        let boxes: Vec<ObjectBox> = anns
+            .iter()
+            .map(|&(_, class_id, x1, y1, x2, y2, conf)| ObjectBox {
+                class_id,
+                bbox: [x1, y1, x2, y2],
+                confidence: Some(conf),
+            })
+            .collect();
+        let mut redundant = redundant_boxes(&boxes, class_names).into_iter();
+        anns.retain(|_| !redundant.next().unwrap_or(false));
 
         prepared.push(Prepared {
             image_path: img_path,

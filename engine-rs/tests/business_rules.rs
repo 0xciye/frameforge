@@ -570,3 +570,111 @@ fn import_onnx_rejects_untrusted_and_invalid_files_and_caps_never_claim_cpu() {
         "preferred_device must never be cpu: {caps}"
     );
 }
+
+#[test]
+fn one_object_keeps_one_box_when_saving_reviewing_and_exporting() {
+    let dir = TempDir::new().unwrap();
+    let proj_str = dir.path().join("one.ffproj").to_string_lossy().into_owned();
+    req(
+        "create_project",
+        json!({ "path": proj_str, "name": "Một box" }),
+    );
+    req(
+        "set_project_classes",
+        json!({ "path": proj_str, "class_names": ["head", "body"] }),
+    );
+    let images: Vec<String> = (0..2)
+        .map(|i| {
+            let file = dir.path().join(format!("{i}.png"));
+            write_distinct_png(&file, 128, 128, 20 + i);
+            canon_str(&file)
+        })
+        .collect();
+    let ai = |id: &str, class_id: i64, b: [f64; 4], confidence: f64| {
+        json!({
+            "id": id, "class_id": class_id, "x_min": b[0], "y_min": b[1], "x_max": b[2], "y_max": b[3],
+            "confidence": confidence, "source": "ai", "review_status": "needs_review",
+            "source_model_id": "m", "checkpoint_sha256": "a".repeat(64),
+        })
+    };
+    let manual = |id: &str, b: [f64; 4]| {
+        json!({
+            "id": id, "class_id": 0, "x_min": b[0], "y_min": b[1], "x_max": b[2], "y_max": b[3],
+            "source": "manual", "review_status": "reviewed",
+        })
+    };
+    let mut project = req("load_project", json!({ "path": proj_str }))["data"].clone();
+    project["images"] = json!([
+        { "path": images[0], "source_id": "v0", "width": 128, "height": 128, "status": "ready", "annotations": [
+            ai("body", 1, [20.0, 20.0, 60.0, 110.0], 0.9),
+            ai("head-low", 0, [22.0, 24.0, 32.0, 36.0], 0.4),
+            ai("head-high", 0, [40.0, 22.0, 52.0, 36.0], 0.8),
+        ], "negative_candidates": [] },
+        { "path": images[1], "source_id": "v1", "width": 128, "height": 128, "status": "reviewed", "annotations": [
+            manual("old", [20.0, 20.0, 40.0, 40.0]),
+            manual("dup", [22.0, 20.0, 42.0, 40.0]),
+        ], "negative_candidates": [] },
+    ]);
+    let saved = req(
+        "save_project",
+        json!({ "path": proj_str, "project": project }),
+    );
+    assert_eq!(saved["ok"], true, "{saved}");
+
+    let reviewed = req(
+        "review_images",
+        json!({ "path": proj_str, "image_paths": [images[0]] }),
+    );
+    assert_eq!(reviewed["ok"], true, "{reviewed}");
+    let loaded = req("load_project", json!({ "path": proj_str }))["data"].clone();
+    let status_of = |id: &str| {
+        loaded["images"][0]["annotations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == id)
+            .unwrap()["review_status"]
+            .clone()
+    };
+    assert_eq!(status_of("head-high"), "reviewed");
+    assert_eq!(status_of("head-low"), "rejected");
+    assert_eq!(loaded["images"][0]["status"], "reviewed");
+
+    // Labels that were already doubled on disk never reach the dataset twice.
+    let report = req(
+        "validate_dataset",
+        json!({ "path": proj_str, "split_mode": "source", "train_ratio": 0.5, "val_ratio": 0.5, "test_ratio": 0.0 }),
+    );
+    assert_eq!(report["ok"], true, "{report}");
+    let boxes: i64 = report["data"]["class_distribution"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["box_count"].as_i64().unwrap())
+        .sum();
+    assert_eq!(boxes, 3, "{report}");
+
+    let fingerprint = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(fs::read(&images[1]).unwrap()))
+    };
+    let response = req(
+        "save_annotations",
+        json!({
+            "path": proj_str, "image_path": images[1], "status": "reviewed",
+            "image_fingerprint": fingerprint,
+            "annotations": [
+                manual("old", [20.0, 20.0, 40.0, 40.0]),
+                manual("new", [21.0, 21.0, 41.0, 41.0]),
+                manual("other", [90.0, 20.0, 110.0, 40.0]),
+            ],
+        }),
+    );
+    let kept: Vec<&str> = response["data"]["annotations"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{response}"))
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept, ["new", "other"]);
+}

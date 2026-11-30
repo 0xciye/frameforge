@@ -12,6 +12,8 @@ use egui::{
     StrokeKind, TextEdit, Ui, Vec2, vec2,
 };
 
+use frameforge_engine::box_rules::{ObjectBox, redundant_boxes};
+
 use crate::icons;
 use crate::state::project::{Annotation, ProjectImage, ProjectState};
 use crate::textures::ImageTextureCache;
@@ -68,8 +70,7 @@ pub enum LabelCommand {
         image_path: String,
         fingerprint: String,
         confidence: f64,
-        replace: bool,
-        existing_boxes: usize,
+        human_boxes: usize,
     },
     StartBatchInference {
         checkpoint: String,
@@ -93,6 +94,7 @@ pub struct LabelWorkspaceState {
     pub image_filter: ImageFilter,
     pub search_query: String,
     pub scroll_to_row: Option<usize>,
+    scroll_to_active: bool,
 
     pub tool: Tool,
     pub last_draw_class_id: usize,
@@ -134,13 +136,18 @@ pub struct LabelWorkspaceState {
 
     // O(1) derived caches rebuilt only on revision / filter / search change
     cached_revision: u64,
+    cached_image_set: u64,
     cached_filter: ImageFilter,
     cached_query: String,
     cached_visible_indices: Vec<usize>,
     cached_image_pos: HashMap<String, usize>,
-    cached_visible_pos: HashMap<String, usize>,
+    /// Visible row of each project image, `HIDDEN_ROW` when filtered out.
+    cached_visible_rows: Vec<u32>,
     cached_reviewed_count: usize,
+    cached_batch: Option<(u64, Option<String>, usize)>,
 }
+
+const HIDDEN_ROW: u32 = u32::MAX;
 
 impl Default for LabelWorkspaceState {
     fn default() -> Self {
@@ -150,6 +157,7 @@ impl Default for LabelWorkspaceState {
             image_filter: ImageFilter::All,
             search_query: String::new(),
             scroll_to_row: None,
+            scroll_to_active: false,
             tool: Tool::Select,
             last_draw_class_id: 0,
             selected_annotation_id: None,
@@ -183,12 +191,14 @@ impl Default for LabelWorkspaceState {
             bulk_reviewing: false,
             bulk_review_message: None,
             cached_revision: u64::MAX,
+            cached_image_set: u64::MAX,
             cached_filter: ImageFilter::All,
             cached_query: String::new(),
             cached_visible_indices: Vec::new(),
             cached_image_pos: HashMap::new(),
-            cached_visible_pos: HashMap::new(),
+            cached_visible_rows: Vec::new(),
             cached_reviewed_count: 0,
+            cached_batch: None,
         }
     }
 }
@@ -213,6 +223,9 @@ impl LabelWorkspaceState {
         self.inference_error = None;
         self.bulk_review_message = None;
         self.cached_revision = u64::MAX;
+        self.cached_image_set = u64::MAX;
+        self.cached_batch = None;
+        self.scroll_to_active = true;
 
         if let Some(last) = saved_last_image
             && project.images.iter().any(|img| img.path == last)
@@ -227,31 +240,53 @@ impl LabelWorkspaceState {
         }
     }
 
-    pub fn ensure_caches(&mut self, project: &ProjectState, project_revision: u64) {
-        if self.cached_revision != project_revision {
+    pub fn image_index(&self, path: &str) -> Option<usize> {
+        self.cached_image_pos.get(path).copied()
+    }
+
+    fn visible_row(&self, path: &str) -> Option<usize> {
+        let row = *self.cached_visible_rows.get(self.image_index(path)?)?;
+        (row != HIDDEN_ROW).then_some(row as usize)
+    }
+
+    /// Label edits bump only `project_revision`: the path index survives, and the visible list is
+    /// rebuilt only when the active filter depends on labels.
+    pub fn ensure_caches(
+        &mut self,
+        project: &ProjectState,
+        project_revision: u64,
+        image_set_revision: u64,
+    ) {
+        let images_changed = self.cached_image_set != image_set_revision;
+        let labels_changed = self.cached_revision != project_revision;
+        if images_changed {
             self.cached_image_pos = build_position_map(&project.images);
+        }
+        if images_changed || labels_changed {
             self.cached_reviewed_count = project
                 .images
                 .iter()
                 .filter(|img| img.status == "reviewed")
                 .count();
         }
-        if self.cached_revision != project_revision
+        if images_changed
+            || (labels_changed && self.image_filter != ImageFilter::All)
             || self.cached_filter != self.image_filter
             || self.cached_query != self.search_query
         {
             self.cached_visible_indices =
                 filter_image_indices(&project.images, self.image_filter, &self.search_query);
-            self.cached_visible_pos = self
-                .cached_visible_indices
-                .iter()
-                .enumerate()
-                .map(|(vis_i, &img_i)| (project.images[img_i].path.clone(), vis_i))
-                .collect();
-            self.cached_revision = project_revision;
+            self.cached_visible_rows.clear();
+            self.cached_visible_rows
+                .resize(project.images.len(), HIDDEN_ROW);
+            for (row, &img_i) in self.cached_visible_indices.iter().enumerate() {
+                self.cached_visible_rows[img_i] = row as u32;
+            }
             self.cached_filter = self.image_filter;
             self.cached_query = self.search_query.clone();
         }
+        self.cached_revision = project_revision;
+        self.cached_image_set = image_set_revision;
 
         if !self.active_path.is_empty() && !self.cached_image_pos.contains_key(&self.active_path) {
             self.active_path = project
@@ -265,6 +300,10 @@ impl LabelWorkspaceState {
             && let Some(first) = project.images.first()
         {
             self.active_path = first.path.clone();
+        }
+        // The list otherwise keeps the scroll position remembered from another project.
+        if std::mem::take(&mut self.scroll_to_active) {
+            self.scroll_to_row = self.visible_row(&self.active_path);
         }
     }
 
@@ -297,7 +336,7 @@ impl LabelWorkspaceState {
             self.zoom = 1.0;
             self.pan = Vec2::ZERO;
         }
-        if let Some(&vis_row) = self.cached_visible_pos.get(&self.active_path) {
+        if let Some(vis_row) = self.visible_row(&self.active_path) {
             self.scroll_to_row = Some(vis_row);
         }
         commands.push(LabelCommand::ActiveImageChanged(path));
@@ -314,7 +353,7 @@ impl LabelWorkspaceState {
         if len == 0 || self.inference_busy {
             return;
         }
-        let start = self.cached_visible_pos.get(&self.active_path).copied();
+        let start = self.visible_row(&self.active_path);
         for offset in 1..=len {
             let vis_idx = match start {
                 None => {
@@ -347,6 +386,7 @@ impl LabelWorkspaceState {
     pub fn commit_annotations(
         &mut self,
         image: &ProjectImage,
+        class_names: &[String],
         next_raw: Vec<Annotation>,
         requested_status: Option<&str>,
         fingerprint: &str,
@@ -360,7 +400,7 @@ impl LabelWorkspaceState {
             .map(|a| (a.id.as_str(), a))
             .collect();
 
-        let next: Vec<Annotation> = next_raw
+        let mut next: Vec<Annotation> = next_raw
             .into_iter()
             .map(|ann| match prev_by_id.get(ann.id.as_str()) {
                 None => Annotation {
@@ -406,6 +446,15 @@ impl LabelWorkspaceState {
             })
             .collect();
 
+        keep_one_box_per_object(&mut next, &image.annotations, class_names);
+        if let Some(selected) = &self.selected_annotation_id
+            && !next
+                .iter()
+                .any(|a| a.id == *selected && a.review_status != "rejected")
+        {
+            self.selected_annotation_id = None;
+        }
+
         let pending_ai = next
             .iter()
             .any(|a| a.source == "ai" && a.review_status == "needs_review")
@@ -431,9 +480,66 @@ impl LabelWorkspaceState {
         });
     }
 
+    /// Images the batch would process, recounted only when labels or the selected model change.
+    fn batch_count(
+        &mut self,
+        project: &ProjectState,
+        checkpoint_sha256: Option<String>,
+        eligible: impl Fn(&ProjectImage, Option<&str>) -> bool,
+    ) -> usize {
+        if let Some((revision, sha, count)) = &self.cached_batch
+            && *revision == self.cached_revision
+            && *sha == checkpoint_sha256
+        {
+            return *count;
+        }
+        let sha = checkpoint_sha256.as_deref();
+        let count = project.images.iter().filter(|i| eligible(i, sha)).count();
+        self.cached_batch = Some((self.cached_revision, checkpoint_sha256, count));
+        count
+    }
+
     pub fn visible_count(&self) -> usize {
         self.cached_visible_indices.len()
     }
+}
+
+/// One object keeps one box per class: the most confident AI box, or the box the user drew or edited
+/// last. Mirrors the engine so the canvas shows at once what will be stored.
+fn keep_one_box_per_object(
+    next: &mut Vec<Annotation>,
+    previous: &[Annotation],
+    class_names: &[String],
+) {
+    let changed = |a: &Annotation| {
+        !previous.iter().any(|p| {
+            p.id == a.id
+                && p.class_id == a.class_id
+                && (p.x_min, p.y_min, p.x_max, p.y_max) == (a.x_min, a.y_min, a.x_max, a.y_max)
+        })
+    };
+    let mut active: Vec<usize> = (0..next.len())
+        .filter(|&i| next[i].review_status != "rejected")
+        .collect();
+    active.sort_by_key(|&i| changed(&next[i]));
+    let boxes: Vec<ObjectBox> = active
+        .iter()
+        .map(|&i| ObjectBox {
+            class_id: next[i].class_id as i64,
+            bbox: [next[i].x_min, next[i].y_min, next[i].x_max, next[i].y_max],
+            confidence: (next[i].source == "ai").then(|| next[i].confidence.unwrap_or(0.0)),
+        })
+        .collect();
+    let mut removed = vec![false; next.len()];
+    for (&i, redundant) in active.iter().zip(redundant_boxes(&boxes, class_names)) {
+        if redundant && next[i].source == "ai" {
+            next[i].review_status = "rejected".to_owned();
+        } else {
+            removed[i] = redundant;
+        }
+    }
+    let mut removed = removed.into_iter();
+    next.retain(|_| !removed.next().unwrap_or(false));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -442,19 +548,20 @@ pub fn show_label_tab(
     state: &mut LabelWorkspaceState,
     project: &ProjectState,
     project_revision: u64,
+    image_set_revision: u64,
     has_saved_project: bool,
     textures: &mut ImageTextureCache,
     modal_open: bool,
 ) -> Vec<LabelCommand> {
     let mut commands = Vec::new();
-    state.ensure_caches(project, project_revision);
+    state.ensure_caches(project, project_revision, image_set_revision);
     state.sync_selected_model(&project.class_names);
 
     let active_img = state
         .cached_image_pos
         .get(&state.active_path)
         .and_then(|&idx| project.images.get(idx));
-    let visible_idx = state.cached_visible_pos.get(&state.active_path).copied();
+    let visible_idx = state.visible_row(&state.active_path);
 
     // Determine prev & next neighbors in filtered list for background GPU prefetch
     let mut neighbor_paths: Vec<&str> = Vec::with_capacity(2);
@@ -606,12 +713,19 @@ pub fn show_label_tab(
             }
             CanvasAction::MarkReviewed => {
                 if let (Some(img), Some(fp)) = (active_img, cached_fp.as_deref()) {
-                    toggle_reviewed(state, img, fp, &mut commands);
+                    toggle_reviewed(state, img, &project.class_names, fp, &mut commands);
                 }
             }
             CanvasAction::ReviewAllSuggestions(approve) => {
                 if let (Some(img), Some(fp)) = (active_img, cached_fp.as_deref()) {
-                    review_all_ai_suggestions(state, img, approve, fp, &mut commands);
+                    review_all_ai_suggestions(
+                        state,
+                        img,
+                        &project.class_names,
+                        approve,
+                        fp,
+                        &mut commands,
+                    );
                 }
             }
             CanvasAction::DeleteCurrentImage => {
@@ -647,7 +761,14 @@ pub fn show_label_tab(
             }
             CanvasAction::CommitAnnotations(next, req_status) => {
                 if let (Some(img), Some(fp)) = (active_img, cached_fp.as_deref()) {
-                    state.commit_annotations(img, next, req_status.as_deref(), fp, &mut commands);
+                    state.commit_annotations(
+                        img,
+                        &project.class_names,
+                        next,
+                        req_status.as_deref(),
+                        fp,
+                        &mut commands,
+                    );
                 }
             }
         }
@@ -996,7 +1117,14 @@ fn show_tools_panel(
                                                     }
                                                 })
                                                 .collect();
-                                            state.commit_annotations(img, next, None, fp, commands);
+                                            state.commit_annotations(
+                                                img,
+                                                &project.class_names,
+                                                next,
+                                                None,
+                                                fp,
+                                                commands,
+                                            );
                                         } else {
                                             state.selected_annotation_id = None;
                                             state.tool = Tool::Draw(class_id);
@@ -1187,7 +1315,12 @@ fn show_tools_panel(
                                                             && let Some(fp) = cached_fp
                                                         {
                                                             delete_annotation(
-                                                                state, img, &ann.id, fp, commands,
+                                                                state,
+                                                                img,
+                                                                &project.class_names,
+                                                                &ann.id,
+                                                                fp,
+                                                                commands,
                                                             );
                                                         }
                                                         if is_pending_ai
@@ -1215,7 +1348,12 @@ fn show_tools_panel(
                                                                 })
                                                                 .collect();
                                                             state.commit_annotations(
-                                                                img, next, None, fp, commands,
+                                                                img,
+                                                                &project.class_names,
+                                                                next,
+                                                                None,
+                                                                fp,
+                                                                commands,
                                                             );
                                                         }
                                                     },
@@ -1253,36 +1391,23 @@ fn show_tools_panel(
                         } else {
                             let sel_sha = selected_usable
                                 .as_ref()
-                                .and_then(|m| m.checkpoint_sha256.as_deref());
-                            project
-                                .images
-                                .iter()
-                                .filter(|item| {
-                                    item.status != "reviewed"
-                                        && !item.annotations.iter().any(|a| {
-                                            a.source == "manual" || a.review_status != "rejected"
-                                        })
-                                        && !item
-                                            .negative_candidates
+                                .and_then(|m| m.checkpoint_sha256.clone());
+                            state.batch_count(project, sel_sha, |item, sel_sha| {
+                                item.status != "reviewed"
+                                    && !item.annotations.iter().any(|a| {
+                                        a.source == "manual" || a.review_status != "rejected"
+                                    })
+                                    && !item
+                                        .negative_candidates
+                                        .iter()
+                                        .any(|c| c.review_status != "rejected")
+                                    && !sel_sha.is_some_and(|sha| {
+                                        item.inference_attempts
                                             .iter()
-                                            .any(|c| c.review_status != "rejected")
-                                        && !sel_sha.is_some_and(|sha| {
-                                            item.inference_attempts
-                                                .iter()
-                                                .any(|att| att.checkpoint_sha256 == sha)
-                                        })
-                                })
-                                .count()
+                                            .any(|att| att.checkpoint_sha256 == sha)
+                                    })
+                            })
                         };
-
-                        let image_has_suggestion_state = active_img.is_some_and(|img| {
-                            img.active_box_count() > 0
-                                || img
-                                    .negative_candidates
-                                    .iter()
-                                    .any(|c| c.review_status != "rejected")
-                                || !img.inference_attempts.is_empty()
-                        });
 
                         if let Some(mp_action) = show_model_panel(
                             ui,
@@ -1294,7 +1419,6 @@ fn show_tools_panel(
                             &mut state.confidence_percent,
                             &mut state.resuggest_labeled,
                             batch_count,
-                            image_has_suggestion_state,
                             active_img.is_some(),
                             can_edit,
                             state.models_loading,
@@ -1334,8 +1458,7 @@ fn show_tools_panel(
                                             image_path: img.path.clone(),
                                             fingerprint: fp.to_owned(),
                                             confidence: (state.confidence_percent as f64) / 100.0,
-                                            replace: image_has_suggestion_state,
-                                            existing_boxes: img.active_box_count(),
+                                            human_boxes: img.human_box_count(),
                                         });
                                     }
                                 }
@@ -1364,6 +1487,7 @@ fn show_tools_panel(
 fn delete_annotation(
     state: &mut LabelWorkspaceState,
     img: &ProjectImage,
+    class_names: &[String],
     ann_id: &str,
     fp: &str,
     commands: &mut Vec<LabelCommand>,
@@ -1394,12 +1518,13 @@ fn delete_annotation(
     if state.selected_annotation_id.as_deref() == Some(ann_id) {
         state.selected_annotation_id = None;
     }
-    state.commit_annotations(img, next, None, fp, commands);
+    state.commit_annotations(img, class_names, next, None, fp, commands);
 }
 
 fn toggle_reviewed(
     state: &mut LabelWorkspaceState,
     img: &ProjectImage,
+    class_names: &[String],
     fp: &str,
     commands: &mut Vec<LabelCommand>,
 ) {
@@ -1429,13 +1554,21 @@ fn toggle_reviewed(
             fingerprint: fp.to_owned(),
         });
     } else if !img.has_pending_ai() && !img.has_pending_negative() {
-        state.commit_annotations(img, img.annotations.clone(), Some("reviewed"), fp, commands);
+        state.commit_annotations(
+            img,
+            class_names,
+            img.annotations.clone(),
+            Some("reviewed"),
+            fp,
+            commands,
+        );
     }
 }
 
 fn review_all_ai_suggestions(
     state: &mut LabelWorkspaceState,
     img: &ProjectImage,
+    class_names: &[String],
     approve: bool,
     fp: &str,
     commands: &mut Vec<LabelCommand>,
@@ -1454,7 +1587,7 @@ fn review_all_ai_suggestions(
             }
         })
         .collect();
-    state.commit_annotations(img, next, None, fp, commands);
+    state.commit_annotations(img, class_names, next, None, fp, commands);
 }
 
 fn find_next_after_delete(
@@ -1463,7 +1596,7 @@ fn find_next_after_delete(
     deleting_path: &str,
 ) -> Option<String> {
     if !state.cached_visible_indices.is_empty()
-        && let Some(&vi) = state.cached_visible_pos.get(deleting_path)
+        && let Some(vi) = state.visible_row(deleting_path)
     {
         if vi + 1 < state.cached_visible_indices.len() {
             return Some(
@@ -1668,7 +1801,7 @@ fn handle_label_shortcuts(
         if let (Some(sel_id), Some(img), Some(fp)) =
             (state.selected_annotation_id.clone(), active_img, cached_fp)
         {
-            delete_annotation(state, img, &sel_id, fp, commands);
+            delete_annotation(state, img, &project.class_names, &sel_id, fp, commands);
         }
         return;
     }
@@ -1735,7 +1868,7 @@ fn handle_label_shortcuts(
                     }
                 })
                 .collect();
-            state.commit_annotations(img, next, None, fp, commands);
+            state.commit_annotations(img, &project.class_names, next, None, fp, commands);
         }
         return;
     }
@@ -1759,7 +1892,14 @@ fn handle_label_shortcuts(
                     }
                 })
                 .collect();
-            state.commit_annotations(img, next, Some("reviewed"), fp, commands);
+            state.commit_annotations(
+                img,
+                &project.class_names,
+                next,
+                Some("reviewed"),
+                fp,
+                commands,
+            );
             state.step_image(project, 1, true, commands);
         }
         return;
@@ -1859,7 +1999,7 @@ fn handle_label_shortcuts(
                             }
                         })
                         .collect();
-                    state.commit_annotations(img, next, None, fp, commands);
+                    state.commit_annotations(img, &project.class_names, next, None, fp, commands);
                 } else {
                     state.selected_annotation_id = None;
                     state.tool = Tool::Draw(class_id);
@@ -1867,5 +2007,70 @@ fn handle_label_shortcuts(
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn boxed(id: &str, class_id: usize, b: [f64; 4], confidence: Option<f64>) -> Annotation {
+        Annotation {
+            id: id.to_owned(),
+            class_id,
+            x_min: b[0],
+            y_min: b[1],
+            x_max: b[2],
+            y_max: b[3],
+            confidence,
+            source: if confidence.is_some() { "ai" } else { "manual" }.to_owned(),
+            review_status: if confidence.is_some() {
+                "needs_review"
+            } else {
+                "reviewed"
+            }
+            .to_owned(),
+            source_model_id: None,
+            checkpoint_sha256: None,
+        }
+    }
+
+    fn ids(list: &[Annotation]) -> Vec<&str> {
+        list.iter()
+            .filter(|a| a.review_status != "rejected")
+            .map(|a| a.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn the_box_edited_last_replaces_the_one_under_it() {
+        let classes = ["head".to_owned(), "body".to_owned()];
+        let previous = vec![
+            boxed("a", 0, [10.0, 10.0, 30.0, 30.0], None),
+            boxed("b", 0, [100.0, 10.0, 120.0, 30.0], None),
+        ];
+        // "a" is dragged onto "b": the user means this position, although "b" is later in the list.
+        let mut next = previous.clone();
+        next[0] = boxed("a", 0, [101.0, 11.0, 121.0, 31.0], None);
+        keep_one_box_per_object(&mut next, &previous, &classes);
+        assert_eq!(ids(&next), ["a"]);
+
+        let mut next = previous.clone();
+        next.push(boxed("ai", 0, [11.0, 10.0, 31.0, 30.0], Some(0.9)));
+        keep_one_box_per_object(&mut next, &previous, &classes);
+        assert_eq!(ids(&next), ["a", "b"]);
+        assert_eq!(next[2].review_status, "rejected");
+    }
+
+    #[test]
+    fn approving_suggestions_keeps_the_most_confident_one() {
+        let classes = ["head".to_owned(), "body".to_owned()];
+        let previous = vec![
+            boxed("low", 0, [10.0, 10.0, 30.0, 30.0], Some(0.4)),
+            boxed("high", 0, [12.0, 10.0, 32.0, 30.0], Some(0.8)),
+        ];
+        let mut next = previous.clone();
+        keep_one_box_per_object(&mut next, &previous, &classes);
+        assert_eq!(ids(&next), ["high"]);
     }
 }

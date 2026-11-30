@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use rayon::prelude::*;
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -61,6 +62,9 @@ fn file_stat(path: &Path) -> Option<(i64, i64)> {
         .unwrap_or(0);
     Some((mtime_ns, meta.len() as i64))
 }
+
+/// Below this many images, stat each JSON directly instead of listing its whole folder.
+const DIRECT_STAT_LIMIT: usize = 64;
 
 pub struct JsonStats {
     folders: HashMap<String, HashMap<String, (i64, i64)>>,
@@ -464,11 +468,12 @@ struct StateRow {
     db_digest: Option<String>,
 }
 
-fn load_states(conn: &Connection) -> EngineResult<HashMap<String, StateRow>> {
-    let mut stmt =
-        conn.prepare("SELECT image_path, sha256, mtime_ns, size, db_digest FROM sidecar_state")?;
-    let mut map = HashMap::new();
-    for r in stmt.query_map([], |row| {
+fn load_states(
+    conn: &Connection,
+    image_paths: Option<&[String]>,
+) -> EngineResult<HashMap<String, StateRow>> {
+    const COLUMNS: &str = "SELECT image_path, sha256, mtime_ns, size, db_digest FROM sidecar_state";
+    let read_row = |row: &rusqlite::Row<'_>| {
         Ok((
             row.get::<_, String>(0)?,
             StateRow {
@@ -478,8 +483,21 @@ fn load_states(conn: &Connection) -> EngineResult<HashMap<String, StateRow>> {
                 db_digest: row.get(4)?,
             },
         ))
-    })? {
-        let (k, v) = r?;
+    };
+    let mut map = HashMap::new();
+    if let Some(paths) = image_paths.filter(|p| p.len() <= DIRECT_STAT_LIMIT) {
+        let mut stmt = conn.prepare(&format!("{COLUMNS} WHERE image_path = ?1"))?;
+        for path in paths {
+            for row in stmt.query_map(params![path], read_row)? {
+                let (k, v) = row?;
+                map.insert(k, v);
+            }
+        }
+        return Ok(map);
+    }
+    let mut stmt = conn.prepare(COLUMNS)?;
+    for row in stmt.query_map([], read_row)? {
+        let (k, v) = row?;
         map.insert(k, v);
     }
     Ok(map)
@@ -492,17 +510,17 @@ fn remember_state(
     stat: Option<(i64, i64)>,
     digest: &str,
 ) -> EngineResult<()> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT OR REPLACE INTO sidecar_state(image_path, sha256, mtime_ns, size, db_digest)
          VALUES(?1, ?2, ?3, ?4, ?5)",
-        params![
-            image_path,
-            sha256,
-            stat.map(|s| s.0),
-            stat.map(|s| s.1),
-            digest
-        ],
-    )?;
+    )?
+    .execute(params![
+        image_path,
+        sha256,
+        stat.map(|s| s.0),
+        stat.map(|s| s.1),
+        digest
+    ])?;
     Ok(())
 }
 
@@ -1008,147 +1026,195 @@ fn replace_in_db(
     annotations: &[Value],
     candidates: &[Value],
 ) -> EngineResult<()> {
-    conn.execute(
-        "DELETE FROM annotations WHERE image_path = ?1",
-        params![image_path],
-    )?;
-    conn.execute(
-        "DELETE FROM ai_negative_candidates WHERE image_path = ?1",
-        params![image_path],
-    )?;
+    conn.prepare_cached("DELETE FROM annotations WHERE image_path = ?1")?
+        .execute(params![image_path])?;
+    conn.prepare_cached("DELETE FROM ai_negative_candidates WHERE image_path = ?1")?
+        .execute(params![image_path])?;
     for item in annotations {
-        conn.execute(
+        conn.prepare_cached(
             "INSERT INTO annotations(
                 annotation_id, image_path, class_id, x_min, y_min, x_max, y_max,
                 confidence, source, review_status, source_model_id, checkpoint_sha256
             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                item.get("id").and_then(Value::as_str).unwrap_or(""),
-                image_path,
-                item.get("class_id").and_then(Value::as_i64).unwrap_or(0),
-                item.get("x_min").and_then(Value::as_f64).unwrap_or(0.0),
-                item.get("y_min").and_then(Value::as_f64).unwrap_or(0.0),
-                item.get("x_max").and_then(Value::as_f64).unwrap_or(0.0),
-                item.get("y_max").and_then(Value::as_f64).unwrap_or(0.0),
-                item.get("confidence").and_then(Value::as_f64),
-                item.get("source")
-                    .and_then(Value::as_str)
-                    .unwrap_or("manual"),
-                item.get("review_status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unreviewed"),
-                item.get("source_model_id").and_then(Value::as_str),
-                item.get("checkpoint_sha256").and_then(Value::as_str),
-            ],
-        )?;
+        )?
+        .execute(params![
+            item.get("id").and_then(Value::as_str).unwrap_or(""),
+            image_path,
+            item.get("class_id").and_then(Value::as_i64).unwrap_or(0),
+            item.get("x_min").and_then(Value::as_f64).unwrap_or(0.0),
+            item.get("y_min").and_then(Value::as_f64).unwrap_or(0.0),
+            item.get("x_max").and_then(Value::as_f64).unwrap_or(0.0),
+            item.get("y_max").and_then(Value::as_f64).unwrap_or(0.0),
+            item.get("confidence").and_then(Value::as_f64),
+            item.get("source")
+                .and_then(Value::as_str)
+                .unwrap_or("manual"),
+            item.get("review_status")
+                .and_then(Value::as_str)
+                .unwrap_or("unreviewed"),
+            item.get("source_model_id").and_then(Value::as_str),
+            item.get("checkpoint_sha256").and_then(Value::as_str),
+        ])?;
     }
     for item in candidates {
-        conn.execute(
+        conn.prepare_cached(
             "INSERT INTO ai_negative_candidates(
                 candidate_id, image_path, source_model_id, checkpoint_sha256,
                 image_fingerprint, review_status, created_at, reviewed_at
             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                item.get("id").and_then(Value::as_str).unwrap_or(""),
-                image_path,
-                item.get("source_model_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or(""),
-                item.get("checkpoint_sha256")
-                    .and_then(Value::as_str)
-                    .unwrap_or(""),
-                item.get("image_fingerprint")
-                    .and_then(Value::as_str)
-                    .unwrap_or(""),
-                item.get("review_status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("needs_review"),
-                item.get("created_at").and_then(Value::as_str).unwrap_or(""),
-                item.get("reviewed_at").and_then(Value::as_str),
-            ],
-        )?;
+        )?
+        .execute(params![
+            item.get("id").and_then(Value::as_str).unwrap_or(""),
+            image_path,
+            item.get("source_model_id")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            item.get("checkpoint_sha256")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            item.get("image_fingerprint")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            item.get("review_status")
+                .and_then(Value::as_str)
+                .unwrap_or("needs_review"),
+            item.get("created_at").and_then(Value::as_str).unwrap_or(""),
+            item.get("reviewed_at").and_then(Value::as_str),
+        ])?;
     }
-    conn.execute(
-        "UPDATE images SET status = ?1 WHERE path = ?2",
-        params![status, image_path],
-    )?;
+    conn.prepare_cached("UPDATE images SET status = ?1 WHERE path = ?2")?
+        .execute(params![status, image_path])?;
     Ok(())
+}
+
+enum SidecarWrite {
+    Unchanged,
+    Failed(Value),
+    Stored {
+        sha256: String,
+        stat: Option<(i64, i64)>,
+        digest: String,
+        written: bool,
+    },
+}
+
+fn write_one_sidecar(
+    image: &SidecarImage,
+    path: &Path,
+    state: Option<&StateRow>,
+    stat: Option<(i64, i64)>,
+    class_names: &[String],
+) -> EngineResult<SidecarWrite> {
+    if stat.is_none() && !has_labels(image) {
+        return Ok(SidecarWrite::Unchanged);
+    }
+    let digest = db_digest(image, class_names);
+    if let (Some(st), Some(fs_stat)) = (state, stat)
+        && st.db_digest.as_deref() == Some(digest.as_str())
+        && st.mtime_ns == Some(fs_stat.0)
+        && st.size == Some(fs_stat.1)
+    {
+        return Ok(SidecarWrite::Unchanged);
+    }
+    let unreadable = |err: EngineError| {
+        SidecarWrite::Failed(json!({
+            "path": path.to_string_lossy(),
+            "message": format!("Không đọc được JSON hiện có, không ghi đè: {err}"),
+        }))
+    };
+    let current = match read_json_bytes(path) {
+        Ok(current) => current,
+        Err(err) => return Ok(unreadable(err)),
+    };
+    let existing = match current.as_deref().map(decode_json).transpose() {
+        Ok(existing) => existing,
+        Err(err) => return Ok(unreadable(err)),
+    };
+    if existing.is_none() && !has_labels(image) {
+        return Ok(SidecarWrite::Unchanged);
+    }
+    let data = encode_doc(&compose(existing.as_ref(), image, class_names))?;
+    let written = current.as_deref() != Some(data.as_slice());
+    if written && let Err(err) = atomic_write(path, &data) {
+        return Ok(SidecarWrite::Failed(json!({
+            "path": path.to_string_lossy(),
+            "message": format!("Không ghi được JSON: {err}"),
+        })));
+    }
+    Ok(SidecarWrite::Stored {
+        sha256: sha256_bytes(&data),
+        stat: file_stat(path),
+        digest,
+        written,
+    })
 }
 
 pub fn write_conn(conn: &mut Connection, image_paths: Option<&[String]>) -> EngineResult<Value> {
     ensure_state(conn)?;
     let class_names = class_names_from(conn)?;
-    let states = load_states(conn)?;
+    let states = load_states(conn, image_paths)?;
     let images = load_images(conn, image_paths)?;
     let mut stats = JsonStats::new();
-    let mut written = 0i64;
-    let mut errors = Vec::new();
+    let targets: Vec<(&SidecarImage, PathBuf, Option<(i64, i64)>)> = images
+        .iter()
+        .map(|image| {
+            let path = json_path_for(&image.path);
+            let stat = if images.len() <= DIRECT_STAT_LIMIT {
+                file_stat(&path)
+            } else {
+                stats.get(&path)
+            };
+            (image, path, stat)
+        })
+        .collect();
 
+    // Two images that differ only by extension share one JSON, so each JSON is written by one thread.
+    let mut by_json: Vec<(String, Vec<usize>)> = Vec::with_capacity(targets.len());
+    let mut group_of: HashMap<String, usize> = HashMap::with_capacity(targets.len());
+    for (index, (_, path, _)) in targets.iter().enumerate() {
+        let key = norm_case(&path.to_string_lossy());
+        match group_of.get(&key) {
+            Some(&group) => by_json[group].1.push(index),
+            None => {
+                group_of.insert(key.clone(), by_json.len());
+                by_json.push((key, vec![index]));
+            }
+        }
+    }
+    let mut outcomes: Vec<(usize, EngineResult<SidecarWrite>)> = by_json
+        .par_iter()
+        .flat_map_iter(|(_, indices)| {
+            indices.iter().map(|&index| {
+                let (image, path, stat) = &targets[index];
+                let state = states.get(&image.path);
+                (
+                    index,
+                    write_one_sidecar(image, path, state, *stat, &class_names),
+                )
+            })
+        })
+        .collect();
+    outcomes.sort_by_key(|(index, _)| *index);
+
+    let mut written_count = 0i64;
+    let mut errors = Vec::new();
+    let mut failure = None;
     let tx = conn.transaction()?;
-    for image in &images {
-        let path = json_path_for(&image.path);
-        let state = states.get(&image.path);
-        let stat = stats.get(&path);
-        if state.is_none() && stat.is_none() && !has_labels(image) {
-            continue;
-        }
-        let digest = db_digest(image, &class_names);
-        if let (Some(st), Some(fs_stat)) = (state, stat) {
-            if st.db_digest.as_deref() == Some(digest.as_str())
-                && st.mtime_ns == Some(fs_stat.0)
-                && st.size == Some(fs_stat.1)
-            {
-                continue;
+    for (index, outcome) in outcomes {
+        match outcome {
+            Ok(SidecarWrite::Unchanged) => {}
+            Ok(SidecarWrite::Failed(error)) => errors.push(error),
+            Ok(SidecarWrite::Stored {
+                sha256,
+                stat,
+                digest,
+                written,
+            }) => {
+                written_count += i64::from(written);
+                remember_state(&tx, &targets[index].0.path, &sha256, stat, &digest)?;
             }
+            Err(err) => failure = Some(err),
         }
-        if stat.is_none() && !has_labels(image) {
-            continue;
-        }
-        let current = match read_json_bytes(&path) {
-            Ok(c) => c,
-            Err(err) => {
-                errors.push(json!({
-                    "path": path.to_string_lossy(),
-                    "message": format!("Không đọc được JSON hiện có, không ghi đè: {err}"),
-                }));
-                continue;
-            }
-        };
-        let existing = match &current {
-            Some(bytes) => match decode_json(bytes) {
-                Ok(doc) => Some(doc),
-                Err(err) => {
-                    errors.push(json!({
-                        "path": path.to_string_lossy(),
-                        "message": format!("Không đọc được JSON hiện có, không ghi đè: {err}"),
-                    }));
-                    continue;
-                }
-            },
-            None => None,
-        };
-        if existing.is_none() && !has_labels(image) {
-            continue;
-        }
-        let composed = compose(existing.as_ref(), image, &class_names);
-        let data = encode_doc(&composed)?;
-        if current.as_deref() != Some(data.as_slice()) {
-            if let Err(err) = atomic_write(&path, &data) {
-                errors.push(json!({
-                    "path": path.to_string_lossy(),
-                    "message": format!("Không ghi được JSON: {err}"),
-                }));
-                continue;
-            }
-            written += 1;
-        }
-        remember_state(
-            &tx,
-            &image.path,
-            &sha256_bytes(&data),
-            file_stat(&path),
-            &digest,
-        )?;
     }
     if image_paths.is_none() {
         tx.execute(
@@ -1157,7 +1223,10 @@ pub fn write_conn(conn: &mut Connection, image_paths: Option<&[String]>) -> Engi
         )?;
     }
     tx.commit()?;
-    Ok(json!({ "written": written, "errors": errors }))
+    if let Some(err) = failure {
+        return Err(err);
+    }
+    Ok(json!({ "written": written_count, "errors": errors }))
 }
 
 pub fn sync_conn(
@@ -1175,7 +1244,7 @@ pub fn sync_conn(
     let mut to_write = Vec::new();
     let mut errors = Vec::new();
 
-    let states = load_states(conn)?;
+    let states = load_states(conn, image_paths)?;
     let images = load_images(conn, image_paths)?;
     let mut stats = JsonStats::new();
 

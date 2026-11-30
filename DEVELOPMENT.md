@@ -141,6 +141,38 @@ Batch tổng hợp 4 giờ nguồn FHD: bốn bản sao của cùng một fixtur
   - Nâng phiên bản `app/Cargo.toml` và `engine-rs/Cargo.toml` từ `2.0.0` lên `3.0.0`; cập nhật `AGENTS.md`, `DESIGN.md`, `PRODUCT.md`, `README.md`, `DEVELOPMENT.md` và `CHANGELOG.md`.
 - **Kiểm chứng cuối trên repo Rust thuần (`3.0.0`):** `cargo xtask check`, `cargo xtask build`, `cargo xtask smoke` (xác nhận `version=3.0.0`, `health=ok`, DirectML GPU RX 6600).
 
+### 2026-11-30 — Một object một box mỗi lớp, gợi ý AI ghi đè
+
+- **Dữ liệu chọn ngưỡng** (4.190 JSON valorant, 8.035 box, chỉ đọc): 4 cặp cùng lớp đè nhau, trong đó 2 cặp `head` là một người (IoU 0,50 / 0,06, chứa nhau 0,70 / 0,57) và 2 cặp `body` là hai người (chứa nhau 0,12 / 0,04). 3 `body` chứa hai `head`, cả 3 là một người (vai, búi tóc, và cặp đè nhau ở trên). Tâm `head` luôn ở ≤ 39% chiều cao `body`. Khác lớp: IoU lớn nhất 0,52.
+- **Kiểm chứng trên bản sao:** duyệt tất cả 4.215 ảnh loại đúng 4 box (8.035 → 8.031), sau đó 0 cặp trùng. Chạy lại model `VALORANT_HEAVY_640_FP16_FRAMEFORGE.onnx`: 8.031 box ở 35%, 8.435 box ở 10%, đều 0 cặp trùng. Ảnh có box tay và gợi ý cũ, sau khi gợi ý lại chỉ còn 2 box model trả về.
+- **Bấm thật:** vẽ hai `head` đè nhau còn một; vẽ lên `head` AI thì `head` AI bị loại; “Gợi ý ảnh này” hỏi ghi đè 2 box đã vẽ rồi thay toàn bộ.
+- **Giới hạn:** hai người cùng lớp che nhau quá nửa được coi là một object. Luật hai `head` trong một `body` chỉ xét khi lớp tên đúng `head` và `body`, và không xóa `head` người dùng tự vẽ.
+- **Test:** app 37, engine 22.
+
+### 2026-11-30 — Audit latency và sửa lỗi bản 3.0.0
+
+- **Tác vụ nền luôn thất bại:** worker của `frameforge.exe` gửi `{"type":"progress"}` còn app chờ `event`, nên dòng tiến độ đầu bị đọc thành kết quả. Tái hiện bằng chính `worker.rs` + vòng lặp worker cũ: `Err("Tác vụ engine thất bại.")`. Nay hai phía dùng chung `serve_json_lines` và có test.
+- **Nhập ảnh:** app đọc `imported_images` trong phản hồi `dry_run` (chỉ có `new_images`). Nay dùng `ImportDryRun` với trường bắt buộc.
+- **Mất box:** phản hồi lưu cũ ghi đè nhãn mới (tìm thấy khi đọc mã, chưa tái hiện lỗi cũ); thêm kiểm tra lượt lưu mới hơn và `merge_local_labels` khi nạp lại.
+- **Lỗi nhỏ cùng loại:** `reviewed_image_count`, thông báo dừng trích xuất, cờ hủy còn sót từ lần chạy trước, danh sách ảnh giữ vị trí cuộn của dự án khác.
+- **Số đo trước → sau** (bản sao `valorant` có nhãn, 4.215 ảnh, 8.035 box; i3-12100F, RX 6600, bản release):
+
+| Thao tác | Trước | Sau |
+|---|---:|---:|
+| Mở ảnh xa 640 px (p50) | 14,4 ms | 7,0 ms |
+| Ảnh 4K: việc trên luồng giao diện khi ảnh về (chưa gồm tải lên GPU) | 11,7 ms | 0,02 ms |
+| Chuyển ảnh kế tiếp p95 (3 lượt) | 9,7–10,2 ms | 4,3–8,2 ms |
+| Gợi ý một ảnh, từ lần thứ hai | khoảng 360 ms | 27–34 ms |
+| Lưu nhãn một ảnh (p50) | 24,5 ms | 12,4 ms |
+| Duyệt 500 ảnh | 812 ms | 381 ms |
+| Lưu cả dự án | 1.038 ms | 295–342 ms |
+| Nhập 4.215 ảnh kèm JSON | 1.585 ms | 906 ms |
+| 100.000 ảnh: phần chỉ mục mỗi lần lưu nhãn | 23–27 ms × 2 | 0,5 ms (lọc Tất cả) / 1,5 ms (lọc Chưa xong) |
+
+- Không đổi: khởi động tới khi ảnh hiện khoảng 0,65 s; kiểm tra dataset lần đầu 1,4 s; giải mã ảnh 4K nội dung thật khoảng 116 ms ở luồng nền (số 27 ms ở mục N4 đo bằng ảnh tổng hợp dễ nén). Đã so `zune-png`, `png`, `image`: 4,6–5,2 ms/ảnh 640, nên giữ nguyên. Độ trễ chuột với `LOW_LATENCY` chưa đo.
+- 8 ảnh gợi ý bằng model giữ sẵn cho kết quả giống hệt khi nạp lại model (`VALORANT_HEAVY_640_FP16_FRAMEFORGE.onnx`).
+- **Kiểm chứng:** `cargo xtask check` (app 35 test, engine 17), `build`, `smoke` pass. Bấm thật trên bản release với dữ liệu tạm: nhập 40 ảnh, gợi ý một ảnh, auto label 39 ảnh (30 có box), vẽ 4 box liên tiếp, trích video 150–153 s (1 ảnh vào dự án), lưu; đọc lại `.ffproj` và JSON khớp. Chưa bấm thử: nút dừng trích xuất/auto label, xóa ảnh, xuất dataset.
+
 ## Nhật ký cải thiện hiệu năng (2026-11-29)
 
 ### 2026-11-30 — Gỡ tab Lọc ảnh

@@ -232,21 +232,7 @@ fn full_project_extract_label_sidecar_dataset_pipeline() {
     assert!(yaml_text.contains("head"));
     assert!(yaml_text.contains("body"));
 
-    // 7. Cleanup scan
-    let clean = req(
-        "find_similar_images",
-        json!({
-            "path": proj_path.to_string_lossy(),
-            "filter_duplicates": true,
-            "similarity_threshold": 5,
-            "filter_blurry": true,
-            "blur_threshold": 60
-        }),
-    );
-    assert_eq!(clean["ok"], true, "{clean}");
-    assert_eq!(clean["data"]["scanned_images"], 2);
-
-    // 8. Inference capabilities
+    // 7. Inference capabilities
     let caps = req("inference_capabilities", json!({}));
     assert_eq!(caps["ok"], true, "{caps}");
     assert!(caps["data"]["providers"].is_array());

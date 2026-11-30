@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use serde_json::{Value, json};
 
 use crate::ProgressFn;
+use crate::box_rules::{ObjectBox, redundant_boxes};
 use crate::error::{EngineError, EngineResult};
 use crate::media::is_image_ext;
 use crate::models::{MODEL_SUFFIX, inference_capabilities, verified_checkpoint_record};
@@ -21,8 +23,6 @@ pub const MAX_DETECTIONS_PER_IMAGE: usize = 300;
 pub const CLIPPED_BOX_EDGE_MARGIN_PX: f64 = 1.0;
 pub const PROJECT_PERSIST_BATCH_SIZE: usize = 64;
 pub const MAX_PROJECT_INFERENCE_IMAGES: usize = 100_000;
-pub const DUPLICATE_IOU: f64 = 0.5;
-pub const DUPLICATE_CONTAINMENT: f64 = 0.8;
 
 fn names_in_order(val: Option<&Value>) -> Vec<String> {
     match val {
@@ -80,48 +80,29 @@ fn cancel_path(value: Option<&Value>) -> EngineResult<Option<PathBuf>> {
     Ok(Some(candidate))
 }
 
-fn drop_duplicate_boxes(mut items: Vec<Value>) -> Vec<Value> {
-    items.sort_by(|a, b| {
+fn drop_duplicate_boxes(items: Vec<Value>, class_names: &[String]) -> Vec<Value> {
+    let boxes: Vec<ObjectBox> = items.iter().map(prediction_box).collect();
+    let drop = redundant_boxes(&boxes, class_names);
+    let mut kept: Vec<Value> = items
+        .into_iter()
+        .zip(drop)
+        .filter_map(|(item, drop)| (!drop).then_some(item))
+        .collect();
+    kept.sort_by(|a, b| {
         let ca = a["confidence"].as_f64().unwrap_or(0.0);
         let cb = b["confidence"].as_f64().unwrap_or(0.0);
         cb.total_cmp(&ca)
     });
-    let mut kept: Vec<Value> = Vec::with_capacity(items.len());
-    for item in items {
-        let cid = item["class_id"].as_i64().unwrap_or(-1);
-        let b = item["bbox_xyxy"].as_array().unwrap();
-        let x1 = b[0].as_f64().unwrap();
-        let y1 = b[1].as_f64().unwrap();
-        let x2 = b[2].as_f64().unwrap();
-        let y2 = b[3].as_f64().unwrap();
-        let area = (x2 - x1) * (y2 - y1);
-
-        let mut dup = false;
-        for other in &kept {
-            if other["class_id"].as_i64().unwrap_or(-2) != cid {
-                continue;
-            }
-            let ob = other["bbox_xyxy"].as_array().unwrap();
-            let ox1 = ob[0].as_f64().unwrap();
-            let oy1 = ob[1].as_f64().unwrap();
-            let ox2 = ob[2].as_f64().unwrap();
-            let oy2 = ob[3].as_f64().unwrap();
-            let inter = (x2.min(ox2) - x1.max(ox1)).max(0.0) * (y2.min(oy2) - y1.max(oy1)).max(0.0);
-            let other_area = (ox2 - ox1) * (oy2 - oy1);
-            let union = area + other_area - inter;
-            let smaller = area.min(other_area);
-            if (union > 0.0 && inter / union >= DUPLICATE_IOU)
-                || (smaller > 0.0 && inter / smaller >= DUPLICATE_CONTAINMENT)
-            {
-                dup = true;
-                break;
-            }
-        }
-        if !dup {
-            kept.push(item);
-        }
-    }
     kept
+}
+
+fn prediction_box(item: &Value) -> ObjectBox {
+    let coord = |i: usize| item["bbox_xyxy"][i].as_f64().unwrap_or(0.0);
+    ObjectBox {
+        class_id: item["class_id"].as_i64().unwrap_or(-1),
+        bbox: [coord(0), coord(1), coord(2), coord(3)],
+        confidence: Some(item["confidence"].as_f64().unwrap_or(0.0)),
+    }
 }
 
 fn decode_batch(
@@ -183,7 +164,7 @@ fn decode_batch(
             "image_path": path.to_string_lossy(),
             "width": pred.orig_width,
             "height": pred.orig_height,
-            "predictions": drop_duplicate_boxes(items),
+            "predictions": drop_duplicate_boxes(items, expected_names),
             "skipped_large_objects": skipped_large,
         }));
     }
@@ -218,6 +199,28 @@ fn load_verified_detector(
         ));
     }
     Ok(detector)
+}
+
+struct CachedDetector {
+    checkpoint: PathBuf,
+    checkpoint_sha256: String,
+    detector: OnnxDetector,
+}
+
+/// Last detector used by `predict_crops`, so a worker that stays alive answers the next image
+/// without reloading the model. The key is the checksum verified for the current request.
+static LAST_DETECTOR: Mutex<Option<CachedDetector>> = Mutex::new(None);
+
+fn take_cached_detector(
+    checkpoint: &Path,
+    checkpoint_sha256: &str,
+    expected_names: &[String],
+) -> Option<OnnxDetector> {
+    let cached = LAST_DETECTOR.lock().ok()?.take()?;
+    (cached.checkpoint == checkpoint
+        && cached.checkpoint_sha256 == checkpoint_sha256
+        && cached.detector.info.class_names == expected_names)
+        .then_some(cached.detector)
 }
 
 pub fn predict_crops(
@@ -339,10 +342,13 @@ pub fn predict_crops(
         return Err(EngineError::msg(msg));
     }
 
-    let mut detector = load_verified_detector(&checkpoint, &expected_names)?;
-    let device = detector.device.clone();
     let run_id = run["run_id"].as_str().unwrap_or("").to_string();
     let ckpt_sha = run["checkpoint_sha256"].as_str().unwrap_or("").to_string();
+    let mut detector = match take_cached_detector(&checkpoint, &ckpt_sha, &expected_names) {
+        Some(cached) => cached,
+        None => load_verified_detector(&checkpoint, &expected_names)?,
+    };
+    let device = detector.device.clone();
 
     if let Some(cb) = progress.as_mut() {
         cb(json!({
@@ -386,6 +392,14 @@ pub fn predict_crops(
                 "total_images": paths.len(),
             }));
         }
+    }
+
+    if let Ok(mut slot) = LAST_DETECTOR.lock() {
+        *slot = Some(CachedDetector {
+            checkpoint,
+            checkpoint_sha256: ckpt_sha.clone(),
+            detector,
+        });
     }
 
     if let Some(cb) = progress.as_mut() {

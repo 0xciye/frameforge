@@ -1,5 +1,17 @@
 # Nhật ký thay đổi
 
+## Chưa phát hành — Sửa lỗi sau audit 3.0.0
+
+- Mỗi object chỉ còn một box mỗi lớp: không còn hai `head` trên cùng một người, giữ box có confidence cao nhất; box vẽ sau thay box cũ bên dưới.
+- Gợi ý AI ghi đè toàn bộ box của ảnh; chỉ hỏi lại khi ảnh có box bạn đã vẽ hoặc duyệt.
+- Trích xuất video, auto label và gợi ý một ảnh chạy lại được; trước đó luôn báo "Tác vụ engine thất bại".
+- Nhập ảnh thêm ảnh vào dự án; trước đó luôn báo mọi ảnh đã có.
+- Vẽ nhiều box liên tiếp không còn mất box khi lần lưu trước trả về muộn.
+- Gợi ý từng ảnh nhanh hơn khoảng 13 lần từ lần thứ hai nhờ giữ model trong bộ nhớ.
+- Mở ảnh ở xa nhanh gấp đôi; ảnh 4K không còn làm khựng giao diện khi hiện ra.
+- Lưu nhãn, duyệt nhiều ảnh, nhập ảnh và lưu dự án nhanh hơn khoảng 2–3 lần.
+- Số ảnh đã duyệt hiện đúng, dừng trích xuất không còn báo thành lỗi, danh sách ảnh mở đúng ảnh đang chọn.
+
 ## 3.0.0 — 2026-11-30 — Ứng dụng desktop Rust thuần (egui + wgpu)
 
 - Chuyển toàn bộ ứng dụng desktop sang Rust thuần (`eframe/egui 0.37` + `wgpu` DX12/Vulkan); xóa hoàn toàn Tauri, React, TypeScript, WebView2, Node/pnpm và các script `.mjs`; chuyển CI sang `cargo xtask check/build/smoke` và nâng phiên bản lên `3.0.0`.

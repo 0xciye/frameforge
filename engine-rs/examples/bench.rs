@@ -109,8 +109,6 @@ struct EngineProc {
 struct CallResult {
     elapsed: Duration,
     response_bytes: usize,
-    event_count: usize,
-    first_event_ms: Option<f64>,
     data: Value,
 }
 
@@ -149,8 +147,6 @@ impl EngineProc {
             .map_err(|e| format!("Flush failed: {e}"))?;
 
         let mut line = String::new();
-        let mut event_count = 0usize;
-        let mut first_event_ms: Option<f64> = None;
         loop {
             line.clear();
             let n = self
@@ -167,10 +163,6 @@ impl EngineProc {
             let parsed: Value = serde_json::from_str(trimmed)
                 .map_err(|e| format!("Invalid JSON from engine during {command}: {e}"))?;
             if parsed.get("event").is_some() {
-                if first_event_ms.is_none() {
-                    first_event_ms = Some(t0.elapsed().as_secs_f64() * 1000.0);
-                }
-                event_count += 1;
                 continue;
             }
             let elapsed = t0.elapsed();
@@ -180,8 +172,6 @@ impl EngineProc {
             return Ok(CallResult {
                 elapsed,
                 response_bytes: trimmed.len(),
-                event_count,
-                first_event_ms,
                 data: parsed.get("data").cloned().unwrap_or(Value::Null),
             });
         }
@@ -333,29 +323,6 @@ fn main() -> Result<(), String> {
                 "| `validate_dataset` (lần 2) | {} | included={} |",
                 fmt_ms(res2.elapsed),
                 res2.data["included_image_count"]
-            );
-        }
-
-        if should_run(&cfg, "find_similar_images") {
-            let copy_str = copy.to_string_lossy().into_owned();
-            let res = engine.call(
-                "find_similar_images",
-                json!({
-                    "path": copy_str,
-                    "filter_duplicates": true,
-                    "similarity_threshold": 5,
-                    "filter_blurry": true,
-                    "blur_threshold": 60
-                }),
-            )?;
-            println!(
-                "| `find_similar_images` ({} ảnh) | {} | {} events (đầu tiên tại {:.0} ms), groups={}, blurry={} |",
-                image_paths.len(),
-                fmt_ms(res.elapsed),
-                res.event_count,
-                res.first_event_ms.unwrap_or(0.0),
-                res.data["groups"].as_array().map(|a| a.len()).unwrap_or(0),
-                res.data["blurry_count"]
             );
         }
     }

@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::box_rules::{ObjectBox, redundant_boxes};
 use crate::error::{EngineError, EngineResult};
 use crate::media::{RecentHashes, dhash, is_image_ext, read_rgb_image};
 use crate::project_schema::{connect, ensure_image_digest_cache, migrate};
@@ -531,6 +532,7 @@ fn analyze(
     let mut exact_hashes: HashMap<String, Vec<String>> = HashMap::new();
     let unreviewed_annotation_excluded_count = 0usize;
     let mut pending_ai_image_excluded_count = 0usize;
+    let mut redundant_box_count = 0usize;
     let mut pending_suggestion_count = 0usize;
     let mut pending_negative_candidate_count = 0usize;
     let mut missing_source_metadata = 0usize;
@@ -957,6 +959,17 @@ fn analyze(
         if image_invalid {
             continue;
         }
+        let boxes: Vec<ObjectBox> = cleaned_annotations
+            .iter()
+            .map(|a: &CleanAnn| ObjectBox {
+                class_id: a.class_id,
+                bbox: [a.x_min, a.y_min, a.x_max, a.y_max],
+                confidence: (a.source == "ai").then(|| a.confidence.unwrap_or(0.0)),
+            })
+            .collect();
+        let mut redundant = redundant_boxes(&boxes, &class_names).into_iter();
+        cleaned_annotations.retain(|_| !redundant.next().unwrap_or(false));
+        redundant_box_count += boxes.len() - cleaned_annotations.len();
         pending_suggestion_count += image_pending_ai_count;
 
         let neg_cands = img_obj
@@ -1229,6 +1242,12 @@ fn analyze(
                 ));
             }
         }
+    }
+
+    if redundant_box_count > 0 {
+        warnings.push(format!(
+            "Bỏ {redundant_box_count} box trùng trên cùng một vật, giữ box có confidence cao nhất."
+        ));
     }
 
     let mut class_counts = vec![0usize; class_names.len()];

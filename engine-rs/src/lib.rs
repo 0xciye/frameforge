@@ -1,4 +1,4 @@
-pub mod cleanup;
+pub mod box_rules;
 pub mod dataset;
 pub mod deletion;
 pub mod error;
@@ -18,6 +18,8 @@ pub mod similarity;
 pub mod util;
 pub mod video;
 
+use std::io::{self, BufRead, Write};
+
 use serde_json::{Map, Value, json};
 
 use crate::error::{EngineError, EngineResult};
@@ -31,7 +33,6 @@ pub const SUPPORTED_COMMANDS: &[&str] = &[
     "preview_center_crop",
     "image_thumbnails",
     "extract_frames",
-    "find_similar_images",
     "create_project",
     "save_project",
     "save_annotations",
@@ -57,7 +58,6 @@ pub const SUPPORTED_COMMANDS: &[&str] = &[
 ];
 
 const READS_SIDECARS: &[&str] = &[
-    "find_similar_images",
     "load_project",
     "validate_dataset",
     "export_yolo_dataset",
@@ -87,7 +87,6 @@ pub fn handle_health() -> Value {
             "preview_center_crop",
             "image_thumbnails",
             "extract_frames",
-            "find_similar_images",
             "save_annotations",
             "ai_annotation_review",
             "dataset_validation",
@@ -203,17 +202,6 @@ fn dispatch(
                 .cloned()
                 .unwrap_or_default();
             media::extract_frames(&paths, output_dir, &options, progress)
-        }
-        "find_similar_images" => {
-            let path = req_str(args, "path")?;
-            cleanup::find_similar_images(
-                path,
-                args.get("filter_duplicates"),
-                args.get("similarity_threshold"),
-                args.get("filter_blurry"),
-                args.get("blur_threshold"),
-                progress,
-            )
         }
         "create_project" => {
             let path = req_str(args, "path")?;
@@ -447,6 +435,39 @@ fn dispatch(
     }
 
     Ok(result)
+}
+
+/// Serves the JSON-lines protocol until `input` ends. Progress lines are
+/// `{"id", "ok": true, "event": {...}}`; the final line of a request has no `event`.
+pub fn serve_json_lines<R: BufRead, W: Write>(input: R, mut output: W) -> io::Result<()> {
+    for line in input.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let response = match serde_json::from_str::<Value>(&line) {
+            Ok(request) => {
+                let request_id = request.get("id").cloned().unwrap_or(Value::Null);
+                let mut emit_progress = |event: Value| {
+                    let message = json!({ "id": request_id, "ok": true, "event": event });
+                    let _ = writeln!(output, "{message}");
+                    let _ = output.flush();
+                };
+                handle_request(request, Some(&mut emit_progress))
+            }
+            Err(err) => {
+                eprintln!("Invalid JSON request: {err}");
+                json!({
+                    "id": Value::Null,
+                    "ok": false,
+                    "error": { "code": "invalid_json", "message": "Request is not valid JSON." }
+                })
+            }
+        };
+        writeln!(output, "{response}")?;
+        output.flush()?;
+    }
+    Ok(())
 }
 
 pub fn handle_request(request: Value, progress: Option<ProgressFn<'_>>) -> Value {

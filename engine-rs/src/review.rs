@@ -4,6 +4,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use crate::error::{EngineError, EngineResult};
+use crate::project_annotations::enforce_one_box_per_object;
 use crate::project_schema::{connect, is_frameforge_project, migrate};
 use crate::util::{has_ext, resolve_existing};
 
@@ -66,6 +67,21 @@ pub fn review_images(project_value: &str, image_paths_val: &Value) -> EngineResu
            AND image_path IN (SELECT path FROM review_targets)",
         [],
     )? as i64;
+    let class_names: Vec<String> = tx
+        .prepare("SELECT name FROM classes ORDER BY class_id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let crowded: Vec<String> = tx
+        .prepare(
+            "SELECT image_path FROM annotations
+             WHERE review_status != 'rejected' AND image_path IN (SELECT path FROM review_targets)
+             GROUP BY image_path HAVING COUNT(*) > 1",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for image_path in &crowded {
+        enforce_one_box_per_object(&tx, image_path, &class_names)?;
+    }
     let boxed_sql = "SELECT DISTINCT image_path FROM annotations
                      WHERE review_status != 'rejected' AND image_path IN (SELECT path FROM review_targets)";
     let boxed_count: i64 =

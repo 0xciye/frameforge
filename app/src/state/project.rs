@@ -139,6 +139,17 @@ impl ProjectImage {
             .count()
     }
 
+    /// Boxes the user drew or approved, i.e. work an AI overwrite would destroy.
+    pub fn human_box_count(&self) -> usize {
+        self.annotations
+            .iter()
+            .filter(|a| match a.source.as_str() {
+                "ai" => a.review_status == "reviewed",
+                _ => true,
+            })
+            .count()
+    }
+
     pub fn is_todo(&self) -> bool {
         self.status != "reviewed" || self.has_pending_ai() || self.has_pending_negative()
     }

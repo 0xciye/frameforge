@@ -12,11 +12,28 @@ use serde_json::{Value, json};
 
 use crate::backend::types::{BackendEvent, JobId};
 use crate::backend::worker::WorkerManager;
+use crate::state::project::ProjectState;
 
 struct Task {
     job_id: JobId,
     command: String,
-    arguments: Value,
+    payload: TaskPayload,
+}
+
+/// Large project payloads are converted to and from JSON on the engine threads, never on the UI thread.
+enum TaskPayload {
+    Json(Value),
+    LoadProject {
+        path: String,
+    },
+    SaveProject {
+        path: String,
+        project: Box<ProjectState>,
+    },
+    SaveSession {
+        project: Box<ProjectState>,
+        session: Value,
+    },
 }
 
 const READ_POOL_THREADS: usize = 3;
@@ -81,26 +98,68 @@ impl Backend {
         let _ = self.read_tx.send(Task {
             job_id,
             command: command.into(),
-            arguments,
+            payload: TaskPayload::Json(arguments),
         });
         job_id
     }
 
+    /// Loads through the write queue so every label save queued earlier is already in the result.
+    pub fn load_project(&self, path: &str) -> JobId {
+        self.send_write(
+            "load_project".to_owned(),
+            TaskPayload::LoadProject {
+                path: path.to_owned(),
+            },
+        )
+    }
+
+    pub fn save_project(&self, path: &str, project: ProjectState) -> JobId {
+        self.send_write(
+            "save_project".to_owned(),
+            TaskPayload::SaveProject {
+                path: path.to_owned(),
+                project: Box::new(project),
+            },
+        )
+    }
+
+    pub fn save_session(&self, project: ProjectState, session: Value) -> JobId {
+        self.send_write(
+            "save_session".to_owned(),
+            TaskPayload::SaveSession {
+                project: Box::new(project),
+                session,
+            },
+        )
+    }
+
     pub fn run_write(&self, command: impl Into<String>, arguments: Value) -> JobId {
+        let command = command.into();
+        if command == "delete_model" {
+            self.workers.release_warm();
+        }
+        self.send_write(command, TaskPayload::Json(arguments))
+    }
+
+    fn send_write(&self, command: String, payload: TaskPayload) -> JobId {
         let job_id = self.alloc_id();
         let _ = self.write_tx.send(Task {
             job_id,
-            command: command.into(),
-            arguments,
+            command,
+            payload,
         });
         job_id
     }
 
     pub fn run_worker(&self, command: impl Into<String>, arguments: Value) -> JobId {
         let job_id = self.alloc_id();
+        let command = command.into();
+        if command == "auto_label_project" {
+            self.workers.release_warm();
+        }
         self.workers.spawn_job(
             job_id,
-            command.into(),
+            command,
             arguments,
             self.app_data_dir.clone(),
             self.event_tx.clone(),
@@ -142,11 +201,25 @@ fn run_in_process_loop(
     while let Ok(task) = rx.recv() {
         let job_id = task.job_id;
         let command = task.command;
-        let req = json!({
-            "id": format!("job-{}", job_id.0),
-            "command": command,
-            "arguments": task.arguments,
-        });
+        let typed_load = matches!(task.payload, TaskPayload::LoadProject { .. });
+        let arguments = match task.payload {
+            TaskPayload::Json(arguments) => arguments,
+            TaskPayload::LoadProject { path } => json!({ "path": path }),
+            TaskPayload::SaveProject { path, project } => match serde_json::to_value(project) {
+                Ok(project) => json!({ "path": path, "project": project }),
+                Err(err) => {
+                    finish(&tx, &repaint, job_id, command, Err(err.to_string()));
+                    continue;
+                }
+            },
+            TaskPayload::SaveSession { project, session } => match serde_json::to_value(project) {
+                Ok(project) => json!({ "project": project, "session": session }),
+                Err(err) => {
+                    finish(&tx, &repaint, job_id, command, Err(err.to_string()));
+                    continue;
+                }
+            },
+        };
         let progress_tx = tx.clone();
         let progress_cmd = command.clone();
         let progress_rp = Arc::clone(&repaint);
@@ -160,18 +233,43 @@ fn run_in_process_loop(
         };
 
         let raw = if command == "delete_project_class" {
-            handle_delete_project_class(&task.arguments)
+            handle_delete_project_class(&arguments)
         } else {
-            frameforge_engine::handle_request(req, Some(&mut on_progress))
+            let request = json!({
+                "id": format!("job-{}", job_id.0),
+                "command": command,
+                "arguments": arguments,
+            });
+            frameforge_engine::handle_request(request, Some(&mut on_progress))
         };
         let result = parse_engine_response(raw);
-        let _ = tx.send(BackendEvent::Finished {
-            job_id,
-            command,
-            result,
-        });
-        repaint();
+        if typed_load {
+            let result = result.and_then(|data| {
+                serde_json::from_value::<ProjectState>(data)
+                    .map(Box::new)
+                    .map_err(|err| err.to_string())
+            });
+            let _ = tx.send(BackendEvent::ProjectLoaded { job_id, result });
+            repaint();
+        } else {
+            finish(&tx, &repaint, job_id, command, result);
+        }
     }
+}
+
+fn finish(
+    tx: &Sender<BackendEvent>,
+    repaint: &Arc<dyn Fn() + Send + Sync>,
+    job_id: JobId,
+    command: String,
+    result: Result<Value, String>,
+) {
+    let _ = tx.send(BackendEvent::Finished {
+        job_id,
+        command,
+        result,
+    });
+    repaint();
 }
 
 fn handle_delete_project_class(args: &Value) -> Value {
@@ -195,7 +293,10 @@ fn handle_delete_project_class(args: &Value) -> Value {
 
 fn parse_engine_response(raw: Value) -> Result<Value, String> {
     if raw.get("ok").and_then(Value::as_bool) == Some(true) {
-        Ok(raw.get("data").cloned().unwrap_or(Value::Null))
+        let Value::Object(mut raw) = raw else {
+            return Ok(Value::Null);
+        };
+        Ok(raw.remove("data").unwrap_or(Value::Null))
     } else {
         let msg = raw
             .get("error")
@@ -328,6 +429,77 @@ mod tests {
             }
             other => panic!("Expected load_project success, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn typed_load_sees_every_write_queued_before_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let backend = Backend::with_app_data_dir(dir.path().to_path_buf(), noop_repaint());
+        let proj = dir.path().join("load.ffproj");
+        let proj_str = proj.to_string_lossy().into_owned();
+        backend.run_write("create_project", json!({ "path": proj_str, "name": "Nạp" }));
+        backend.run_write(
+            "set_project_classes",
+            json!({ "path": proj_str, "class_names": ["head", "body"] }),
+        );
+        let id = backend.load_project(&proj_str);
+        let events = wait_for_n(&backend, 3, Duration::from_secs(5));
+        match &events[2] {
+            BackendEvent::ProjectLoaded {
+                job_id,
+                result: Ok(project),
+            } => {
+                assert_eq!(*job_id, id);
+                assert_eq!(project.class_names, ["head", "body"]);
+            }
+            other => panic!("expected typed project, got {other:?}"),
+        }
+    }
+
+    /// The import dialog decides from the dry-run counters, so their names are part of the contract.
+    #[test]
+    fn import_dry_run_reports_new_images() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let backend = Backend::with_app_data_dir(dir.path().to_path_buf(), noop_repaint());
+        let proj_str = dir
+            .path()
+            .join("nhap.ffproj")
+            .to_string_lossy()
+            .into_owned();
+        let folder = dir.path().join("ảnh");
+        std::fs::create_dir_all(&folder).unwrap();
+        image::RgbImage::new(32, 32)
+            .save(folder.join("a.png"))
+            .unwrap();
+        let args = json!({
+            "path": proj_str,
+            "paths": [folder.to_string_lossy()],
+            "dry_run": true,
+            "mark_reviewed": false,
+        });
+        backend.run_write(
+            "create_project",
+            json!({ "path": proj_str, "name": "Nhập" }),
+        );
+        backend.run_write("import_images", args.clone());
+        let mut commit = args.clone();
+        commit["dry_run"] = json!(false);
+        backend.run_write("import_images", commit);
+        backend.run_write("import_images", args);
+        let counts: Vec<crate::backend::types::ImportDryRun> =
+            wait_for_n(&backend, 4, Duration::from_secs(5))
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| *i == 1 || *i == 3)
+                .map(|(_, ev)| match ev {
+                    BackendEvent::Finished {
+                        result: Ok(data), ..
+                    } => serde_json::from_value(data).unwrap(),
+                    other => panic!("unexpected {other:?}"),
+                })
+                .collect();
+        assert_eq!((counts[0].found_images, counts[0].new_images), (1, 1));
+        assert_eq!((counts[1].found_images, counts[1].new_images), (1, 0));
     }
 
     #[test]

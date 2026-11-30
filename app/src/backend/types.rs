@@ -1,5 +1,7 @@
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
+
+use crate::state::project::ProjectState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct JobId(pub u64);
@@ -17,6 +19,18 @@ pub enum BackendEvent {
         command: String,
         result: Result<Value, String>,
     },
+    ProjectLoaded {
+        job_id: JobId,
+        result: Result<Box<ProjectState>, String>,
+    },
+}
+
+/// Counters of `import_images` with `dry_run`. Fields are required: a renamed counter must fail loudly.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ImportDryRun {
+    pub found_images: usize,
+    pub new_images: usize,
+    pub json_images: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -50,13 +64,4 @@ pub enum EngineStatus {
         gpu_error: Option<String>,
     },
     Error(String),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)]
-pub struct WorkerProgress {
-    #[serde(default)]
-    pub percent: Option<f64>,
-    #[serde(default)]
-    pub message: Option<String>,
 }

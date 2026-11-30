@@ -89,10 +89,15 @@ fn save_inner(conn: &mut Connection, project: &Map<String, Value>) -> EngineResu
                 .get("kind")
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO sources(path, position, kind, metadata_json) VALUES(?1, ?2, ?3, ?4)",
-                params![sp, index as i64, kind, serde_json::to_string(source)?],
-            )?;
+            )?
+            .execute(params![
+                sp,
+                index as i64,
+                kind,
+                serde_json::to_string(source)?
+            ])?;
         }
     }
 
@@ -142,25 +147,25 @@ fn save_inner(conn: &mut Connection, project: &Map<String, Value>) -> EngineResu
                 .and_then(Value::as_str)
                 .unwrap_or("ready");
 
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO images(
                     path, source_path, source_id, frame_index, timestamp_seconds, crop_rect_json,
                     sharpness_score, extraction_settings_json, width, height, status
                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
-                    img_path,
-                    source_path,
-                    source_id,
-                    frame_index,
-                    timestamp_seconds,
-                    crop_rect_json,
-                    sharpness_score,
-                    extraction_settings_json,
-                    width,
-                    height,
-                    status
-                ],
-            )?;
+            )?
+            .execute(params![
+                img_path,
+                source_path,
+                source_id,
+                frame_index,
+                timestamp_seconds,
+                crop_rect_json,
+                sharpness_score,
+                extraction_settings_json,
+                width,
+                height,
+                status
+            ])?;
 
             if let Some(anns) = iobj.get("annotations").and_then(Value::as_array) {
                 for ann in anns {
@@ -205,26 +210,26 @@ fn save_inner(conn: &mut Connection, project: &Map<String, Value>) -> EngineResu
                     let source_model_id = aobj.get("source_model_id").and_then(Value::as_str);
                     let checkpoint_sha256 = aobj.get("checkpoint_sha256").and_then(Value::as_str);
 
-                    tx.execute(
+                    tx.prepare_cached(
                         "INSERT INTO annotations(
                             annotation_id, image_path, class_id, x_min, y_min, x_max, y_max,
                             confidence, source, review_status, source_model_id, checkpoint_sha256
                         ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                        params![
-                            ann_id,
-                            img_path,
-                            class_id,
-                            x_min,
-                            y_min,
-                            x_max,
-                            y_max,
-                            confidence,
-                            source,
-                            review_status,
-                            source_model_id,
-                            checkpoint_sha256
-                        ],
-                    )?;
+                    )?
+                    .execute(params![
+                        ann_id,
+                        img_path,
+                        class_id,
+                        x_min,
+                        y_min,
+                        x_max,
+                        y_max,
+                        confidence,
+                        source,
+                        review_status,
+                        source_model_id,
+                        checkpoint_sha256
+                    ])?;
                 }
             }
 
@@ -262,22 +267,22 @@ fn save_inner(conn: &mut Connection, project: &Map<String, Value>) -> EngineResu
                         .unwrap_or(&now);
                     let reviewed_at = cobj.get("reviewed_at").and_then(Value::as_str);
 
-                    tx.execute(
+                    tx.prepare_cached(
                         "INSERT INTO ai_negative_candidates(
                             candidate_id, image_path, source_model_id, checkpoint_sha256,
                             image_fingerprint, review_status, created_at, reviewed_at
                         ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                        params![
-                            cand_id,
-                            img_path,
-                            source_model_id,
-                            checkpoint_sha256,
-                            image_fingerprint,
-                            review_status,
-                            created_at,
-                            reviewed_at
-                        ],
-                    )?;
+                    )?
+                    .execute(params![
+                        cand_id,
+                        img_path,
+                        source_model_id,
+                        checkpoint_sha256,
+                        image_fingerprint,
+                        review_status,
+                        created_at,
+                        reviewed_at
+                    ])?;
                 }
             }
         }

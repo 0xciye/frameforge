@@ -1,15 +1,18 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use crossbeam_channel::{Receiver, Sender, select, unbounded};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{ColorImage, Context, TextureFilter, TextureHandle, TextureOptions, TextureWrapMode};
 
 const MAX_FULL_TEXTURES: usize = 3;
 const MAX_THUMB_TEXTURES: usize = 600;
 const MAX_THUMB_IN_FLIGHT: usize = 64;
-const DECODE_WORKERS: usize = 2;
+const THUMB_WORKERS: usize = 2;
+const IMAGE_WORKERS: usize = 3;
+/// At least one image worker stays free for the image being opened.
+const MAX_PREFETCH_DECODES: usize = IMAGE_WORKERS - 1;
 const THUMB_MAX_EDGE: u32 = 180;
 const PREVIEW_MAX_EDGE: u32 = 1600;
 
@@ -21,15 +24,53 @@ pub struct LoadedImageTexture {
     last_used: u64,
 }
 
+struct DecodedImage {
+    pixels: ColorImage,
+    fingerprint: String,
+}
+
 struct DecodedPayload {
     path: String,
     generation: u64,
-    result: Result<(u32, u32, Vec<u8>, String), String>,
+    result: Result<DecodedImage, String>,
 }
 
-struct DecodeJob {
-    path: String,
+/// What the UI wants decoded right now, most urgent first. Replacing the list drops requests the
+/// user has already moved past.
+#[derive(Default)]
+struct WantedImages {
     generation: u64,
+    paths: Vec<String>,
+    running: HashSet<String>,
+    closed: bool,
+}
+
+impl WantedImages {
+    /// The first wanted image that is not being decoded; neighbours leave one worker free.
+    fn next_job(&self) -> Option<String> {
+        let allowed = if self.running.len() < MAX_PREFETCH_DECODES {
+            self.paths.len()
+        } else {
+            1
+        };
+        self.paths
+            .iter()
+            .take(allowed)
+            .find(|path| !self.running.contains(*path))
+            .cloned()
+    }
+}
+
+#[derive(Default)]
+struct DecodeQueue {
+    wanted: Mutex<WantedImages>,
+    changed: Condvar,
+}
+
+impl DecodeQueue {
+    fn lock(&self) -> MutexGuard<'_, WantedImages> {
+        self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 pub enum TextureLookup<'a> {
@@ -39,55 +80,58 @@ pub enum TextureLookup<'a> {
 }
 
 pub struct ImageTextureCache {
-    high_tx: Sender<DecodeJob>,
-    prefetch_tx: Sender<DecodeJob>,
+    queue: Arc<DecodeQueue>,
     done_rx: Receiver<DecodedPayload>,
     entries: HashMap<String, LoadedImageTexture>,
     errors: HashMap<String, String>,
-    in_flight: HashSet<String>,
+    wanted: Vec<String>,
     clock: u64,
     generation: u64,
 }
 
 impl ImageTextureCache {
     pub fn new(repaint: Arc<dyn Fn() + Send + Sync>) -> Self {
-        let (high_tx, high_rx) = unbounded::<DecodeJob>();
-        let (prefetch_tx, prefetch_rx) = unbounded::<DecodeJob>();
+        let queue = Arc::new(DecodeQueue::default());
         let (done_tx, done_rx) = unbounded::<DecodedPayload>();
-
-        for idx in 0..DECODE_WORKERS {
-            let h_rx = high_rx.clone();
-            let p_rx = prefetch_rx.clone();
+        for idx in 0..IMAGE_WORKERS {
+            let queue = Arc::clone(&queue);
             let tx = done_tx.clone();
             let rp = Arc::clone(&repaint);
             let _ = thread::Builder::new()
                 .name(format!("ff-img-decode-{idx}"))
-                .spawn(move || decode_worker_loop(h_rx, p_rx, tx, rp));
+                .spawn(move || decode_worker_loop(&queue, &tx, &rp));
         }
-
         Self {
-            high_tx,
-            prefetch_tx,
+            queue,
             done_rx,
             entries: HashMap::new(),
             errors: HashMap::new(),
-            in_flight: HashSet::new(),
+            wanted: Vec::new(),
             clock: 0,
-            generation: 1,
+            generation: 0,
         }
     }
 
     pub fn clear(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
         self.entries.clear();
         self.errors.clear();
-        self.in_flight.clear();
+        self.restart_queue();
     }
 
     pub fn invalidate(&mut self, path: &str) {
         self.entries.remove(path);
         self.errors.remove(path);
-        self.in_flight.remove(path);
+        self.restart_queue();
+    }
+
+    /// Results of decodes that started earlier are ignored; the next frame asks again.
+    fn restart_queue(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.wanted.clear();
+        let mut wanted = self.queue.lock();
+        wanted.generation = self.generation;
+        wanted.paths.clear();
+        wanted.running.clear();
     }
 
     pub fn poll(&mut self, ctx: &Context, active_path: Option<&str>) {
@@ -102,67 +146,65 @@ impl ImageTextureCache {
             if payload.generation != self.generation {
                 continue;
             }
-            self.in_flight.remove(&payload.path);
             match payload.result {
-                Ok((width, height, rgb, fingerprint)) => {
+                Ok(decoded) => {
                     self.errors.remove(&payload.path);
-                    let color_img = ColorImage::from_rgb([width as usize, height as usize], &rgb);
+                    let [width, height] = decoded.pixels.size;
                     let tex_name = format!("ff-label:{}", payload.path);
-                    let texture = ctx.load_texture(tex_name, color_img, options);
+                    let texture = ctx.load_texture(tex_name, decoded.pixels, options);
                     self.clock = self.clock.wrapping_add(1);
-                    let last_used = self.clock;
                     self.entries.insert(
-                        payload.path,
+                        payload.path.clone(),
                         LoadedImageTexture {
                             texture,
-                            width,
-                            height,
-                            fingerprint,
-                            last_used,
+                            width: width as u32,
+                            height: height as u32,
+                            fingerprint: decoded.fingerprint,
+                            last_used: self.clock,
                         },
                     );
                     self.evict_if_needed(active_path);
                 }
                 Err(err) => {
-                    self.errors.insert(payload.path, err);
+                    self.errors.insert(payload.path.clone(), err);
                 }
             }
+            // Only now may the path be decoded again (after eviction), never twice for one request.
+            self.wanted.retain(|path| *path != payload.path);
+            let mut wanted = self.queue.lock();
+            wanted.paths.retain(|path| *path != payload.path);
+            wanted.running.remove(&payload.path);
+            drop(wanted);
+            self.queue.changed.notify_all();
         }
     }
 
+    /// `path` is the image on screen and is always decoded before `prefetch_neighbors`.
     pub fn get_or_request(&mut self, path: &str, prefetch_neighbors: &[&str]) -> TextureLookup<'_> {
-        for &neighbor in prefetch_neighbors {
-            if neighbor != path
-                && !self.entries.contains_key(neighbor)
-                && !self.in_flight.contains(neighbor)
-                && !self.errors.contains_key(neighbor)
-            {
-                self.in_flight.insert(neighbor.to_owned());
-                let _ = self.prefetch_tx.send(DecodeJob {
-                    path: neighbor.to_owned(),
-                    generation: self.generation,
-                });
-            }
+        let missing: Vec<&str> = std::iter::once(path)
+            .chain(prefetch_neighbors.iter().copied())
+            .filter(|p| !self.entries.contains_key(*p) && !self.errors.contains_key(*p))
+            .collect();
+        if !self
+            .wanted
+            .iter()
+            .map(String::as_str)
+            .eq(missing.iter().copied())
+        {
+            self.wanted = missing.iter().map(|p| (*p).to_owned()).collect();
+            self.queue.lock().paths.clone_from(&self.wanted);
+            self.queue.changed.notify_all();
         }
 
         if let Some(entry) = self.entries.get_mut(path) {
             self.clock = self.clock.wrapping_add(1);
             entry.last_used = self.clock;
-            return TextureLookup::Ready(self.entries.get(path).unwrap());
+            return TextureLookup::Ready(entry);
         }
-
-        if let Some(err) = self.errors.get(path) {
-            return TextureLookup::Error(err.as_str());
+        match self.errors.get(path) {
+            Some(err) => TextureLookup::Error(err),
+            None => TextureLookup::Loading,
         }
-
-        if !self.in_flight.contains(path) {
-            self.in_flight.insert(path.to_owned());
-            let _ = self.high_tx.send(DecodeJob {
-                path: path.to_owned(),
-                generation: self.generation,
-            });
-        }
-        TextureLookup::Loading
     }
 
     pub fn cached_fingerprint(&self, path: &str) -> Option<&str> {
@@ -187,37 +229,52 @@ impl ImageTextureCache {
     }
 }
 
+impl Drop for ImageTextureCache {
+    fn drop(&mut self) {
+        self.queue.lock().closed = true;
+        self.queue.changed.notify_all();
+    }
+}
+
 fn decode_worker_loop(
-    high_rx: Receiver<DecodeJob>,
-    prefetch_rx: Receiver<DecodeJob>,
-    done_tx: Sender<DecodedPayload>,
-    repaint: Arc<dyn Fn() + Send + Sync>,
+    queue: &DecodeQueue,
+    done_tx: &Sender<DecodedPayload>,
+    repaint: &Arc<dyn Fn() + Send + Sync>,
 ) {
     loop {
-        // Always prioritize active image requests over neighbor prefetch jobs.
-        let job = if let Ok(job) = high_rx.try_recv() {
-            job
-        } else {
-            select! {
-                recv(high_rx) -> msg => match msg {
-                    Ok(job) => job,
-                    Err(_) => break,
-                },
-                recv(prefetch_rx) -> msg => match msg {
-                    Ok(job) => job,
-                    Err(_) => break,
-                },
+        let (path, generation) = {
+            let mut wanted = queue.lock();
+            loop {
+                if wanted.closed {
+                    return;
+                }
+                if let Some(path) = wanted.next_job() {
+                    wanted.running.insert(path.clone());
+                    break (path, wanted.generation);
+                }
+                wanted = queue
+                    .changed
+                    .wait(wanted)
+                    .unwrap_or_else(PoisonError::into_inner);
             }
         };
-
-        let result =
-            frameforge_engine::media::decode_rgb_with_fingerprint(&PathBuf::from(&job.path))
-                .map_err(|e| e.to_string());
-        let _ = done_tx.send(DecodedPayload {
-            path: job.path,
-            generation: job.generation,
-            result,
-        });
+        // The RGB to RGBA copy of a 4K image takes over 10 ms, so it stays off the UI thread.
+        let result = frameforge_engine::media::decode_rgb_with_fingerprint(&PathBuf::from(&path))
+            .map(|(width, height, rgb, fingerprint)| DecodedImage {
+                pixels: ColorImage::from_rgb([width as usize, height as usize], &rgb),
+                fingerprint,
+            })
+            .map_err(|e| e.to_string());
+        if done_tx
+            .send(DecodedPayload {
+                path,
+                generation,
+                result,
+            })
+            .is_err()
+        {
+            return;
+        }
         repaint();
     }
 }
@@ -240,7 +297,7 @@ struct PreviewJob {
 
 struct PreviewDone {
     seq: u64,
-    result: Result<(u32, u32, u32, u32, Vec<u8>), String>,
+    result: Result<(u32, u32, ColorImage), String>,
 }
 
 pub struct PreviewTextureLoader {
@@ -305,10 +362,9 @@ impl PreviewTextureLoader {
             }
             self.loading = false;
             match done.result {
-                Ok((src_w, src_h, disp_w, disp_h, rgb)) => {
+                Ok((src_w, src_h, pixels)) => {
                     self.error = None;
-                    let color_img = ColorImage::from_rgb([disp_w as usize, disp_h as usize], &rgb);
-                    let texture = ctx.load_texture("ff-extract-preview", color_img, options);
+                    let texture = ctx.load_texture("ff-extract-preview", pixels, options);
                     self.current = Some(LoadedPreviewFrame {
                         source_width: src_w,
                         source_height: src_h,
@@ -339,6 +395,10 @@ fn preview_worker_loop(
             job.frame_index,
             PREVIEW_MAX_EDGE,
         )
+        .map(|(src_w, src_h, width, height, rgb)| {
+            let pixels = ColorImage::from_rgb([width as usize, height as usize], &rgb);
+            (src_w, src_h, pixels)
+        })
         .map_err(|e| e.to_string());
         let _ = done_tx.send(PreviewDone {
             seq: job.seq,
@@ -365,7 +425,7 @@ struct ThumbJob {
 struct ThumbDone {
     path: String,
     generation: u64,
-    rgb: Option<(u32, u32, Vec<u8>)>,
+    pixels: Option<ColorImage>,
 }
 
 pub struct ThumbnailTextureCache {
@@ -382,7 +442,7 @@ impl ThumbnailTextureCache {
     pub fn new(repaint: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (req_tx, req_rx) = unbounded::<ThumbJob>();
         let (done_tx, done_rx) = unbounded::<ThumbDone>();
-        for idx in 0..DECODE_WORKERS {
+        for idx in 0..THUMB_WORKERS {
             let rx = req_rx.clone();
             let tx = done_tx.clone();
             let rp = Arc::clone(&repaint);
@@ -390,14 +450,17 @@ impl ThumbnailTextureCache {
                 .name(format!("ff-thumb-decode-{idx}"))
                 .spawn(move || {
                     while let Ok(job) = rx.recv() {
-                        let rgb = frameforge_engine::media::decode_thumbnail_rgb(
+                        let pixels = frameforge_engine::media::decode_thumbnail_rgb(
                             &PathBuf::from(&job.path),
                             THUMB_MAX_EDGE,
-                        );
+                        )
+                        .map(|(width, height, rgb)| {
+                            ColorImage::from_rgb([width as usize, height as usize], &rgb)
+                        });
                         let _ = tx.send(ThumbDone {
                             path: job.path,
                             generation: job.generation,
-                            rgb,
+                            pixels,
                         });
                         rp();
                     }
@@ -439,11 +502,10 @@ impl ThumbnailTextureCache {
                 continue;
             }
             self.in_flight.remove(&done.path);
-            match done.rgb {
-                Some((w, h, rgb)) => {
-                    let color_img = ColorImage::from_rgb([w as usize, h as usize], &rgb);
+            match done.pixels {
+                Some(pixels) => {
                     let texture =
-                        ctx.load_texture(format!("ff-thumb:{}", done.path), color_img, options);
+                        ctx.load_texture(format!("ff-thumb:{}", done.path), pixels, options);
                     self.clock = self.clock.wrapping_add(1);
                     self.entries.insert(
                         done.path,
@@ -494,5 +556,75 @@ impl ThumbnailTextureCache {
                 None => break,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wanted(paths: &[&str], running: &[&str]) -> WantedImages {
+        WantedImages {
+            paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+            running: running.iter().map(|p| (*p).to_owned()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn opened_image_is_decoded_first_and_never_waits_for_prefetch() {
+        assert_eq!(
+            wanted(&["active", "next", "prev"], &[])
+                .next_job()
+                .as_deref(),
+            Some("active")
+        );
+        assert_eq!(
+            wanted(&["active", "next", "prev"], &["active"])
+                .next_job()
+                .as_deref(),
+            Some("next")
+        );
+        // Stale decodes of images already passed fill the prefetch share, not the last worker.
+        assert_eq!(
+            wanted(&["active", "next"], &["old1", "old2"])
+                .next_job()
+                .as_deref(),
+            Some("active")
+        );
+        assert_eq!(
+            wanted(&["active", "next"], &["old1", "active"]).next_job(),
+            None
+        );
+    }
+
+    #[test]
+    fn invalidated_image_is_decoded_again_from_disk() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("a.png");
+        let path = file.to_string_lossy().into_owned();
+        let ctx = Context::default();
+        let mut cache = ImageTextureCache::new(Arc::new(|| {}));
+        let load = |cache: &mut ImageTextureCache| {
+            let started = Instant::now();
+            loop {
+                let _ = cache.get_or_request(&path, &[]);
+                cache.poll(&ctx, Some(&path));
+                if let Some(fingerprint) = cache.cached_fingerprint(&path) {
+                    return fingerprint.to_owned();
+                }
+                assert!(started.elapsed() < Duration::from_secs(10));
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        image::RgbImage::new(8, 8).save(&file).unwrap();
+        let first = load(&mut cache);
+        image::RgbImage::from_pixel(8, 8, image::Rgb([9, 9, 9]))
+            .save(&file)
+            .unwrap();
+        assert_eq!(load(&mut cache), first);
+        cache.invalidate(&path);
+        assert_ne!(load(&mut cache), first);
     }
 }

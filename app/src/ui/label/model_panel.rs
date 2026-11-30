@@ -92,7 +92,6 @@ pub fn show_model_panel(
     confidence_percent: &mut u32,
     resuggest_labeled: &mut bool,
     batch_count: usize,
-    image_has_suggestion_state: bool,
     has_image: bool,
     can_edit: bool,
     models_loading: bool,
@@ -339,15 +338,10 @@ pub fn show_model_panel(
                 ui.label(egui::RichText::new(text).size(11.0).color(TEXT_SECONDARY));
             }
         } else {
-            let cur_label = if image_has_suggestion_state {
-                "Gợi ý lại ảnh này"
-            } else {
-                "Gợi ý ảnh này"
-            };
             if styled_button(
                 ui,
                 Some(icons::SPARKLES),
-                cur_label,
+                "Gợi ý ảnh này",
                 ButtonTone::Primary,
                 can_edit && selected_usable.is_some(),
                 true,
