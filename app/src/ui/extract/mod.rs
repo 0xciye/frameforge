@@ -358,50 +358,70 @@ fn show_sources_panel(
             format_vi_count(project.sources.len()),
             format_vi_count(selected_count)
         );
-        panel_heading(ui, "Nguồn media", Some(&subtitle), |ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            if !project.sources.is_empty()
-                && styled_button(
-                    ui,
-                    None,
-                    "Tất cả",
-                    if all_selected {
-                        ButtonTone::Primary
-                    } else {
-                        ButtonTone::Secondary
-                    },
-                    !state.extracting,
-                    false,
-                )
-                .clicked()
-            {
-                if all_selected {
-                    state.selected_paths.clear();
-                } else {
-                    state.selected_paths = project.sources.iter().map(|s| s.path.clone()).collect();
-                }
-            }
-            if icon_button(
-                ui,
-                icons::FOLDER_PLUS,
-                "Thêm thư mục media",
-                !state.extracting,
-            )
-            .clicked()
-            {
-                commands.push(ExtractCommand::AddMediaFolder);
-            }
-            if icon_button(
-                ui,
-                icons::FILE_VIDEO_2,
-                "Thêm video / ảnh",
-                !state.extracting,
-            )
-            .clicked()
-            {
-                commands.push(ExtractCommand::AddMediaFiles);
-            }
-        });
+        panel_heading(ui, "Nguồn media", Some(&subtitle), |_| {});
+
+        Frame::new()
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if styled_button(
+                        ui,
+                        Some(icons::FILE_VIDEO_2),
+                        "Tệp",
+                        ButtonTone::Secondary,
+                        !state.extracting,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        commands.push(ExtractCommand::AddMediaFiles);
+                    }
+                    if styled_button(
+                        ui,
+                        Some(icons::FOLDER_PLUS),
+                        "Thư mục",
+                        ButtonTone::Secondary,
+                        !state.extracting,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        commands.push(ExtractCommand::AddMediaFolder);
+                    }
+                    if !project.sources.is_empty() {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if styled_button(
+                                ui,
+                                None,
+                                "Tất cả",
+                                if all_selected {
+                                    ButtonTone::Primary
+                                } else {
+                                    ButtonTone::Secondary
+                                },
+                                !state.extracting,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                if all_selected {
+                                    state.selected_paths.clear();
+                                } else {
+                                    state.selected_paths =
+                                        project.sources.iter().map(|s| s.path.clone()).collect();
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+
+        let sep = ui.available_rect_before_wrap();
+        ui.painter().line_segment(
+            [sep.left_top(), sep.right_top()],
+            Stroke::new(1.0, LINE_SOFT),
+        );
 
         if project.sources.is_empty() {
             if empty_state(
@@ -419,114 +439,123 @@ fn show_sources_panel(
         ScrollArea::vertical()
             .id_salt("extract_sources_scroll")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
-                    ui.set_width(inner_w);
-                    ui.set_max_width(inner_w);
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    for src in &project.sources {
-                        let is_active =
-                            state.active_source_path.as_deref() == Some(src.path.as_str());
-                        let mut checked = state.selected_paths.contains(&src.path);
-                        let bg = if is_active {
-                            BLUE_SOFT
-                        } else {
-                            Color32::from_rgb(0x1e, 0x20, 0x25)
-                        };
-                        let border = if is_active { BLUE_BORDER } else { LINE_SOFT };
-                        Frame::new()
-                            .fill(bg)
-                            .stroke(Stroke::new(1.0, border))
-                            .corner_radius(CornerRadius::same(5))
-                            .inner_margin(Margin::symmetric(6, 5))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    if ui
-                                        .add_enabled(
-                                            !state.extracting,
-                                            egui::Checkbox::without_text(&mut checked),
-                                        )
-                                        .changed()
-                                    {
-                                        if checked {
-                                            state.selected_paths.insert(src.path.clone());
-                                        } else {
-                                            state.selected_paths.remove(&src.path);
-                                        }
-                                    }
-
-                                    let icon_glyph = if src.kind == "video" {
-                                        icons::FILE_VIDEO
-                                    } else {
-                                        icons::FILE_IMAGE
-                                    };
-                                    ui.label(theme::icon_text(icon_glyph, 13.5, BLUE_ICON));
-
-                                    let copy_w = (inner_w - 78.0).max(70.0);
-                                    let click_resp = ui
-                                        .allocate_ui_with_layout(
-                                            vec2(copy_w, 30.0),
-                                            Layout::top_down(Align::LEFT),
-                                            |ui| {
-                                                ui.spacing_mut().item_spacing.y = 1.0;
-                                                let title = shorten_middle_text(&src.name, 20);
-                                                let l1 = ui.add(
-                                                    egui::Label::new(theme::medium_text(
-                                                        title, 11.5, TEXT,
-                                                    ))
-                                                    .truncate()
-                                                    .sense(Sense::click()),
-                                                );
-                                                let meta = if src.kind == "video" {
-                                                    format!(
-                                                        "{}×{} · {} · {}",
-                                                        src.width,
-                                                        src.height,
-                                                        format_time(src.duration_seconds),
-                                                        format_bytes(src.size_bytes)
-                                                    )
-                                                } else {
-                                                    format!(
-                                                        "{}×{} · {}",
-                                                        src.width,
-                                                        src.height,
-                                                        format_bytes(src.size_bytes)
-                                                    )
-                                                };
-                                                let l2 = ui.add(
-                                                    egui::Label::new(
-                                                        egui::RichText::new(meta)
-                                                            .size(10.5)
-                                                            .color(TEXT_MUTED),
-                                                    )
-                                                    .truncate()
-                                                    .sense(Sense::click()),
-                                                );
-                                                l1.union(l2)
-                                            },
-                                        )
-                                        .inner;
-                                    apply_cursor(&click_resp, true);
-                                    if click_resp.clicked() {
-                                        state.active_source_path = Some(src.path.clone());
-                                        state.frame_index = 0;
-                                        state.playing = false;
-                                    }
-
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if icon_button(ui, icons::X, "Gỡ nguồn", !state.extracting)
-                                            .clicked()
+            .show_rows(ui, 44.0, project.sources.len(), |ui, range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for idx in range {
+                    let src = &project.sources[idx];
+                    let is_active = state.active_source_path.as_deref() == Some(src.path.as_str());
+                    let mut checked = state.selected_paths.contains(&src.path);
+                    let bg = if is_active {
+                        BLUE_SOFT
+                    } else {
+                        Color32::from_rgb(0x1e, 0x20, 0x25)
+                    };
+                    let border = if is_active { BLUE_BORDER } else { LINE_SOFT };
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            Frame::new()
+                                .fill(bg)
+                                .stroke(Stroke::new(1.0, border))
+                                .corner_radius(CornerRadius::same(5))
+                                .inner_margin(Margin::symmetric(6, 4))
+                                .show(ui, |ui| {
+                                    ui.set_width((inner_w - 8.0).max(120.0));
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                        if ui
+                                            .add_enabled(
+                                                !state.extracting,
+                                                egui::Checkbox::without_text(&mut checked),
+                                            )
+                                            .changed()
                                         {
-                                            commands.push(ExtractCommand::RemoveSource(
-                                                src.path.clone(),
-                                            ));
+                                            if checked {
+                                                state.selected_paths.insert(src.path.clone());
+                                            } else {
+                                                state.selected_paths.remove(&src.path);
+                                            }
                                         }
+
+                                        let icon_glyph = if src.kind == "video" {
+                                            icons::FILE_VIDEO
+                                        } else {
+                                            icons::FILE_IMAGE
+                                        };
+                                        ui.label(theme::icon_text(icon_glyph, 13.5, BLUE_ICON));
+
+                                        let copy_w = (inner_w - 88.0).max(60.0);
+                                        let click_resp = ui
+                                            .allocate_ui_with_layout(
+                                                vec2(copy_w, 30.0),
+                                                Layout::top_down(Align::LEFT),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                                    let title = shorten_middle_text(&src.name, 19);
+                                                    let l1 = ui.add(
+                                                        egui::Label::new(theme::medium_text(
+                                                            title, 11.5, TEXT,
+                                                        ))
+                                                        .truncate()
+                                                        .sense(Sense::click()),
+                                                    );
+                                                    let meta = if src.kind == "video" {
+                                                        format!(
+                                                            "{}×{} · {} · {}",
+                                                            src.width,
+                                                            src.height,
+                                                            format_time(src.duration_seconds),
+                                                            format_bytes(src.size_bytes)
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "{}×{} · {}",
+                                                            src.width,
+                                                            src.height,
+                                                            format_bytes(src.size_bytes)
+                                                        )
+                                                    };
+                                                    let l2 = ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(meta)
+                                                                .size(10.5)
+                                                                .color(TEXT_MUTED),
+                                                        )
+                                                        .truncate()
+                                                        .sense(Sense::click()),
+                                                    );
+                                                    l1.union(l2)
+                                                },
+                                            )
+                                            .inner;
+                                        apply_cursor(&click_resp, true);
+                                        if click_resp.clicked() {
+                                            state.active_source_path = Some(src.path.clone());
+                                            state.frame_index = 0;
+                                            state.playing = false;
+                                        }
+
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if icon_button(
+                                                    ui,
+                                                    icons::X,
+                                                    "Gỡ nguồn",
+                                                    !state.extracting,
+                                                )
+                                                .clicked()
+                                                {
+                                                    commands.push(ExtractCommand::RemoveSource(
+                                                        src.path.clone(),
+                                                    ));
+                                                }
+                                            },
+                                        );
                                     });
                                 });
-                            });
-                    }
-                });
+                        });
+                }
             });
     });
 }
