@@ -96,7 +96,6 @@ impl Backend {
         job_id
     }
 
-    #[allow(dead_code)]
     pub fn run_worker(&self, command: impl Into<String>, arguments: Value) -> JobId {
         let job_id = self.alloc_id();
         self.workers.spawn_job(
@@ -110,7 +109,6 @@ impl Backend {
         job_id
     }
 
-    #[allow(dead_code)]
     pub fn cancel_worker(&self, job_id: JobId) -> Result<bool, String> {
         self.workers.cancel(job_id)
     }

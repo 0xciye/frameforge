@@ -105,13 +105,11 @@ impl UiPrefs {
         self.recent_projects.retain(|p| p.to_lowercase() != norm);
     }
 
-    #[allow(dead_code)]
     pub fn set_last_image(&mut self, project_path: &str, image_path: &str) {
         self.last_image_by_project
             .insert(project_path.to_lowercase(), image_path.to_owned());
     }
 
-    #[allow(dead_code)]
     pub fn last_image(&self, project_path: &str) -> Option<&str> {
         self.last_image_by_project
             .get(&project_path.to_lowercase())

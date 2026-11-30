@@ -726,7 +726,6 @@ pub fn crop_preview_box(ui: &Ui, rect: Rect, label: &str) {
     );
 }
 
-#[allow(dead_code)]
 pub fn progress_bar(ui: &mut Ui, fraction: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
     ui.painter().rect_filled(

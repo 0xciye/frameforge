@@ -114,7 +114,6 @@ fn default_ready() -> String {
 }
 
 impl ProjectImage {
-    #[allow(dead_code)]
     pub fn file_name(&self) -> &str {
         let p = self.path.as_str();
         let sep = p.rfind(['\\', '/']);
@@ -133,7 +132,6 @@ impl ProjectImage {
             .any(|c| c.review_status == "needs_review")
     }
 
-    #[allow(dead_code)]
     pub fn active_box_count(&self) -> usize {
         self.annotations
             .iter()
@@ -209,7 +207,6 @@ impl ProjectState {
             .count()
     }
 
-    #[allow(dead_code)]
     pub fn has_any_labels_or_candidates(&self) -> bool {
         self.images
             .iter()

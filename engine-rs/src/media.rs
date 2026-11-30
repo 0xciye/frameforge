@@ -127,6 +127,28 @@ pub fn read_rgb_image(path: &Path) -> Option<RgbImage> {
     Some(dyn_img.to_rgb8())
 }
 
+pub fn decode_rgb_with_fingerprint(path: &Path) -> EngineResult<(u32, u32, Vec<u8>, String)> {
+    let resolved = resolve_existing(path.to_string_lossy().as_ref())?;
+    let bytes =
+        fs::read(&resolved).map_err(|e| EngineError::msg(format!("Không đọc được ảnh: {e}")))?;
+    if bytes.is_empty() {
+        return Err(EngineError::msg("Tệp ảnh rỗng."));
+    }
+    let fingerprint = sha256_bytes(&bytes);
+    let img = if let Some(fast) = decode_png_fast_rgb(&bytes) {
+        fast
+    } else {
+        image::load_from_memory(&bytes)
+            .map_err(|e| EngineError::msg(format!("Không giải mã được ảnh: {e}")))?
+            .to_rgb8()
+    };
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return Err(EngineError::msg("Kích thước ảnh không hợp lệ."));
+    }
+    Ok((w, h, img.into_raw(), fingerprint))
+}
+
 pub fn read_gray_image(path: &Path) -> Option<image::GrayImage> {
     let bytes = fs::read(path).ok()?;
     if bytes.is_empty() {

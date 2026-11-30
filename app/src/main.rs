@@ -4,6 +4,7 @@ mod backend;
 #[path = "../assets/icons/lucide.rs"]
 mod icons;
 mod state;
+mod textures;
 mod theme;
 mod ui;
 
@@ -14,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align, Align2, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Stroke, StrokeKind,
+    Align, Align2, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Stroke, StrokeKind, Vec2,
     ViewportBuilder, ViewportCommand,
 };
 use egui_wgpu::{WgpuConfiguration, WgpuSetup, wgpu};
@@ -27,16 +28,20 @@ use crate::backend::types::{
 };
 use crate::state::prefs::UiPrefs;
 use crate::state::project::{
-    ProjectState, format_vi_count, project_name_from_path, project_path_for_image_folder,
+    Annotation, ProjectState, format_vi_count, project_name_from_path,
+    project_path_for_image_folder,
 };
 use crate::state::session::{SessionSnapshot, session_save_delay_ms};
+use crate::textures::ImageTextureCache;
 use crate::theme::{
     APP_BG, BLUE, DEFAULT_UI_SCALE, LINE_SOFT, MAX_UI_SCALE, MIN_UI_SCALE, OK, STATUSBAR_HEIGHT,
     TEXT, TEXT_MUTED, TOPBAR_BG,
 };
 use crate::ui::dataset::{DatasetShellState, show_dataset_tab};
 use crate::ui::extract::{ExtractShellState, show_extract_tab};
-use crate::ui::label::{LabelShellState, show_label_tab};
+use crate::ui::label::canvas::SaveStatus;
+use crate::ui::label::model_panel::{InferenceProgressState, RegisteredModel};
+use crate::ui::label::{LabelCommand, LabelWorkspaceState, show_label_tab};
 use crate::ui::steps::show_step_bar;
 use crate::ui::toolbar::{ActiveTab, ToolbarAction, show_toolbar};
 #[cfg(debug_assertions)]
@@ -45,16 +50,27 @@ use crate::ui::widgets::{confirm_modal, error_banner};
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../src-tauri/icons/128x128.png");
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BenchMode {
+    Switch,
+    Zoom4k,
+    Scroll100k,
+}
+
 struct LaunchArgs {
     initial_tab: ActiveTab,
     initial_project: Option<PathBuf>,
     screenshot_out: Option<PathBuf>,
+    bench_mode: Option<BenchMode>,
+    bench_out: Option<PathBuf>,
 }
 
 fn parse_launch_args() -> LaunchArgs {
     let mut initial_tab = ActiveTab::Extract;
     let mut initial_project = None;
     let mut screenshot_out = None;
+    let mut bench_mode = None;
+    let mut bench_out = None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -79,6 +95,24 @@ fn parse_launch_args() -> LaunchArgs {
                     screenshot_out = Some(PathBuf::from(val));
                 }
             }
+            "--bench-n4" => {
+                if let Some(val) = args.next() {
+                    bench_mode = match val.as_str() {
+                        "switch" => Some(BenchMode::Switch),
+                        "zoom4k" => Some(BenchMode::Zoom4k),
+                        "scroll100k" => Some(BenchMode::Scroll100k),
+                        _ => None,
+                    };
+                    if bench_mode.is_some() {
+                        initial_tab = ActiveTab::Label;
+                    }
+                }
+            }
+            "--bench-out" => {
+                if let Some(val) = args.next() {
+                    bench_out = Some(PathBuf::from(val));
+                }
+            }
             _ => {}
         }
     }
@@ -86,6 +120,8 @@ fn parse_launch_args() -> LaunchArgs {
         initial_tab,
         initial_project,
         screenshot_out,
+        bench_mode,
+        bench_out,
     }
 }
 
@@ -113,6 +149,7 @@ enum PendingJob {
         path: String,
         then_import: Option<Vec<String>>,
         switch_to_label: bool,
+        preserve_active_image: bool,
     },
     SaveProject {
         path: String,
@@ -127,6 +164,40 @@ enum PendingJob {
     },
     LoadSession,
     SaveSession,
+    SaveAnnotations {
+        image_path: String,
+        status: String,
+    },
+    SetProjectClasses {
+        class_names: Vec<String>,
+        select_model_id: Option<String>,
+    },
+    DeleteImages {
+        deleted_path: String,
+        next_path: Option<String>,
+    },
+    BulkReviewImages,
+    ListModels,
+    ImportModel,
+    DeleteModel,
+    PredictSingle {
+        image_path: String,
+        checkpoint: String,
+        fingerprint: String,
+        replace: bool,
+    },
+    SaveAiSuggestions {
+        image_path: String,
+        skipped_large: i64,
+        replace: bool,
+    },
+    AutoLabelBatch {
+        project_path: String,
+    },
+    ReviewNegativeCandidate {
+        project_path: String,
+        action: String,
+    },
 }
 
 enum ActiveModal {
@@ -144,21 +215,104 @@ enum ActiveModal {
         found_images: usize,
         json_images: usize,
     },
+    ConfirmDeleteImage {
+        image_path: String,
+        box_count: usize,
+        next_path: Option<String>,
+    },
+    ConfirmBulkReview {
+        image_paths: Vec<String>,
+    },
+    ConfirmDeleteModel {
+        run_id: String,
+        label: String,
+    },
+    ConfirmAdoptModelClasses {
+        run_id: String,
+        model_label: String,
+        model_classes: Vec<String>,
+        project_classes: Vec<String>,
+    },
+    ConfirmResuggestImage {
+        checkpoint: String,
+        image_path: String,
+        fingerprint: String,
+        confidence: f64,
+        existing_boxes: usize,
+    },
+    ConfirmResuggestBatch {
+        checkpoint: String,
+        confidence: f64,
+        count: usize,
+    },
+}
+
+struct BenchRunner {
+    mode: BenchMode,
+    out_path: Option<PathBuf>,
+    started: bool,
+    step: usize,
+    switch_started_at: Option<Instant>,
+    switch_latencies_ms: Vec<f64>,
+    ui_frame_times_ms: Vec<f64>,
+    last_frame_end: Option<Instant>,
+    frame_intervals_ms: Vec<f64>,
+}
+
+impl BenchRunner {
+    fn new(mode: BenchMode, out_path: Option<PathBuf>) -> Self {
+        Self {
+            mode,
+            out_path,
+            started: false,
+            step: 0,
+            switch_started_at: None,
+            switch_latencies_ms: Vec::new(),
+            ui_frame_times_ms: Vec::new(),
+            last_frame_end: None,
+            frame_intervals_ms: Vec::new(),
+        }
+    }
+
+    fn write_report_and_close(&self, ctx: &egui::Context, report: &Value) {
+        let text = serde_json::to_string_pretty(report).unwrap_or_default();
+        if let Some(p) = &self.out_path {
+            if let Some(parent) = p.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(p, &text);
+        }
+        println!("{text}");
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+}
+
+fn percentile_ms(samples: &[f64], pct: f64) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let idx = ((sorted.len() - 1) as f64 * pct).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
 }
 
 struct FrameForgeApp {
     backend: Backend,
+    textures: ImageTextureCache,
     engine_status: EngineStatus,
     engine_version: Option<String>,
     gpu_ready: bool,
     gpu_error: Option<String>,
 
     project: ProjectState,
+    project_revision: u64,
     project_path: Option<String>,
     dirty: bool,
     prefs: UiPrefs,
 
     pending_jobs: HashMap<JobId, PendingJob>,
+    active_inference_job: Option<JobId>,
     importing: bool,
     opening_project: bool,
     session_loaded: bool,
@@ -178,12 +332,13 @@ struct FrameForgeApp {
     status_text: String,
     error_message: Option<String>,
     extract: ExtractShellState,
-    label: LabelShellState,
+    label: LabelWorkspaceState,
     dataset: DatasetShellState,
     #[cfg(debug_assertions)]
     gallery: WidgetGalleryState,
     screenshot_out: Option<PathBuf>,
     frame_counter: u32,
+    bench: Option<BenchRunner>,
 }
 
 impl FrameForgeApp {
@@ -191,7 +346,9 @@ impl FrameForgeApp {
         theme::install_fonts_and_theme(&cc.egui_ctx);
 
         let repaint_ctx = cc.egui_ctx.clone();
-        let backend = Backend::new(Arc::new(move || repaint_ctx.request_repaint()));
+        let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(move || repaint_ctx.request_repaint());
+        let backend = Backend::new(Arc::clone(&repaint));
+        let textures = ImageTextureCache::new(repaint);
         let prefs = UiPrefs::load(backend.app_data_dir());
         let ui_scale = prefs.ui_scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
         cc.egui_ctx.set_zoom_factor(ui_scale);
@@ -214,22 +371,24 @@ impl FrameForgeApp {
             gallery_height: prefs.gallery_height,
             ..Default::default()
         };
-        let label = LabelShellState {
-            list_width: prefs.label_list_width,
-            ..Default::default()
-        };
+        let mut label = LabelWorkspaceState::default();
+        label.list_width = prefs.label_list_width;
+        label.ai_panel_open = prefs.ai_panel_open;
 
         let mut app = Self {
             backend,
+            textures,
             engine_status: EngineStatus::Checking,
             engine_version: None,
             gpu_ready: false,
             gpu_error: None,
             project: ProjectState::default(),
+            project_revision: 1,
             project_path: None,
             dirty: false,
             prefs,
             pending_jobs: HashMap::new(),
+            active_inference_job: None,
             importing: false,
             opening_project: false,
             session_loaded: false,
@@ -252,7 +411,12 @@ impl FrameForgeApp {
             gallery: WidgetGalleryState::default(),
             screenshot_out: launch.screenshot_out,
             frame_counter: 0,
+            bench: launch
+                .bench_mode
+                .map(|m| BenchRunner::new(m, launch.bench_out)),
         };
+
+        app.refresh_models();
 
         if let Some(proj) = app.initial_project.take() {
             app.user_interacted_project = true;
@@ -263,16 +427,31 @@ impl FrameForgeApp {
         app
     }
 
+    fn bump_project_revision(&mut self) {
+        self.project_revision = self.project_revision.wrapping_add(1);
+    }
+
     fn save_prefs(&mut self) {
         self.prefs.source_width = self.extract.source_width;
         self.prefs.settings_width = self.extract.settings_width;
         self.prefs.gallery_height = self.extract.gallery_height;
         self.prefs.label_list_width = self.label.list_width;
+        self.prefs.ai_panel_open = self.label.ai_panel_open;
         self.prefs.ui_scale = self.ui_scale;
         self.prefs.save(self.backend.app_data_dir());
     }
 
+    fn refresh_models(&mut self) {
+        self.label.models_loading = true;
+        self.label.model_error = None;
+        let id = self.backend.run_short("list_models", json!({}));
+        self.pending_jobs.insert(id, PendingJob::ListModels);
+    }
+
     fn schedule_session_save(&mut self) {
+        if self.bench.is_some() {
+            return;
+        }
         let now = Instant::now();
         let first = *self.session_dirty_since.get_or_insert(now);
         let elapsed_ms = now.saturating_duration_since(first).as_millis() as u64;
@@ -331,7 +510,7 @@ impl FrameForgeApp {
     }
 
     fn has_unsaved_or_active_work(&self) -> bool {
-        self.dirty || self.backend.has_active_worker_jobs()
+        self.dirty || self.backend.has_active_worker_jobs() || self.label.inference_busy
     }
 
     fn request_new_project(&mut self) {
@@ -422,6 +601,7 @@ impl FrameForgeApp {
         path: String,
         then_import: Option<Vec<String>>,
         switch_to_label: bool,
+        preserve_active_image: bool,
     ) {
         let job_id = self
             .backend
@@ -432,6 +612,7 @@ impl FrameForgeApp {
                 path,
                 then_import,
                 switch_to_label,
+                preserve_active_image,
             },
         );
     }
@@ -567,6 +748,270 @@ impl FrameForgeApp {
             .insert(job_id, PendingJob::ImportCommit { project_path });
     }
 
+    fn dispatch_predict_single(
+        &mut self,
+        checkpoint: String,
+        image_path: String,
+        fingerprint: String,
+        confidence: f64,
+        replace: bool,
+    ) {
+        self.label.inference_busy = true;
+        self.label.inference_cancelling = false;
+        self.label.inference_progress = Some(InferenceProgressState {
+            stage: "init".to_owned(),
+            ..Default::default()
+        });
+        self.label.inference_message = None;
+        self.label.inference_error = None;
+        let job_id = self.backend.run_worker(
+            "predict_crops",
+            json!({
+                "checkpoint": checkpoint,
+                "images": [image_path],
+                "confidence_threshold": confidence,
+            }),
+        );
+        self.active_inference_job = Some(job_id);
+        self.pending_jobs.insert(
+            job_id,
+            PendingJob::PredictSingle {
+                image_path,
+                checkpoint,
+                fingerprint,
+                replace,
+            },
+        );
+    }
+
+    fn dispatch_batch_inference(&mut self, checkpoint: String, confidence: f64, replace: bool) {
+        let Some(project_path) = self.project_path.clone() else {
+            return;
+        };
+        if replace {
+            self.label.history.clear_all();
+        }
+        self.label.inference_busy = true;
+        self.label.inference_cancelling = false;
+        self.label.inference_progress = Some(InferenceProgressState {
+            stage: "project_init".to_owned(),
+            ..Default::default()
+        });
+        self.label.inference_message = None;
+        self.label.inference_error = None;
+        let job_id = self.backend.run_worker(
+            "auto_label_project",
+            json!({
+                "path": project_path,
+                "checkpoint": checkpoint,
+                "confidence_threshold": confidence,
+                "replace": replace,
+            }),
+        );
+        self.active_inference_job = Some(job_id);
+        self.pending_jobs
+            .insert(job_id, PendingJob::AutoLabelBatch { project_path });
+    }
+
+    fn handle_label_commands(&mut self, commands: Vec<LabelCommand>) {
+        for cmd in commands {
+            match cmd {
+                LabelCommand::SaveAnnotations {
+                    image_path,
+                    annotations,
+                    status,
+                    fingerprint,
+                } => {
+                    // Optimistically update local state so canvas/list respond immediately at 0 ms
+                    if let Some(img) = self
+                        .project
+                        .images
+                        .iter_mut()
+                        .find(|i| i.path == image_path)
+                    {
+                        img.annotations = annotations.clone();
+                        img.status = status.clone();
+                    }
+                    self.bump_project_revision();
+                    if let Some(proj_path) = self.project_path.clone() {
+                        let job_id = self.backend.run_write(
+                            "save_annotations",
+                            json!({
+                                "path": proj_path,
+                                "image_path": image_path,
+                                "annotations": annotations,
+                                "status": status,
+                                "image_fingerprint": fingerprint,
+                            }),
+                        );
+                        self.pending_jobs
+                            .insert(job_id, PendingJob::SaveAnnotations { image_path, status });
+                    }
+                }
+                LabelCommand::SetProjectClasses {
+                    class_names,
+                    select_model_id,
+                } => {
+                    if let Some(proj_path) = self.project_path.clone() {
+                        let job_id = self.backend.run_write(
+                            "set_project_classes",
+                            json!({
+                                "path": proj_path,
+                                "class_names": class_names,
+                            }),
+                        );
+                        self.pending_jobs.insert(
+                            job_id,
+                            PendingJob::SetProjectClasses {
+                                class_names,
+                                select_model_id,
+                            },
+                        );
+                    } else {
+                        self.label.applying_classes = false;
+                        self.error_message =
+                            Some("Hãy lưu dự án trước khi khai báo lớp.".to_owned());
+                    }
+                }
+                LabelCommand::DeleteImage {
+                    image_path,
+                    box_count,
+                    next_path,
+                } => {
+                    self.active_modal = Some(ActiveModal::ConfirmDeleteImage {
+                        image_path,
+                        box_count,
+                        next_path,
+                    });
+                }
+                LabelCommand::BulkReviewImages(image_paths) => {
+                    self.active_modal = Some(ActiveModal::ConfirmBulkReview { image_paths });
+                }
+                LabelCommand::ImportModel => {
+                    if let Some(file) = rfd::FileDialog::new()
+                        .set_title("Chọn model YOLO ONNX")
+                        .add_filter("YOLO ONNX", &["onnx"])
+                        .pick_file()
+                    {
+                        if let Err(err) = validate_extension(&file, "onnx") {
+                            self.label.model_error = Some(err);
+                        } else {
+                            self.label.model_import_busy = true;
+                            self.label.model_error = None;
+                            self.label.inference_error = None;
+                            self.label.inference_message = None;
+                            let id = self.backend.run_write(
+                                "import_yolo_checkpoint",
+                                json!({
+                                    "path": file.to_string_lossy(),
+                                    "trust_source": true,
+                                }),
+                            );
+                            self.pending_jobs.insert(id, PendingJob::ImportModel);
+                        }
+                    }
+                }
+                LabelCommand::DeleteModel(run_id) => {
+                    let label = self
+                        .label
+                        .models
+                        .iter()
+                        .find(|m| m.run_id == run_id)
+                        .map(RegisteredModel::short_label)
+                        .unwrap_or_else(|| run_id.clone());
+                    self.active_modal = Some(ActiveModal::ConfirmDeleteModel { run_id, label });
+                }
+                LabelCommand::RefreshModels => {
+                    self.refresh_models();
+                }
+                LabelCommand::PredictCurrent {
+                    checkpoint,
+                    image_path,
+                    fingerprint,
+                    confidence,
+                    replace,
+                    existing_boxes,
+                } => {
+                    if replace && existing_boxes > 0 {
+                        self.active_modal = Some(ActiveModal::ConfirmResuggestImage {
+                            checkpoint,
+                            image_path,
+                            fingerprint,
+                            confidence,
+                            existing_boxes,
+                        });
+                    } else {
+                        self.dispatch_predict_single(
+                            checkpoint,
+                            image_path,
+                            fingerprint,
+                            confidence,
+                            replace,
+                        );
+                    }
+                }
+                LabelCommand::StartBatchInference {
+                    checkpoint,
+                    confidence,
+                    replace,
+                    count,
+                } => {
+                    if replace {
+                        self.active_modal = Some(ActiveModal::ConfirmResuggestBatch {
+                            checkpoint,
+                            confidence,
+                            count,
+                        });
+                    } else {
+                        self.dispatch_batch_inference(checkpoint, confidence, false);
+                    }
+                }
+                LabelCommand::CancelInference => {
+                    if let Some(job_id) = self.active_inference_job {
+                        self.label.inference_cancelling = true;
+                        if let Err(err) = self.backend.cancel_worker(job_id) {
+                            self.label.inference_error = Some(err);
+                            self.label.inference_cancelling = false;
+                        }
+                    }
+                }
+                LabelCommand::ReviewNegativeCandidate {
+                    candidate_id,
+                    action,
+                    fingerprint,
+                } => {
+                    if let Some(proj_path) = self.project_path.clone() {
+                        let job_id = self.backend.run_write(
+                            "review_ai_negative_candidate",
+                            json!({
+                                "path": proj_path,
+                                "candidate_id": candidate_id,
+                                "action": action,
+                                "image_fingerprint": fingerprint,
+                            }),
+                        );
+                        self.pending_jobs.insert(
+                            job_id,
+                            PendingJob::ReviewNegativeCandidate {
+                                project_path: proj_path,
+                                action,
+                            },
+                        );
+                    }
+                }
+                LabelCommand::ImportImages => {
+                    self.request_import_images();
+                }
+                LabelCommand::ActiveImageChanged(path) => {
+                    if let Some(proj_path) = self.project_path.clone() {
+                        self.prefs.set_last_image(&proj_path, &path);
+                        self.save_prefs();
+                    }
+                }
+            }
+        }
+    }
+
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let hovered = ctx.input(|i| !i.raw.hovered_files.is_empty());
         if hovered {
@@ -627,78 +1072,118 @@ impl FrameForgeApp {
 
     fn poll_backend_events(&mut self) {
         for event in self.backend.poll_events() {
-            if let BackendEvent::Finished {
-                job_id,
-                command,
-                result,
-            } = event
-            {
-                if let Some(pending) = self.pending_jobs.remove(&job_id) {
-                    self.handle_pending_job(pending, result);
-                    continue;
+            match event {
+                BackendEvent::Progress {
+                    job_id, payload, ..
+                } => {
+                    if self.active_inference_job == Some(job_id) {
+                        let stage = payload
+                            .get("stage")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let completed = payload
+                            .get("completed_images")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as usize;
+                        let total = payload
+                            .get("total_images")
+                            .or_else(|| payload.get("eligible_images"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as usize;
+                        let saved = payload
+                            .get("saved_images")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as usize;
+                        self.label.inference_progress = Some(InferenceProgressState {
+                            stage,
+                            completed_images: completed,
+                            total_images: total,
+                            saved_images: saved,
+                        });
+                    }
                 }
+                BackendEvent::Finished {
+                    job_id,
+                    command,
+                    result,
+                } => {
+                    if let Some(pending) = self.pending_jobs.remove(&job_id) {
+                        self.handle_pending_job(job_id, pending, result);
+                        continue;
+                    }
 
-                match command.as_str() {
-                    "health" => match result.and_then(|v| {
-                        serde_json::from_value::<HealthResponse>(v).map_err(|e| e.to_string())
-                    }) {
-                        Ok(info) if info.status == "ok" && info.runtime == "rust" => {
-                            self.engine_version = Some(info.engine_version.clone());
-                            self.engine_status = EngineStatus::Ready {
-                                version: info.engine_version,
-                                gpu_ready: self.gpu_ready,
-                                gpu_error: self.gpu_error.clone(),
-                            };
-                            if !self.opening_project && !self.importing {
-                                self.status_text = "Sẵn sàng".to_owned();
-                            }
-                            if !self.session_loaded && !self.user_interacted_project {
-                                self.session_loaded = true;
-                                let sid = self.backend.run_short("load_session", json!({}));
-                                self.pending_jobs.insert(sid, PendingJob::LoadSession);
-                            }
-                        }
-                        Ok(_) => {
-                            self.engine_status =
-                                EngineStatus::Error("Phản hồi health không hợp lệ.".to_owned());
-                        }
-                        Err(err) => {
-                            self.engine_status = EngineStatus::Error(err.clone());
-                            self.error_message = Some(err);
-                        }
-                    },
-                    "inference_capabilities" => {
-                        if let Ok(val) = result
-                            && let Ok(caps) = serde_json::from_value::<InferenceCapabilities>(val)
-                        {
-                            self.gpu_ready = caps.available
-                                && caps.preferred_device.as_deref() == Some("directml");
-                            self.gpu_error = caps.gpu_error;
-                            if let Some(version) = self.engine_version.clone() {
+                    match command.as_str() {
+                        "health" => match result.and_then(|v| {
+                            serde_json::from_value::<HealthResponse>(v).map_err(|e| e.to_string())
+                        }) {
+                            Ok(info) if info.status == "ok" && info.runtime == "rust" => {
+                                self.engine_version = Some(info.engine_version.clone());
                                 self.engine_status = EngineStatus::Ready {
-                                    version,
+                                    version: info.engine_version,
                                     gpu_ready: self.gpu_ready,
                                     gpu_error: self.gpu_error.clone(),
                                 };
+                                if !self.opening_project && !self.importing {
+                                    self.status_text = "Sẵn sàng".to_owned();
+                                }
+                                if !self.session_loaded && !self.user_interacted_project {
+                                    self.session_loaded = true;
+                                    let sid = self.backend.run_short("load_session", json!({}));
+                                    self.pending_jobs.insert(sid, PendingJob::LoadSession);
+                                }
+                            }
+                            Ok(_) => {
+                                self.engine_status =
+                                    EngineStatus::Error("Phản hồi health không hợp lệ.".to_owned());
+                            }
+                            Err(err) => {
+                                self.engine_status = EngineStatus::Error(err.clone());
+                                self.error_message = Some(err);
+                            }
+                        },
+                        "inference_capabilities" => {
+                            if let Ok(val) = result
+                                && let Ok(caps) =
+                                    serde_json::from_value::<InferenceCapabilities>(val)
+                            {
+                                self.gpu_ready = caps.available
+                                    && caps.preferred_device.as_deref() == Some("directml");
+                                self.gpu_error = caps.gpu_error;
+                                if let Some(version) = self.engine_version.clone() {
+                                    self.engine_status = EngineStatus::Ready {
+                                        version,
+                                        gpu_ready: self.gpu_ready,
+                                        gpu_error: self.gpu_error.clone(),
+                                    };
+                                }
                             }
                         }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
         }
     }
 
-    fn handle_pending_job(&mut self, pending: PendingJob, result: Result<Value, String>) {
+    fn handle_pending_job(
+        &mut self,
+        job_id: JobId,
+        pending: PendingJob,
+        result: Result<Value, String>,
+    ) {
         match pending {
             PendingJob::CreateProject { path, then_import } => match result {
                 Ok(_) => {
+                    self.textures.clear();
                     self.project = ProjectState {
                         name: project_name_from_path(Path::new(&path)),
                         ..Default::default()
                     };
                     self.project_path = Some(path.clone());
                     self.dirty = false;
+                    self.bump_project_revision();
+                    self.label.reset_for_new_project(None, &self.project);
                     self.prefs.remember_project(&path);
                     self.save_prefs();
                     self.schedule_session_save();
@@ -728,7 +1213,7 @@ impl FrameForgeApp {
                             format_vi_count(relocated)
                         );
                     }
-                    if still_missing > 0 {
+                    if still_missing > 0 && self.bench.is_none() && self.screenshot_out.is_none() {
                         self.opening_project = false;
                         self.active_modal = Some(ActiveModal::MissingImages {
                             project_path: path,
@@ -736,7 +1221,7 @@ impl FrameForgeApp {
                             then_import,
                         });
                     } else {
-                        self.dispatch_load_project(path, then_import, false);
+                        self.dispatch_load_project(path, then_import, false, false);
                     }
                 }
                 Err(err) => {
@@ -753,6 +1238,7 @@ impl FrameForgeApp {
                 path,
                 then_import,
                 switch_to_label,
+                preserve_active_image,
             } => {
                 self.opening_project = false;
                 match result.and_then(|v| {
@@ -760,12 +1246,27 @@ impl FrameForgeApp {
                 }) {
                     Ok(loaded) => {
                         let count = loaded.images.len();
+                        let same_project = self
+                            .project_path
+                            .as_deref()
+                            .is_some_and(|p| p.eq_ignore_ascii_case(&path));
                         self.project = loaded;
                         self.project_path = Some(path.clone());
                         self.dirty = false;
-                        self.prefs.remember_project(&path);
-                        self.save_prefs();
-                        self.schedule_session_save();
+                        self.bump_project_revision();
+
+                        if !preserve_active_image || !same_project {
+                            self.textures.clear();
+                            let saved_last = self.prefs.last_image(&path).map(str::to_owned);
+                            self.label
+                                .reset_for_new_project(saved_last.as_deref(), &self.project);
+                        }
+
+                        if self.bench.is_none() {
+                            self.prefs.remember_project(&path);
+                            self.save_prefs();
+                            self.schedule_session_save();
+                        }
                         if switch_to_label {
                             self.active_tab = ActiveTab::Label;
                         }
@@ -863,7 +1364,7 @@ impl FrameForgeApp {
                             format_vi_count(imported),
                             format_vi_count(labeled)
                         );
-                        self.dispatch_load_project(project_path, None, true);
+                        self.dispatch_load_project(project_path, None, true, false);
                     }
                     Err(err) => {
                         self.error_message = Some(err);
@@ -900,6 +1401,13 @@ impl FrameForgeApp {
                         self.begin_open_project(pp, None);
                     } else if let Some(proj) = snap.project {
                         self.project = proj;
+                        self.bump_project_revision();
+                        let saved_last = orig_path
+                            .as_deref()
+                            .and_then(|p| self.prefs.last_image(p))
+                            .map(str::to_owned);
+                        self.label
+                            .reset_for_new_project(saved_last.as_deref(), &self.project);
                         if snap.original_project_exists
                             && snap.original_project_unchanged
                             && let Some(pp) = orig_path
@@ -920,6 +1428,340 @@ impl FrameForgeApp {
             }
             PendingJob::SaveSession => {
                 let _ = result;
+            }
+            PendingJob::SaveAnnotations { image_path, status } => match result {
+                Ok(data) => {
+                    if let Some(anns_val) = data.get("annotations")
+                        && let Ok(anns) =
+                            serde_json::from_value::<Vec<Annotation>>(anns_val.clone())
+                        && let Some(img) = self
+                            .project
+                            .images
+                            .iter_mut()
+                            .find(|i| i.path == image_path)
+                    {
+                        img.annotations = anns;
+                        img.status = status;
+                        self.bump_project_revision();
+                    }
+                    self.label.save_states.insert(image_path, SaveStatus::Saved);
+                }
+                Err(err) => {
+                    self.label
+                        .save_states
+                        .insert(image_path, SaveStatus::Error(err));
+                }
+            },
+            PendingJob::SetProjectClasses {
+                class_names,
+                select_model_id,
+            } => {
+                self.label.applying_classes = false;
+                match result {
+                    Ok(data) => {
+                        self.project.class_names = class_names;
+                        self.label.class_draft = None;
+                        self.label.class_error = None;
+                        if let Some(mid) = select_model_id {
+                            self.label.selected_model_id = mid;
+                            self.label.inference_message = Some(format!(
+                                "Dự án dùng class của model: {}",
+                                self.project.class_names.join(", ")
+                            ));
+                        }
+                        if data.get("images").is_some()
+                            && let Some(pp) = self.project_path.clone()
+                        {
+                            self.dispatch_load_project(pp, None, false, true);
+                        } else {
+                            self.bump_project_revision();
+                        }
+                    }
+                    Err(err) => {
+                        self.label.class_error = Some(err.clone());
+                        self.label.model_error = Some(err);
+                    }
+                }
+            }
+            PendingJob::DeleteImages {
+                deleted_path,
+                next_path,
+            } => match result {
+                Ok(_) => {
+                    self.textures.invalidate(&deleted_path);
+                    self.label.history.delete_for_path(&deleted_path);
+                    self.project.images.retain(|img| img.path != deleted_path);
+                    self.bump_project_revision();
+                    if let Some(next) = next_path {
+                        self.label.active_path = next;
+                    }
+                    self.label.selected_annotation_id = None;
+                    self.status_text = "Đã chuyển ảnh vào Thùng rác".to_owned();
+                }
+                Err(err) => {
+                    self.error_message = Some(err);
+                }
+            },
+            PendingJob::BulkReviewImages => {
+                self.label.bulk_reviewing = false;
+                match result {
+                    Ok(data) => {
+                        let reviewed = data
+                            .get("reviewed_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        self.label.bulk_review_message = Some(format!(
+                            "Đã duyệt {} ảnh",
+                            format_vi_count(reviewed as usize)
+                        ));
+                        if let Some(pp) = self.project_path.clone() {
+                            self.dispatch_load_project(pp, None, false, true);
+                        }
+                    }
+                    Err(err) => {
+                        self.label.bulk_review_message = Some(err);
+                    }
+                }
+            }
+            PendingJob::ListModels => {
+                self.label.models_loading = false;
+                match result {
+                    Ok(data) => {
+                        if let Some(runs) = data.get("runs")
+                            && let Ok(parsed) =
+                                serde_json::from_value::<Vec<RegisteredModel>>(runs.clone())
+                        {
+                            self.label.models = parsed;
+                            self.label.sync_selected_model(&self.project.class_names);
+                        }
+                    }
+                    Err(err) => {
+                        self.label.model_error = Some(err);
+                    }
+                }
+            }
+            PendingJob::ImportModel => {
+                self.label.model_import_busy = false;
+                match result {
+                    Ok(data) => {
+                        let run_id = data
+                            .get("run_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let model_label = data
+                            .get("model")
+                            .or_else(|| data.get("architecture"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("ONNX")
+                            .to_owned();
+                        let class_names: Vec<String> = data
+                            .get("class_names")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|v| v.as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        self.label.selected_model_id = run_id.clone();
+                        self.refresh_models();
+
+                        if class_names == self.project.class_names {
+                            self.label.inference_message =
+                                Some(format!("Đã nhập {model_label} · sẵn sàng gợi ý box"));
+                        } else if !self.project.has_any_labels_or_candidates()
+                            && self.project_path.is_some()
+                        {
+                            self.active_modal = Some(ActiveModal::ConfirmAdoptModelClasses {
+                                run_id,
+                                model_label,
+                                model_classes: class_names,
+                                project_classes: self.project.class_names.clone(),
+                            });
+                        } else {
+                            self.label.inference_message =
+                                Some(format!("Đã nhập {model_label} · lớp không khớp dự án"));
+                        }
+                    }
+                    Err(err) => {
+                        self.label.model_error = Some(err);
+                    }
+                }
+            }
+            PendingJob::DeleteModel => match result {
+                Ok(_) => {
+                    self.label.selected_model_id.clear();
+                    self.refresh_models();
+                }
+                Err(err) => {
+                    self.label.model_error = Some(err);
+                }
+            },
+            PendingJob::PredictSingle {
+                image_path,
+                checkpoint,
+                fingerprint,
+                replace,
+            } => {
+                if self.active_inference_job == Some(job_id) {
+                    self.active_inference_job = None;
+                }
+                match result {
+                    Ok(data) => {
+                        if data.get("status").and_then(Value::as_str) == Some("cancelled") {
+                            self.label.inference_busy = false;
+                            self.label.inference_cancelling = false;
+                            self.label.inference_message =
+                                Some("Đã dừng inference; không lưu gợi ý.".to_owned());
+                            return;
+                        }
+                        let first = data
+                            .get("results")
+                            .and_then(Value::as_array)
+                            .and_then(|a| a.first())
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        let predictions = first
+                            .get("predictions")
+                            .cloned()
+                            .unwrap_or_else(|| json!([]));
+                        let skipped_large = first
+                            .get("skipped_large_objects")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0);
+                        if let Some(proj_path) = self.project_path.clone() {
+                            let sid = self.backend.run_write(
+                                "save_ai_suggestions",
+                                json!({
+                                    "path": proj_path,
+                                    "image_path": image_path,
+                                    "predictions": predictions,
+                                    "image_fingerprint": fingerprint,
+                                    "checkpoint": checkpoint,
+                                    "skipped_large_objects": skipped_large,
+                                    "replace": replace,
+                                }),
+                            );
+                            self.pending_jobs.insert(
+                                sid,
+                                PendingJob::SaveAiSuggestions {
+                                    image_path,
+                                    skipped_large,
+                                    replace,
+                                },
+                            );
+                        } else {
+                            self.label.inference_busy = false;
+                            self.label.inference_cancelling = false;
+                        }
+                    }
+                    Err(err) => {
+                        self.label.inference_busy = false;
+                        self.label.inference_cancelling = false;
+                        self.label.inference_error = Some(err);
+                    }
+                }
+            }
+            PendingJob::SaveAiSuggestions {
+                image_path,
+                skipped_large,
+                replace,
+            } => {
+                self.label.inference_busy = false;
+                self.label.inference_cancelling = false;
+                match result {
+                    Ok(data) => {
+                        if replace {
+                            self.label.history.delete_for_path(&image_path);
+                        }
+                        let ann_count = data
+                            .get("annotations")
+                            .and_then(Value::as_array)
+                            .map(Vec::len)
+                            .unwrap_or(0);
+                        let has_neg = data.get("negative_candidate").is_some_and(|v| !v.is_null());
+                        if skipped_large > 0 && ann_count == 0 {
+                            self.label.inference_message =
+                                Some(format!("Bỏ qua {skipped_large} box chạm biên crop."));
+                        } else {
+                            let base = if has_neg {
+                                "Không phát hiện box.".to_owned()
+                            } else {
+                                format!("{ann_count} gợi ý.")
+                            };
+                            self.label.inference_message = Some(if skipped_large > 0 {
+                                format!("{base} Bỏ qua {skipped_large} box chạm biên crop.")
+                            } else {
+                                base
+                            });
+                        }
+                        if let Some(pp) = self.project_path.clone() {
+                            self.dispatch_load_project(pp, None, false, true);
+                        }
+                    }
+                    Err(err) => {
+                        self.label.inference_error = Some(err);
+                    }
+                }
+            }
+            PendingJob::AutoLabelBatch { project_path } => {
+                if self.active_inference_job == Some(job_id) {
+                    self.active_inference_job = None;
+                }
+                self.label.inference_busy = false;
+                self.label.inference_cancelling = false;
+                match result {
+                    Ok(data) => {
+                        let status = data
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("completed");
+                        let processed = data
+                            .get("processed_images")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let with_det = data
+                            .get("images_with_detections")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let neg = data
+                            .get("candidate_negative_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let prefix = if status == "cancelled" {
+                            "Đã dừng"
+                        } else {
+                            "Xong"
+                        };
+                        self.label.inference_message = Some(format!(
+                            "{prefix}: {processed} ảnh · {with_det} có box · {neg} không phát hiện"
+                        ));
+                        self.dispatch_load_project(project_path, None, false, true);
+                    }
+                    Err(err) => {
+                        self.label.inference_error = Some(err);
+                    }
+                }
+            }
+            PendingJob::ReviewNegativeCandidate {
+                project_path,
+                action,
+            } => {
+                self.label.reviewing_candidate_id = None;
+                match result {
+                    Ok(_) => {
+                        self.label.inference_message = Some(if action == "confirmed_negative" {
+                            "Đã xác nhận ảnh âm tính.".to_owned()
+                        } else {
+                            "Đã loại candidate âm tính.".to_owned()
+                        });
+                        self.dispatch_load_project(project_path, None, false, true);
+                    }
+                    Err(err) => {
+                        self.label.inference_error = Some(err);
+                    }
+                }
             }
         }
     }
@@ -1025,11 +1867,11 @@ impl FrameForgeApp {
                                 },
                             );
                         } else {
-                            self.dispatch_load_project(project_path, then_import, false);
+                            self.dispatch_load_project(project_path, then_import, false, false);
                         }
                     }
                     Some(false) => {
-                        self.dispatch_load_project(project_path, then_import, false);
+                        self.dispatch_load_project(project_path, then_import, false, false);
                     }
                     None => {
                         self.active_modal = Some(ActiveModal::MissingImages {
@@ -1073,6 +1915,233 @@ impl FrameForgeApp {
                     }
                 }
             }
+            ActiveModal::ConfirmDeleteImage {
+                image_path,
+                box_count,
+                next_path,
+            } => {
+                let name = Path::new(&image_path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&image_path);
+                let body = format!(
+                    "Chuyển \"{name}\" ({box_count} box) và tệp JSON cạnh nó vào Thùng rác hệ thống?"
+                );
+                match confirm_modal(
+                    ctx,
+                    &mut open,
+                    "Xóa ảnh vào Thùng rác",
+                    &body,
+                    "Chuyển vào Thùng rác",
+                    "Hủy",
+                    true,
+                ) {
+                    Some(true) => {
+                        if let Some(proj_path) = self.project_path.clone() {
+                            let id = self.backend.run_write(
+                                "delete_images",
+                                json!({
+                                    "path": proj_path,
+                                    "image_paths": [image_path],
+                                }),
+                            );
+                            self.pending_jobs.insert(
+                                id,
+                                PendingJob::DeleteImages {
+                                    deleted_path: image_path,
+                                    next_path,
+                                },
+                            );
+                        }
+                    }
+                    Some(false) => {}
+                    None => {
+                        self.active_modal = Some(ActiveModal::ConfirmDeleteImage {
+                            image_path,
+                            box_count,
+                            next_path,
+                        });
+                    }
+                }
+            }
+            ActiveModal::ConfirmBulkReview { image_paths } => {
+                let body = format!(
+                    "Đánh dấu Đã review cho {} ảnh trong danh sách đang lọc?",
+                    format_vi_count(image_paths.len())
+                );
+                match confirm_modal(
+                    ctx,
+                    &mut open,
+                    "Duyệt hàng loạt",
+                    &body,
+                    "Duyệt tất cả",
+                    "Hủy",
+                    false,
+                ) {
+                    Some(true) => {
+                        if let Some(proj_path) = self.project_path.clone() {
+                            self.label.bulk_reviewing = true;
+                            self.label.bulk_review_message = None;
+                            let id = self.backend.run_write(
+                                "review_images",
+                                json!({
+                                    "path": proj_path,
+                                    "image_paths": image_paths,
+                                }),
+                            );
+                            self.pending_jobs.insert(id, PendingJob::BulkReviewImages);
+                        }
+                    }
+                    Some(false) => {}
+                    None => {
+                        self.active_modal = Some(ActiveModal::ConfirmBulkReview { image_paths });
+                    }
+                }
+            }
+            ActiveModal::ConfirmDeleteModel { run_id, label } => {
+                let body = format!(
+                    "Xóa model \"{label}\" khỏi FrameForge? Tệp .onnx gốc và các box đã gán vẫn được giữ nguyên."
+                );
+                match confirm_modal(ctx, &mut open, "Xóa model", &body, "Xóa model", "Hủy", true)
+                {
+                    Some(true) => {
+                        let id = self
+                            .backend
+                            .run_write("delete_model", json!({ "run_id": run_id }));
+                        self.pending_jobs.insert(id, PendingJob::DeleteModel);
+                    }
+                    Some(false) => {}
+                    None => {
+                        self.active_modal = Some(ActiveModal::ConfirmDeleteModel { run_id, label });
+                    }
+                }
+            }
+            ActiveModal::ConfirmAdoptModelClasses {
+                run_id,
+                model_label,
+                model_classes,
+                project_classes,
+            } => {
+                let proj_str = if project_classes.is_empty() {
+                    "Chưa khai báo lớp".to_owned()
+                } else {
+                    project_classes.join(", ")
+                };
+                let body = format!(
+                    "Model {model_label} dùng lớp: {}.\nDự án đang dùng: {proj_str}.\n\nĐổi lớp dự án theo model?",
+                    model_classes.join(", ")
+                );
+                match confirm_modal(
+                    ctx,
+                    &mut open,
+                    "Dùng lớp của model",
+                    &body,
+                    "Dùng lớp của model",
+                    "Giữ nguyên",
+                    false,
+                ) {
+                    Some(true) => {
+                        if let Some(proj_path) = self.project_path.clone() {
+                            self.label.applying_classes = true;
+                            let id = self.backend.run_write(
+                                "set_project_classes",
+                                json!({
+                                    "path": proj_path,
+                                    "class_names": model_classes,
+                                }),
+                            );
+                            self.pending_jobs.insert(
+                                id,
+                                PendingJob::SetProjectClasses {
+                                    class_names: model_classes,
+                                    select_model_id: Some(run_id),
+                                },
+                            );
+                        }
+                    }
+                    Some(false) => {
+                        self.label.inference_message =
+                            Some(format!("Đã nhập {model_label} · lớp không khớp dự án"));
+                    }
+                    None => {
+                        self.active_modal = Some(ActiveModal::ConfirmAdoptModelClasses {
+                            run_id,
+                            model_label,
+                            model_classes,
+                            project_classes,
+                        });
+                    }
+                }
+            }
+            ActiveModal::ConfirmResuggestImage {
+                checkpoint,
+                image_path,
+                fingerprint,
+                confidence,
+                existing_boxes,
+            } => {
+                let body = format!("Gợi ý lại sẽ xóa {existing_boxes} box hiện có của ảnh này.");
+                match confirm_modal(
+                    ctx,
+                    &mut open,
+                    "Gợi ý lại ảnh này",
+                    &body,
+                    "Gợi ý lại",
+                    "Hủy",
+                    true,
+                ) {
+                    Some(true) => {
+                        self.dispatch_predict_single(
+                            checkpoint,
+                            image_path,
+                            fingerprint,
+                            confidence,
+                            true,
+                        );
+                    }
+                    Some(false) => {}
+                    None => {
+                        self.active_modal = Some(ActiveModal::ConfirmResuggestImage {
+                            checkpoint,
+                            image_path,
+                            fingerprint,
+                            confidence,
+                            existing_boxes,
+                        });
+                    }
+                }
+            }
+            ActiveModal::ConfirmResuggestBatch {
+                checkpoint,
+                confidence,
+                count,
+            } => {
+                let body = format!(
+                    "Gợi ý lại {} ảnh sẽ xóa mọi box hiện có của các ảnh đó.",
+                    format_vi_count(count)
+                );
+                match confirm_modal(
+                    ctx,
+                    &mut open,
+                    "Gợi ý lại tất cả",
+                    &body,
+                    "Gợi ý lại",
+                    "Hủy",
+                    true,
+                ) {
+                    Some(true) => {
+                        self.dispatch_batch_inference(checkpoint, confidence, true);
+                    }
+                    Some(false) => {}
+                    None => {
+                        self.active_modal = Some(ActiveModal::ConfirmResuggestBatch {
+                            checkpoint,
+                            confidence,
+                            count,
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -1080,10 +2149,10 @@ impl FrameForgeApp {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        if !self.allow_close && self.has_unsaved_or_active_work() {
+        if !self.allow_close && self.bench.is_none() && self.has_unsaved_or_active_work() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.active_modal = Some(ActiveModal::ConfirmClose);
-        } else {
+        } else if self.bench.is_none() {
             self.save_prefs();
         }
     }
@@ -1096,8 +2165,18 @@ impl FrameForgeApp {
             ctx.request_repaint();
             return;
         }
+        if self.active_tab == ActiveTab::Label
+            && !self.label.active_path.is_empty()
+            && self
+                .textures
+                .cached_fingerprint(&self.label.active_path)
+                .is_none()
+        {
+            ctx.request_repaint();
+            return;
+        }
         self.frame_counter = self.frame_counter.saturating_add(1);
-        if self.frame_counter < 4 {
+        if self.frame_counter < 5 {
             ctx.request_repaint();
             return;
         }
@@ -1113,6 +2192,133 @@ impl FrameForgeApp {
                     image::save_buffer(&target, &raw, w as u32, h as u32, image::ColorType::Rgba8);
                 ctx_close.send_viewport_cmd(ViewportCommand::Close);
             });
+        }
+    }
+
+    fn tick_bench_before_ui(&mut self, ctx: &egui::Context) {
+        let Some(bench) = self.bench.as_mut() else {
+            return;
+        };
+        if self.opening_project || self.project.images.is_empty() {
+            ctx.request_repaint();
+            return;
+        }
+        if !bench.started {
+            if self
+                .textures
+                .cached_fingerprint(&self.label.active_path)
+                .is_none()
+            {
+                ctx.request_repaint();
+                return;
+            }
+            bench.started = true;
+            bench.step = 0;
+            bench.last_frame_end = Some(Instant::now());
+        }
+
+        match bench.mode {
+            BenchMode::Switch => {
+                if let Some(start) = bench.switch_started_at
+                    && self
+                        .textures
+                        .cached_fingerprint(&self.label.active_path)
+                        .is_some()
+                {
+                    bench
+                        .switch_latencies_ms
+                        .push(start.elapsed().as_secs_f64() * 1000.0);
+                    bench.switch_started_at = None;
+                    bench.step += 1;
+                }
+                if bench.switch_started_at.is_none() {
+                    let max_steps = 20.min(self.project.images.len().saturating_sub(1));
+                    if bench.step >= max_steps {
+                        let report = json!({
+                            "mode": "switch",
+                            "image_count": self.project.images.len(),
+                            "samples": bench.switch_latencies_ms.len(),
+                            "p50_ms": percentile_ms(&bench.switch_latencies_ms, 0.50),
+                            "p95_ms": percentile_ms(&bench.switch_latencies_ms, 0.95),
+                            "max_ms": percentile_ms(&bench.switch_latencies_ms, 1.0),
+                            "first_ms": bench.switch_latencies_ms.first().copied().unwrap_or(0.0),
+                        });
+                        bench.write_report_and_close(ctx, &report);
+                        return;
+                    }
+                    // Step to next image; wait 2 frames between steps so prefetch can warm neighbors naturally
+                    let mut cmds = Vec::new();
+                    self.label.step_image(&self.project, 1, false, &mut cmds);
+                    bench.switch_started_at = Some(Instant::now());
+                }
+                ctx.request_repaint();
+            }
+            BenchMode::Zoom4k => {
+                if bench.step >= 60 {
+                    let report = json!({
+                        "mode": "zoom4k",
+                        "boxes": self.project.images.first().map(|i| i.annotations.len()).unwrap_or(0),
+                        "frames": bench.ui_frame_times_ms.len(),
+                        "ui_p50_ms": percentile_ms(&bench.ui_frame_times_ms, 0.50),
+                        "ui_p95_ms": percentile_ms(&bench.ui_frame_times_ms, 0.95),
+                        "ui_max_ms": percentile_ms(&bench.ui_frame_times_ms, 1.0),
+                        "interval_p50_ms": percentile_ms(&bench.frame_intervals_ms, 0.50),
+                        "interval_p95_ms": percentile_ms(&bench.frame_intervals_ms, 0.95),
+                    });
+                    bench.write_report_and_close(ctx, &report);
+                    return;
+                }
+                let t = bench.step as f32 / 60.0;
+                self.label.zoom = 1.0 + t * 3.0;
+                self.label.pan = Vec2::new(
+                    (t * std::f32::consts::TAU).sin() * 180.0,
+                    (t * std::f32::consts::TAU).cos() * 120.0,
+                );
+                bench.step += 1;
+                ctx.request_repaint();
+            }
+            BenchMode::Scroll100k => {
+                if bench.step >= 60 {
+                    let report = json!({
+                        "mode": "scroll100k",
+                        "rows": self.label.visible_count(),
+                        "frames": bench.ui_frame_times_ms.len(),
+                        "ui_p50_ms": percentile_ms(&bench.ui_frame_times_ms, 0.50),
+                        "ui_p95_ms": percentile_ms(&bench.ui_frame_times_ms, 0.95),
+                        "ui_max_ms": percentile_ms(&bench.ui_frame_times_ms, 1.0),
+                        "interval_p50_ms": percentile_ms(&bench.frame_intervals_ms, 0.50),
+                        "interval_p95_ms": percentile_ms(&bench.frame_intervals_ms, 0.95),
+                    });
+                    bench.write_report_and_close(ctx, &report);
+                    return;
+                }
+                let total = self.label.visible_count().max(1);
+                let target_row = (bench.step * (total / 60).max(1)).min(total - 1);
+                self.label.scroll_to_row = Some(target_row);
+                bench.step += 1;
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    fn tick_bench_after_ui(&mut self, ui_start: Instant) {
+        let Some(bench) = self.bench.as_mut() else {
+            return;
+        };
+        if !bench.started {
+            return;
+        }
+        let now = Instant::now();
+        if matches!(bench.mode, BenchMode::Zoom4k | BenchMode::Scroll100k) {
+            bench
+                .ui_frame_times_ms
+                .push(now.duration_since(ui_start).as_secs_f64() * 1000.0);
+            if let Some(prev) = bench.last_frame_end {
+                bench
+                    .frame_intervals_ms
+                    .push(now.duration_since(prev).as_secs_f64() * 1000.0);
+            }
+            bench.last_frame_end = Some(now);
         }
     }
 
@@ -1186,11 +2392,19 @@ impl FrameForgeApp {
 
 impl eframe::App for FrameForgeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ui_start = Instant::now();
         let ctx = ui.ctx().clone();
         self.poll_backend_events();
+        let keep_path = if self.label.active_path.is_empty() {
+            None
+        } else {
+            Some(self.label.active_path.as_str())
+        };
+        self.textures.poll(&ctx, keep_path);
         self.handle_close_guard(&ctx);
         self.handle_global_shortcuts(&ctx);
         self.tick_session_autosave(&ctx);
+        self.tick_bench_before_ui(&ctx);
         self.handle_screenshot(&ctx);
 
         let total_images = self.project.images.len();
@@ -1295,20 +2509,38 @@ impl eframe::App for FrameForgeApp {
                 });
             });
 
+        let mut label_commands = Vec::new();
+        let has_saved_project = self.project_path.is_some();
+        let modal_open = self.active_modal.is_some();
         egui::CentralPanel::default()
             .frame(Frame::new().fill(APP_BG))
             .show(ui, |ui| match self.active_tab {
                 ActiveTab::Extract => {
                     show_extract_tab(ui, &mut self.extract, &mut self.status_text)
                 }
-                ActiveTab::Label => show_label_tab(ui, &mut self.label, &mut self.status_text),
+                ActiveTab::Label => {
+                    label_commands = show_label_tab(
+                        ui,
+                        &mut self.label,
+                        &self.project,
+                        self.project_revision,
+                        has_saved_project,
+                        &mut self.textures,
+                        modal_open,
+                    );
+                }
                 ActiveTab::Dataset => show_dataset_tab(ui, &mut self.dataset),
                 #[cfg(debug_assertions)]
                 ActiveTab::WidgetGallery => show_widget_gallery(ui, &mut self.gallery),
             });
 
+        if !label_commands.is_empty() {
+            self.handle_label_commands(label_commands);
+        }
+
         self.handle_dropped_files(&ctx);
         self.show_active_modal(&ctx);
+        self.tick_bench_after_ui(ui_start);
     }
 }
 
