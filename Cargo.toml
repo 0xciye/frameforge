@@ -8,3 +8,6 @@ codegen-units = 1
 lto = true
 opt-level = 3
 strip = true
+
+[profile.release.package.frameforge]
+opt-level = "s"

@@ -2858,6 +2858,7 @@ impl FrameForgeApp {
         if self.active_tab == ActiveTab::Dataset
             && self.project_path.is_some()
             && !self.project.images.is_empty()
+            && self.dataset.error.is_none()
             && (self.dataset.report.is_none() || self.dataset.validating)
         {
             ctx.request_repaint();
@@ -3293,7 +3294,49 @@ fn build_wgpu_config() -> WgpuConfiguration {
     cfg
 }
 
+fn run_engine_worker_loop() {
+    use std::io::{BufRead, Write};
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    for line in stdin.lock().lines() {
+        let Ok(raw) = line else {
+            break;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(err) => {
+                let resp = json!({
+                    "id": Value::Null,
+                    "ok": false,
+                    "error": { "code": "invalid_json", "message": format!("JSON không hợp lệ: {err}") }
+                });
+                let _ = writeln!(out, "{resp}");
+                let _ = out.flush();
+                continue;
+            }
+        };
+        let req_id = req.get("id").cloned().unwrap_or(Value::Null);
+        let mut on_progress = |payload: Value| {
+            let ev = json!({ "type": "progress", "id": req_id, "progress": payload });
+            let _ = writeln!(out, "{ev}");
+            let _ = out.flush();
+        };
+        let response = frameforge_engine::handle_request(req, Some(&mut on_progress));
+        let _ = writeln!(out, "{response}");
+        let _ = out.flush();
+    }
+}
+
 fn main() {
+    if env::args().nth(1).as_deref() == Some("--engine-worker") {
+        run_engine_worker_loop();
+        return;
+    }
     let launch = parse_launch_args();
     let mut viewport = ViewportBuilder::default()
         .with_title("FrameForge")

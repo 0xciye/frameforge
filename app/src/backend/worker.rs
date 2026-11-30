@@ -108,6 +108,18 @@ impl WorkerManager {
     }
 }
 
+pub fn locate_worker_command() -> Result<(PathBuf, Vec<&'static str>), String> {
+    if let Ok(exe) = std::env::current_exe()
+        && exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("frameforge.exe"))
+    {
+        return Ok((exe, vec!["--engine-worker"]));
+    }
+    locate_engine_exe().map(|p| (p, Vec::new()))
+}
+
 pub fn locate_engine_exe() -> Result<PathBuf, String> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -190,7 +202,7 @@ fn run_worker_process(
     tx: &Sender<BackendEvent>,
     repaint: &Arc<dyn Fn() + Send + Sync>,
 ) -> Result<Value, String> {
-    let engine_exe = locate_engine_exe()?;
+    let (engine_exe, worker_args) = locate_worker_command()?;
     let request_id = format!("job-{}", job_id.0);
 
     let mut cancel_marker = None;
@@ -213,7 +225,8 @@ fn run_worker_process(
     let payload_bytes = serde_json::to_vec(&payload).map_err(|err| err.to_string())?;
 
     let mut cmd = Command::new(&engine_exe);
-    cmd.env("FRAMEFORGE_APP_DATA", app_data_dir)
+    cmd.args(&worker_args)
+        .env("FRAMEFORGE_APP_DATA", app_data_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

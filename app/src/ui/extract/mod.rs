@@ -361,29 +361,25 @@ fn show_sources_panel(
         panel_heading(ui, "Nguồn media", Some(&subtitle), |_| {});
 
         Frame::new()
-            .inner_margin(Margin::symmetric(8, 6))
+            .inner_margin(Margin::symmetric(8, 5))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if styled_button(
+                    if icon_button(
                         ui,
-                        Some(icons::FILE_VIDEO_2),
-                        "Tệp",
-                        ButtonTone::Secondary,
+                        icons::FILE_VIDEO_2,
+                        "Thêm video / ảnh",
                         !state.extracting,
-                        false,
                     )
                     .clicked()
                     {
                         commands.push(ExtractCommand::AddMediaFiles);
                     }
-                    if styled_button(
+                    if icon_button(
                         ui,
-                        Some(icons::FOLDER_PLUS),
-                        "Thư mục",
-                        ButtonTone::Secondary,
+                        icons::FOLDER_PLUS,
+                        "Thêm thư mục media",
                         !state.extracting,
-                        false,
                     )
                     .clicked()
                     {
