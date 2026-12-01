@@ -12,11 +12,11 @@ pub mod project_schema;
 pub mod project_store;
 pub mod relocate;
 pub mod review;
-pub mod session;
 pub mod sidecar;
 pub mod similarity;
 pub mod util;
 pub mod video;
+pub mod workspace;
 
 use std::io::{self, BufRead, Write};
 
@@ -30,6 +30,9 @@ pub const SUPPORTED_COMMANDS: &[&str] = &[
     "health",
     "inspect_sources",
     "extract_frames",
+    "open_workspace",
+    "sync_workspace",
+    "save_workspace",
     "create_project",
     "save_project",
     "save_annotations",
@@ -41,8 +44,6 @@ pub const SUPPORTED_COMMANDS: &[&str] = &[
     "import_images",
     "review_ai_negative_candidate",
     "load_project",
-    "save_session",
-    "load_session",
     "inference_capabilities",
     "list_models",
     "delete_model",
@@ -91,8 +92,7 @@ pub fn handle_health() -> Value {
             "project_batch_inference",
             "candidate_negative_review",
             "model_registry",
-            "trusted_model_import",
-            "session_recovery"
+            "trusted_model_import"
         ]
     })
 }
@@ -178,6 +178,16 @@ fn dispatch(
                 .unwrap_or_default();
             media::extract_frames(&paths, output_dir, &options, progress)
         }
+        "open_workspace" => workspace::open_workspace(req_str(args, "path")?),
+        "sync_workspace" => {
+            let path = req_str(args, "path")?;
+            workspace::sync_workspace(path, opt_bool(args, "labels", true)?)
+        }
+        "save_workspace" => workspace::save_workspace(
+            req_str(args, "path")?,
+            req_val(args, "settings")?,
+            req_val(args, "sources")?,
+        ),
         "create_project" => {
             let path = req_str(args, "path")?;
             let name = args
@@ -279,12 +289,6 @@ fn dispatch(
             let path = req_str(args, "path")?;
             project_store::load_project(path)
         }
-        "save_session" => {
-            let project = req_val(args, "project")?;
-            let session_val = req_val(args, "session")?;
-            session::save_session(project, session_val)
-        }
-        "load_session" => session::load_session(),
         "inference_capabilities" => Ok(models::inference_capabilities()),
         "list_models" => models::list_models(),
         "delete_model" => models::delete_model(args.get("run_id").and_then(Value::as_str)),

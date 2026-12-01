@@ -1,8 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const MAX_BULK_PATHS: usize = 10_000;
-
 pub fn validate_extension(path: &Path, expected_ext: &str) -> Result<(), String> {
     let ok = path
         .extension()
@@ -13,15 +11,6 @@ pub fn validate_extension(path: &Path, expected_ext: &str) -> Result<(), String>
     } else {
         Err(format!("Tệp phải có phần mở rộng .{expected_ext}."))
     }
-}
-
-pub fn validate_path_limit(paths: &[PathBuf]) -> Result<(), String> {
-    if paths.is_empty() || paths.len() > MAX_BULK_PATHS {
-        return Err(format!(
-            "Chỉ cho phép từ 1 đến {MAX_BULK_PATHS} đường dẫn mỗi lượt."
-        ));
-    }
-    Ok(())
 }
 
 pub fn canonical_allowed_directory(
@@ -40,9 +29,7 @@ pub fn canonical_allowed_directory(
         dunce::canonicalize(root).is_ok_and(|canon_root| canonical.starts_with(&canon_root))
     });
     if !allowed {
-        return Err(
-            "Chỉ cho phép mở thư mục nằm trong thư mục dự án hoặc thư mục xuất.".to_owned(),
-        );
+        return Err("Chỉ cho phép mở thư mục nằm trong thư mục ảnh hoặc thư mục xuất.".to_owned());
     }
     Ok(canonical)
 }
@@ -77,16 +64,10 @@ mod tests {
     }
 
     #[test]
-    fn extension_and_path_limit_checks_enforce_rules() {
+    fn extension_check_enforces_rules() {
         assert!(validate_extension(Path::new("model.onnx"), "onnx").is_ok());
         assert!(validate_extension(Path::new("model.pt"), "onnx").is_err());
         assert!(validate_extension(Path::new("demo.ffproj"), "ffproj").is_ok());
         assert!(validate_extension(Path::new("demo.db"), "ffproj").is_err());
-
-        assert!(validate_path_limit(&[]).is_err());
-        let ok_list = vec![PathBuf::from("a.png"); 10];
-        assert!(validate_path_limit(&ok_list).is_ok());
-        let too_many = vec![PathBuf::from("a.png"); MAX_BULK_PATHS + 1];
-        assert!(validate_path_limit(&too_many).is_err());
     }
 }

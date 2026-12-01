@@ -23,14 +23,6 @@ pub enum BackendEvent {
     },
 }
 
-/// Counters of `import_images` with `dry_run`. Fields are required: a renamed counter must fail loudly.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ImportDryRun {
-    pub found_images: usize,
-    pub new_images: usize,
-    pub json_images: usize,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct HealthResponse {
     pub status: String,

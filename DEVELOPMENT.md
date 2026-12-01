@@ -13,9 +13,9 @@
 | Trích frame, lọc crop, letterbox/grid, JPG/PNG | TESTED_ENGINE | Blur và độ khác biệt (`gray_pixel` khớp OpenCV) tính trên crop nguồn; crop liên tiếp gần giống gộp nhóm, chỉ ghi crop nét nhất; worker `extract_frames` có tiến độ, hủy và xác nhận ghi đè. |
 | Dự án SQLite `.ffproj` & sidecar JSON | TESTED_ENGINE | Create/save/load; schema v1/v2/v3 migrate lên v4 khi ghi; đồng bộ 2 chiều với JSON LabelMe cạnh ảnh (`sidecar.rs`); annotation và negative candidate AI lưu provenance/fingerprint. |
 | Inference ONNX GPU-only (`onnx_detector.rs`) | TESTED_WINDOWS_LOCAL | `ort` DirectML: chỉ chạy GPU (`disable_cpu_ep_fallback=1`), delay-load `DirectML.dll`, letterbox như Ultralytics, đầu ra thô NMS IoU 0,7; mặc định confidence 35%. Đã chạy thật trên RX 6600 với YOLO26n/s và `VALORANT_HEAVY_640_FP16_FRAMEFORGE.onnx`. |
-| Auto-label, Gán nhãn thủ công & lớp dự án | TESTED_WINDOWS_LOCAL | Texture GPU mượt (`TextureFilter::Linear` theo X-AnyLabeling), zoom lăn chuột `1,15×`, vẽ box liên tiếp, 8 tay nắm, undo/redo giữ tombstone `rejected`, thêm & xóa lớp (`delete_project_class`), xóa ảnh vào Thùng rác (`Shift+Delete`), duyệt/loại AI và xác nhận ảnh trống (`Enter`). Người dùng đã chạy thử trực tiếp trên dự án `valorant` (4.215 ảnh). |
+| Auto-label, Gán nhãn thủ công & lớp dự án | TESTED_WINDOWS_LOCAL | Texture GPU mượt (`TextureFilter::Linear` theo X-AnyLabeling), zoom lăn chuột `1,15×`, vẽ box liên tiếp, 8 tay nắm, undo/redo giữ tombstone `rejected`, thêm & xóa lớp (`delete_project_class`), xóa ảnh vào Thùng rác (`Delete`), duyệt/loại AI và xác nhận ảnh trống (`Enter`). Người dùng đã chạy thử trực tiếp trên dự án `valorant` (4.215 ảnh). |
 | Dataset validation, negative sampling & YOLO export | TESTED_WINDOWS_LOCAL | Tự chạy `validate_dataset` debounce 250 ms, đối chiếu khớp 100% `data.yaml` + YOLO `.txt` + sidecar `.json` (kiểm chứng 2026-11-30); negative sampling theo seed + dHash ≤1; mục `Không xuất` nhảy thẳng sang bộ lọc tab Gán nhãn. |
-| Khôi phục phiên & tùy chọn cục bộ | TESTED_WINDOWS_LOCAL | Snapshot phiên tự lưu/khôi phục qua hàng đợi FIFO (`light` khi dự án đã lưu không đổi); tùy chọn UI (`ui-prefs.json` ghi nguyên tử trong App Data thay cho `localStorage`). |
+| Thư mục làm việc tự cập nhật & tùy chọn cục bộ | TESTED_WINDOWS_LOCAL | Mở lại thư mục gần nhất; `notify` theo dõi thêm/chuyển/xóa ảnh; tùy chọn UI (`ui-prefs.json`) ghi nguyên tử theo thư mục. |
 | CI GitHub Actions (`windows-latest`) | IMPLEMENTED | `cargo xtask check`, `cargo xtask build`, `FRAMEFORGE_ALLOW_NO_GPU=1 cargo xtask smoke`. |
 | Ký executable Windows | NOT_REQUIRED | Chưa ký; chỉ nhắm chạy trên máy Windows phát triển này. |
 
@@ -42,7 +42,7 @@ cargo xtask build
 cargo xtask smoke
 ```
 
-`build` dựng `target/release/FrameForge/`. Đo giao diện: `frameforge.exe --project <tệp.ffproj> --bench switch|zoom4k|scroll100k --bench-out <tệp.json>`; chụp màn hình: `--tab extract|label|dataset --screenshot <tệp.png>`. Đặt `FRAMEFORGE_APP_DATA` sang thư mục tạm khi đo để không đụng dữ liệu thật.
+`build` dựng `target/release/FrameForge/`. Đo giao diện: `frameforge.exe --project <thư mục> --bench switch|zoom4k|scroll100k --bench-out <tệp.json>`; chụp màn hình: `--tab extract|label|dataset --screenshot <tệp.png>`. Đặt `FRAMEFORGE_APP_DATA` sang thư mục tạm khi đo để không đụng dữ liệu thật.
 
 ## Giao thức worker
 
@@ -90,6 +90,29 @@ i3-12100F, RAM 15,9 GB, RX 6600, Windows 11, dự án `valorant` 4.215 ảnh:
 - Trích video VP9 4K60: đoạn 3 s ở giây 150 mất 1,9 s; cả video 3,7 phút lấy 1 crop/giây mất 88 s.
 
 ## Nhật ký
+
+### 2026-12-01 — Di chuyển box vừa vẽ, không mất box đang vẽ
+
+- Lưu một box vốn mất khoảng 11 ms (đo trên bản sao 7.950 ảnh); box mất là do phím class, `D`, `Enter`… hoặc chuột phải trước khi nhả chuột làm app bỏ thao tác dở. Nay `finish_gesture` lưu nó trước rồi mới chạy phím.
+- Box vừa vẽ được chọn; kéo trong box đang chọn là di chuyển. Cả dòng trong danh sách box bấm được (trước chỉ phần chữ, bấm lệch rồi `Delete` là xóa ảnh).
+- **Kiểm chứng:** `cargo xtask check` (app 40 test, engine 23), `build`, `smoke` pass. Test chạy cả tab Gán nhãn không cửa sổ bằng sự kiện chuột/phím thật của egui; chưa thử tay trên cửa sổ thật.
+
+### 2026-12-01 — Delete xóa ảnh nhanh
+
+- `Delete` khi không chọn box xóa ảnh ngay vào Thùng rác; bỏ `Shift+Delete` (egui đổi thành `Event::Cut` nên chưa từng chạy). Ảnh rời danh sách trước khi engine xong để xóa liên tiếp không phải chờ.
+- **Kiểm chứng:** `cargo xtask check` (app 38 test, engine 23), `build`, `smoke` pass. Bản release trên 6 ảnh tạm: nhấn 1 lần còn 5, hai lần cách 150 ms còn 3. Giữ phím và `Delete` ngay sau khi xóa box chỉ có unit test.
+
+### 2026-12-01 — Thư mục ảnh là dự án, tự cập nhật
+
+- Trước: ảnh dán vào thư mục không hiện cho tới khi bấm thêm thư mục media, và phải quản lý tệp `.ffproj`. Nay `open_workspace`/`sync_workspace`/`save_workspace` (`engine-rs/src/workspace.rs`) giữ dữ liệu trong `.frameforge` ẩn, `FolderWatcher` (`app/src/watcher.rs`, crate `notify 8`) báo thay đổi. Bỏ Mới/Lưu/Nhập ảnh, hộp thoại nhập JSON, snapshot phiên và module `session.rs`.
+- Đồng bộ ghi sau khi quét thư mục; thư mục ẩn và dataset đã xuất không bị quét. Nguồn trong thư mục do engine quản lý nên lưu cài đặt không ghi đè danh sách mới.
+- **Kiểm chứng:** `cargo xtask check` (app 37 test, engine 23), `build`, `smoke` pass. Bản sao dự án thật 5.460 ảnh/10.448 box (đường dẫn trong bản sao đã đổi): chuyển `.ffproj` vào `.frameforge`, số ảnh, box, lớp giữ nguyên. App chạy thật trên bản sao: chép thêm 7 ảnh thì 5.460 → 5.467, xóa thì về 5.460; thư mục mới 6 ảnh, thêm thư mục con 6 ảnh thành 12; đóng app và mở lại đúng thư mục. Chưa thử ổ mạng và chưa chạy trích video trong thư mục mới bằng giao diện.
+
+### 2026-11-30 — Thanh cuộn danh sách
+
+- Danh sách Nguồn media, thiết lập trích xuất, công cụ gán nhãn và tab Dataset đặt nội dung rộng hơn vùng cuộn nên thanh cuộn bị đẩy ra ngoài; tay nắm cũng gần trùng màu nền. Nay nội dung theo `ui.available_width()`, thanh rộng 9 px, tay nắm sáng hơn.
+- `show_rows` cộng thêm 6 px `item_spacing` cho mỗi dòng nên danh sách hụt ở cuối và danh sách ảnh cuộn lệch: ảnh 3.901/4.214 mở ở dòng 3.472. Nay đúng dòng.
+- **Kiểm chứng:** `cargo xtask check` (app 37 test, engine 21), `build`, `smoke` pass; so ảnh chụp app trước/sau với dự án thử 4.214 nguồn. Chưa kéo thanh cuộn bằng chuột thật.
 
 ### 2026-11-30 — Duyệt cả ảnh không nhãn, ảnh trống tính theo ảnh có box
 

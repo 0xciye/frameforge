@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -180,7 +180,7 @@ pub struct ProjectState {
 }
 
 fn default_project_name() -> String {
-    "Chưa lưu dự án".to_owned()
+    "Chưa mở thư mục".to_owned()
 }
 
 fn default_settings_version() -> i64 {
@@ -225,22 +225,20 @@ impl ProjectState {
     }
 }
 
-pub fn project_name_from_path(path: &Path) -> String {
-    path.file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("Dự án FrameForge")
-        .to_owned()
+/// Whether `path` lies inside `folder`; Windows paths compare without case.
+pub fn is_inside(folder: &str, path: &str) -> bool {
+    let folder = folder.trim_end_matches(['\\', '/']).to_lowercase();
+    path.to_lowercase()
+        .strip_prefix(&folder)
+        .is_some_and(|rest| rest.starts_with(['\\', '/']))
 }
 
-// Empty workspace + Import Images auto-creates `<folder>\<folder>.ffproj` without save dialog.
-pub fn project_path_for_image_folder(folder: &Path) -> PathBuf {
-    let base = folder
+pub fn folder_name(folder: &str) -> String {
+    Path::new(folder)
         .file_name()
         .and_then(|s| s.to_str())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("FrameForge");
-    folder.join(format!("{base}.ffproj"))
+        .unwrap_or(folder)
+        .to_owned()
 }
 
 pub fn shorten_middle(text: &str, max_chars: usize) -> String {
@@ -276,9 +274,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn project_folder_auto_path_and_formatting() {
-        let p = project_path_for_image_folder(Path::new(r"C:\data\valorant"));
-        assert_eq!(p, PathBuf::from(r"C:\data\valorant\valorant.ffproj"));
+    fn folder_paths_and_number_formatting() {
+        assert_eq!(folder_name(r"C:\data\valorant"), "valorant");
+        assert!(is_inside(
+            r"C:\data\valorant",
+            r"c:\Data\valorant\con\a.png"
+        ));
+        assert!(!is_inside(r"C:\data\valorant", r"C:\data\valorant2\a.png"));
         assert_eq!(format_vi_count(4215), "4.215");
         assert_eq!(format_vi_count(100000), "100.000");
         assert_eq!(format_vi_count(95), "95");

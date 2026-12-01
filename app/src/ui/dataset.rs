@@ -139,8 +139,7 @@ pub enum DatasetCommand {
     },
     OpenExportDir(String),
     JumpToLabelFilter(ImageFilter),
-    SaveProject,
-    ImportImages,
+    OpenFolder,
     GoExtract,
 }
 
@@ -225,10 +224,10 @@ pub fn show_dataset_tab(
             if empty_state(
                 ui,
                 icons::DATABASE,
-                "Lưu dự án để kiểm tra và xuất dataset YOLO",
-                Some("Lưu dự án"),
+                "Mở thư mục ảnh để xuất dataset YOLO",
+                Some("Mở thư mục"),
             ) {
-                commands.push(DatasetCommand::SaveProject);
+                commands.push(DatasetCommand::OpenFolder);
             }
         });
         return commands;
@@ -245,24 +244,17 @@ pub fn show_dataset_tab(
                 ui.label(theme::icon_text(icons::DATABASE, 24.0, theme::BLUE_ICON));
                 ui.add_space(10.0);
                 ui.label(theme::medium_text(
-                    "Dự án chưa có ảnh",
+                    "Thư mục chưa có ảnh",
                     13.0,
                     TEXT_SECONDARY,
                 ));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.add_space(((rect.width() - 280.0) * 0.5).max(0.0));
-                    if styled_button(
-                        ui,
-                        None,
-                        "Nhập thư mục ảnh",
-                        ButtonTone::Primary,
-                        true,
-                        false,
-                    )
-                    .clicked()
+                    if styled_button(ui, None, "Mở thư mục ảnh", ButtonTone::Primary, true, false)
+                        .clicked()
                     {
-                        commands.push(DatasetCommand::ImportImages);
+                        commands.push(DatasetCommand::OpenFolder);
                     }
                     if styled_button(
                         ui,
@@ -328,11 +320,11 @@ pub fn show_dataset_tab(
     panel_frame().show(&mut left_ui, |ui| {
         ui.set_min_size(left_rect.size() - vec2(2.0, 2.0));
         panel_heading(ui, "Cài đặt chia tập & lọc", None, |_| {});
-        let inner_w = (left_rect.width() - 28.0).max(240.0);
         ScrollArea::vertical()
             .id_salt("dataset_settings_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let inner_w = (ui.available_width() - 26.0).max(240.0);
                 Frame::new()
                     .inner_margin(Margin::symmetric(13, 11))
                     .show(ui, |ui| {
@@ -614,11 +606,11 @@ pub fn show_dataset_tab(
             }
         });
 
-        let inner_w = (right_rect.width() - 28.0).max(240.0);
         ScrollArea::vertical()
             .id_salt("dataset_summary_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let inner_w = (ui.available_width() - 26.0).max(240.0);
                 Frame::new()
                     .inner_margin(Margin::symmetric(13, 11))
                     .show(ui, |ui| {

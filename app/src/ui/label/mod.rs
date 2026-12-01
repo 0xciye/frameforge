@@ -6,6 +6,7 @@ pub mod image_list;
 pub mod model_panel;
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use egui::{
     Align, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Rect, ScrollArea, Sense, Stroke,
@@ -60,6 +61,7 @@ pub enum LabelCommand {
         image_path: String,
         box_count: usize,
         next_path: Option<String>,
+        confirm: bool,
     },
     BulkReviewImages {
         image_paths: Vec<String>,
@@ -87,7 +89,7 @@ pub enum LabelCommand {
         action: String,
         fingerprint: Option<String>,
     },
-    ImportImages,
+    OpenFolder,
     ActiveImageChanged(String),
 }
 
@@ -102,6 +104,7 @@ pub struct LabelWorkspaceState {
     pub tool: Tool,
     pub last_draw_class_id: usize,
     pub selected_annotation_id: Option<String>,
+    last_box_delete: Option<Instant>,
     pub gesture: Option<Gesture>,
 
     pub zoom: f32,
@@ -152,6 +155,9 @@ pub struct LabelWorkspaceState {
 
 const HIDDEN_ROW: u32 = u32::MAX;
 
+/// Pressing Delete once too often after removing a box must not remove the image.
+const BOX_DELETE_GUARD: Duration = Duration::from_millis(600);
+
 impl Default for LabelWorkspaceState {
     fn default() -> Self {
         Self {
@@ -164,6 +170,7 @@ impl Default for LabelWorkspaceState {
             tool: Tool::Select,
             last_draw_class_id: 0,
             selected_annotation_id: None,
+            last_box_delete: None,
             gesture: None,
             zoom: 1.0,
             pan: Vec2::ZERO,
@@ -741,12 +748,7 @@ pub fn show_label_tab(
             }
             CanvasAction::DeleteCurrentImage => {
                 if let Some(img) = active_img {
-                    let next_path = find_next_after_delete(state, project, &img.path);
-                    commands.push(LabelCommand::DeleteImage {
-                        image_path: img.path.clone(),
-                        box_count: img.active_box_count(),
-                        next_path,
-                    });
+                    commands.push(delete_image_command(state, project, img, true));
                 }
             }
             CanvasAction::RefreshPreview => {
@@ -767,8 +769,8 @@ pub fn show_label_tab(
                     });
                 }
             }
-            CanvasAction::ImportImages => {
-                commands.push(LabelCommand::ImportImages);
+            CanvasAction::OpenFolder => {
+                commands.push(LabelCommand::OpenFolder);
             }
             CanvasAction::CommitAnnotations(next, req_status) => {
                 if let (Some(img), Some(fp)) = (active_img, cached_fp.as_deref()) {
@@ -818,11 +820,11 @@ fn show_tools_panel(
         ui.set_min_size(rect.size() - vec2(2.0, 2.0));
         panel_heading(ui, "Công cụ & Lớp", None, |_| {});
 
-        let inner_w = (rect.width() - 24.0).max(180.0);
         ScrollArea::vertical()
             .id_salt("label_tools_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let inner_w = (ui.available_width() - 22.0).max(180.0);
                 Frame::new()
                     .inner_margin(Margin::symmetric(11, 9))
                     .show(ui, |ui| {
@@ -917,7 +919,7 @@ fn show_tools_panel(
                         let shortcuts = class_shortcuts(&project.class_names);
 
                         ui.horizontal(|ui| {
-                            ui.label(theme::semibold_text("Lớp của dự án", 12.0, TEXT));
+                            ui.label(theme::semibold_text("Lớp", 12.0, TEXT));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let btn_lbl = if project.class_names.is_empty() {
                                     "Khai báo"
@@ -1144,7 +1146,7 @@ fn show_tools_panel(
                                     if icon_button(
                                         ui,
                                         icons::TRASH_2,
-                                        "Xóa lớp khỏi dự án",
+                                        "Xóa lớp",
                                         has_saved_project
                                             && !state.applying_classes
                                             && !state.inference_busy,
@@ -1263,111 +1265,120 @@ fn show_tools_panel(
                                     } else {
                                         Color32::from_rgb(0x1f, 0x22, 0x28)
                                     };
-                                    Frame::new()
-                                        .fill(bg)
-                                        .stroke(Stroke::new(
-                                            1.0,
-                                            if selected { BLUE_BORDER } else { LINE_SOFT },
-                                        ))
-                                        .corner_radius(CornerRadius::same(5))
-                                        .inner_margin(Margin::symmetric(7, 4))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 5.0;
-                                                let (dot_r, _) = ui.allocate_exact_size(
-                                                    vec2(8.0, 8.0),
-                                                    Sense::hover(),
-                                                );
-                                                ui.painter().circle_filled(
-                                                    dot_r.center(),
-                                                    3.8,
-                                                    col,
-                                                );
-                                                let lbl_text = match ann.confidence {
-                                                    Some(c) if ann.source == "ai" => format!(
-                                                        "{} · {}%",
-                                                        class_name_for(
-                                                            &project.class_names,
-                                                            ann.class_id
-                                                        ),
-                                                        (c * 100.0).round() as u32
-                                                    ),
-                                                    _ => class_name_for(
-                                                        &project.class_names,
-                                                        ann.class_id,
-                                                    ),
-                                                };
-                                                let lbl_resp = ui.add(
-                                                    egui::Label::new(theme::medium_text(
-                                                        lbl_text,
-                                                        11.5,
-                                                        if is_pending_ai { WARN } else { TEXT },
-                                                    ))
-                                                    .truncate()
-                                                    .sense(Sense::click()),
-                                                );
-                                                if lbl_resp.clicked() {
-                                                    state.selected_annotation_id =
-                                                        Some(ann.id.clone());
-                                                }
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        if icon_button(
-                                                            ui,
-                                                            icons::TRASH_2,
-                                                            "Xóa box",
-                                                            can_edit,
-                                                        )
-                                                        .clicked()
-                                                            && let Some(fp) = cached_fp
-                                                        {
-                                                            delete_annotation(
-                                                                state,
-                                                                img,
+                                    let row_builder = egui::UiBuilder::new()
+                                        .id_salt(&ann.id)
+                                        .sense(Sense::click());
+                                    let row = ui.scope_builder(row_builder, |ui| {
+                                        Frame::new()
+                                            .fill(bg)
+                                            .stroke(Stroke::new(
+                                                1.0,
+                                                if selected { BLUE_BORDER } else { LINE_SOFT },
+                                            ))
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(Margin::symmetric(7, 4))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    let (dot_r, _) = ui.allocate_exact_size(
+                                                        vec2(8.0, 8.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    ui.painter().circle_filled(
+                                                        dot_r.center(),
+                                                        3.8,
+                                                        col,
+                                                    );
+                                                    let lbl_text = match ann.confidence {
+                                                        Some(c) if ann.source == "ai" => format!(
+                                                            "{} · {}%",
+                                                            class_name_for(
                                                                 &project.class_names,
-                                                                &ann.id,
-                                                                fp,
-                                                                commands,
-                                                            );
-                                                        }
-                                                        if is_pending_ai
-                                                            && icon_button(
+                                                                ann.class_id
+                                                            ),
+                                                            (c * 100.0).round() as u32
+                                                        ),
+                                                        _ => class_name_for(
+                                                            &project.class_names,
+                                                            ann.class_id,
+                                                        ),
+                                                    };
+                                                    let lbl_resp = ui.add(
+                                                        egui::Label::new(theme::medium_text(
+                                                            lbl_text,
+                                                            11.5,
+                                                            if is_pending_ai { WARN } else { TEXT },
+                                                        ))
+                                                        .truncate()
+                                                        .sense(Sense::click()),
+                                                    );
+                                                    if lbl_resp.clicked() {
+                                                        state.selected_annotation_id =
+                                                            Some(ann.id.clone());
+                                                    }
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            if icon_button(
                                                                 ui,
-                                                                icons::CHECK,
-                                                                "Duyệt gợi ý",
+                                                                icons::TRASH_2,
+                                                                "Xóa box",
                                                                 can_edit,
                                                             )
                                                             .clicked()
-                                                            && let Some(fp) = cached_fp
-                                                        {
-                                                            let next: Vec<Annotation> = img
-                                                                .annotations
-                                                                .iter()
-                                                                .map(|a| {
-                                                                    if a.id == ann.id {
-                                                                        let mut c = a.clone();
-                                                                        c.review_status =
-                                                                            "reviewed".to_owned();
-                                                                        c
-                                                                    } else {
-                                                                        a.clone()
-                                                                    }
-                                                                })
-                                                                .collect();
-                                                            state.commit_annotations(
-                                                                img,
-                                                                &project.class_names,
-                                                                next,
-                                                                None,
-                                                                fp,
-                                                                commands,
-                                                            );
-                                                        }
-                                                    },
-                                                );
+                                                                && let Some(fp) = cached_fp
+                                                            {
+                                                                delete_annotation(
+                                                                    state,
+                                                                    img,
+                                                                    &project.class_names,
+                                                                    &ann.id,
+                                                                    fp,
+                                                                    commands,
+                                                                );
+                                                            }
+                                                            if is_pending_ai
+                                                                && icon_button(
+                                                                    ui,
+                                                                    icons::CHECK,
+                                                                    "Duyệt gợi ý",
+                                                                    can_edit,
+                                                                )
+                                                                .clicked()
+                                                                && let Some(fp) = cached_fp
+                                                            {
+                                                                let next: Vec<Annotation> = img
+                                                                    .annotations
+                                                                    .iter()
+                                                                    .map(|a| {
+                                                                        if a.id == ann.id {
+                                                                            let mut c = a.clone();
+                                                                            c.review_status =
+                                                                                "reviewed"
+                                                                                    .to_owned();
+                                                                            c
+                                                                        } else {
+                                                                            a.clone()
+                                                                        }
+                                                                    })
+                                                                    .collect();
+                                                                state.commit_annotations(
+                                                                    img,
+                                                                    &project.class_names,
+                                                                    next,
+                                                                    None,
+                                                                    fp,
+                                                                    commands,
+                                                                );
+                                                            }
+                                                        },
+                                                    );
+                                                });
                                             });
-                                        });
+                                    });
+                                    if row.response.clicked() {
+                                        state.selected_annotation_id = Some(ann.id.clone());
+                                    }
                                 }
                                 ui.spacing_mut().item_spacing.y = 8.0;
                             }
@@ -1643,6 +1654,20 @@ fn find_next_after_delete(
     None
 }
 
+fn delete_image_command(
+    state: &LabelWorkspaceState,
+    project: &ProjectState,
+    img: &ProjectImage,
+    confirm: bool,
+) -> LabelCommand {
+    LabelCommand::DeleteImage {
+        image_path: img.path.clone(),
+        box_count: img.active_box_count(),
+        next_path: find_next_after_delete(state, project, &img.path),
+        confirm,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_label_shortcuts(
     ctx: &egui::Context,
@@ -1666,6 +1691,7 @@ fn handle_label_shortcuts(
         pressed_esc,
         pressed_enter,
         pressed_del,
+        fresh_del,
         pressed_backspace,
         pressed_a,
         pressed_d,
@@ -1716,6 +1742,17 @@ fn handle_label_shortcuts(
             i.key_pressed(Key::Escape),
             i.key_pressed(Key::Enter),
             i.key_pressed(Key::Delete),
+            i.events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    egui::Event::Key {
+                        key: Key::Delete,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            }),
             i.key_pressed(Key::Backspace),
             i.key_pressed(Key::A),
             i.key_pressed(Key::D),
@@ -1735,6 +1772,51 @@ fn handle_label_shortcuts(
             chars,
         )
     });
+
+    // A key that leaves the box being dragged saves it first; only Escape gives it up.
+    let class_key = typed_chars
+        .iter()
+        .any(|ch| class_shortcuts(&project.class_names).contains_key(ch));
+    let mut edited = None;
+    if (pressed_enter
+        || pressed_a
+        || pressed_d
+        || pressed_pgup
+        || pressed_pgdn
+        || pressed_n
+        || pressed_v
+        || pressed_w
+        || pressed_z
+        || pressed_y
+        || arrow_dir.is_some()
+        || class_key)
+        && can_edit
+        && let (Some(img), Some(fp)) = (active_img, cached_fp)
+        && let Some(done) = state
+            .gesture
+            .take_if(|g| !matches!(g, canvas::Gesture::Pan { .. }))
+    {
+        let result = canvas::finish_gesture(done, img);
+        if let Some(select) = result.select {
+            state.selected_annotation_id = select;
+        }
+        if let Some(next) = result.annotations {
+            state.commit_annotations(img, &project.class_names, next, None, fp, commands);
+            if let Some(LabelCommand::SaveAnnotations {
+                annotations,
+                status,
+                ..
+            }) = commands.last()
+            {
+                edited = Some(ProjectImage {
+                    annotations: annotations.clone(),
+                    status: status.clone(),
+                    ..img.clone()
+                });
+            }
+        }
+    }
+    let active_img = edited.as_ref().or(active_img);
 
     // Undo / Redo
     if cmd_ctrl && pressed_z && !shift {
@@ -1782,6 +1864,10 @@ fn handle_label_shortcuts(
         return;
     }
 
+    if (pressed_del || pressed_backspace) && state.gesture.is_some() {
+        return;
+    }
+
     if pressed_esc {
         if state.gesture.is_some() {
             state.gesture = None;
@@ -1799,26 +1885,32 @@ fn handle_label_shortcuts(
         return;
     }
 
-    // Shift+Delete deletes current image to Recycle Bin
-    if shift && pressed_del {
-        if let Some(img) = active_img
+    if pressed_del || pressed_backspace {
+        let Some(img) = active_img else {
+            return;
+        };
+        let selected = state.selected_annotation_id.clone().filter(|id| {
+            img.annotations
+                .iter()
+                .any(|a| a.id == *id && a.review_status != "rejected")
+        });
+        if let Some(sel_id) = selected {
+            if let Some(fp) = cached_fp
+                && can_edit
+            {
+                delete_annotation(state, img, &project.class_names, &sel_id, fp, commands);
+                state.last_box_delete = Some(Instant::now());
+            }
+        } else if fresh_del
             && !state.inference_busy
+            && !state.applying_classes
+            && !state.bulk_reviewing
+            && state.gesture.is_none()
+            && state
+                .last_box_delete
+                .is_none_or(|t| t.elapsed() > BOX_DELETE_GUARD)
         {
-            let next_path = find_next_after_delete(state, project, &img.path);
-            commands.push(LabelCommand::DeleteImage {
-                image_path: img.path.clone(),
-                box_count: img.active_box_count(),
-                next_path,
-            });
-        }
-        return;
-    }
-
-    if (pressed_del || pressed_backspace) && can_edit {
-        if let (Some(sel_id), Some(img), Some(fp)) =
-            (state.selected_annotation_id.clone(), active_img, cached_fp)
-        {
-            delete_annotation(state, img, &project.class_names, &sel_id, fp, commands);
+            commands.push(delete_image_command(state, project, img, false));
         }
         return;
     }
@@ -1955,6 +2047,7 @@ fn handle_label_shortcuts(
     if pressed_w {
         if !project.class_names.is_empty() {
             state.gesture = None;
+            state.selected_annotation_id = None;
             let cid = state.last_draw_class_id.min(project.class_names.len() - 1);
             state.tool = Tool::Draw(cid);
         }
@@ -2065,6 +2158,346 @@ mod tests {
         keep_one_box_per_object(&mut next, &previous, &classes);
         assert_eq!(ids(&next), ["a", "b"]);
         assert_eq!(next[2].review_status, "rejected");
+    }
+
+    fn press_delete(
+        ctx: &egui::Context,
+        state: &mut LabelWorkspaceState,
+        project: &ProjectState,
+        pressed: bool,
+    ) -> Vec<LabelCommand> {
+        let mut commands = Vec::new();
+        let img = project.images.iter().find(|i| i.path == state.active_path);
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::Delete,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut ran = false;
+        let mut output = ctx.run_ui(input, |ui| {
+            if !std::mem::replace(&mut ran, true) {
+                handle_label_shortcuts(
+                    ui.ctx(),
+                    state,
+                    project,
+                    img,
+                    Some("fp"),
+                    true,
+                    &mut commands,
+                );
+            }
+        });
+        output.textures_delta.clear();
+        commands
+    }
+
+    #[test]
+    fn delete_removes_the_selected_box_and_otherwise_the_image() {
+        let mut project = ProjectState {
+            class_names: vec!["head".to_owned()],
+            ..Default::default()
+        };
+        project.images = ["a.png", "b.png"]
+            .iter()
+            .map(|path| {
+                serde_json::from_value(
+                    serde_json::json!({ "path": path, "width": 100, "height": 100 }),
+                )
+                .unwrap()
+            })
+            .collect();
+        project.images[0].annotations = vec![boxed("x", 0, [10.0, 10.0, 30.0, 30.0], None)];
+        let ctx = egui::Context::default();
+        let mut state = LabelWorkspaceState {
+            active_path: "a.png".to_owned(),
+            selected_annotation_id: Some("x".to_owned()),
+            ..Default::default()
+        };
+        state.ensure_caches(&project, 1, 1);
+
+        let commands = press_delete(&ctx, &mut state, &project, true);
+        assert!(matches!(
+            &commands[..],
+            [LabelCommand::SaveAnnotations { .. }]
+        ));
+        press_delete(&ctx, &mut state, &project, false);
+
+        // Pressed again right after the box went away.
+        assert!(press_delete(&ctx, &mut state, &project, true).is_empty());
+        press_delete(&ctx, &mut state, &project, false);
+
+        state.last_box_delete = None;
+        let commands = press_delete(&ctx, &mut state, &project, true);
+        assert!(matches!(
+            &commands[..],
+            [LabelCommand::DeleteImage { image_path, next_path: Some(next), confirm: false, .. }]
+                if image_path == "a.png" && next == "b.png"
+        ));
+
+        // Holding the key down must not delete one image after another.
+        assert!(press_delete(&ctx, &mut state, &project, true).is_empty());
+    }
+
+    /// The label tab driven by real pointer and key events, without a window.
+    struct Bench {
+        ctx: egui::Context,
+        state: LabelWorkspaceState,
+        project: ProjectState,
+        textures: ImageTextureCache,
+        revision: u64,
+        saves: usize,
+        deleted_images: usize,
+        texts: Vec<(String, egui::Pos2)>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let dir = tempfile::TempDir::new().unwrap();
+            let file = dir.path().join("a.png");
+            image::RgbImage::new(200, 200).save(&file).unwrap();
+            let path = file.to_string_lossy().into_owned();
+            let mut project = ProjectState {
+                class_names: vec!["body".to_owned(), "head".to_owned()],
+                ..Default::default()
+            };
+            for p in [path.clone(), "other.png".to_owned()] {
+                project.images.push(
+                    serde_json::from_value(
+                        serde_json::json!({ "path": p, "width": 200, "height": 200 }),
+                    )
+                    .unwrap(),
+                );
+            }
+            let ctx = egui::Context::default();
+            theme::install_fonts_and_theme(&ctx);
+            let mut bench = Self {
+                ctx,
+                state: LabelWorkspaceState {
+                    active_path: path.clone(),
+                    ..Default::default()
+                },
+                project,
+                textures: ImageTextureCache::new(std::sync::Arc::new(|| {})),
+                revision: 1,
+                saves: 0,
+                deleted_images: 0,
+                texts: Vec::new(),
+                _dir: dir,
+            };
+            let started = Instant::now();
+            while bench.textures.cached_fingerprint(&path).is_none() {
+                assert!(started.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(2));
+                bench.frame(Vec::new());
+            }
+            bench.frame(Vec::new());
+            bench
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 900.0))),
+                events,
+                ..Default::default()
+            };
+            let mut commands = Vec::new();
+            let mut ran = false;
+            let Self {
+                ctx,
+                state,
+                project,
+                textures,
+                revision,
+                ..
+            } = self;
+            let mut output = ctx.run_ui(input, |ui| {
+                textures.poll(ui.ctx(), Some(&state.active_path));
+                if !std::mem::replace(&mut ran, true) {
+                    commands =
+                        show_label_tab(ui, state, project, *revision, 1, true, textures, false);
+                }
+            });
+            output.textures_delta.clear();
+            self.texts.clear();
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(t) = &clipped.shape {
+                    self.texts.push((t.galley.text().to_owned(), t.pos));
+                }
+            }
+            for command in commands {
+                match command {
+                    LabelCommand::SaveAnnotations {
+                        image_path,
+                        annotations,
+                        status,
+                        ..
+                    } => {
+                        let image = self
+                            .project
+                            .images
+                            .iter_mut()
+                            .find(|i| i.path == image_path)
+                            .unwrap();
+                        image.annotations = annotations;
+                        image.status = status;
+                        self.saves += 1;
+                        self.revision += 1;
+                    }
+                    LabelCommand::DeleteImage { .. } => self.deleted_images += 1,
+                    _ => {}
+                }
+            }
+        }
+
+        fn button(&mut self, button: egui::PointerButton, at: (f32, f32), pressed: bool) {
+            self.frame(vec![egui::Event::PointerButton {
+                pos: egui::pos2(at.0, at.1),
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+
+        fn move_to(&mut self, at: (f32, f32)) {
+            self.frame(vec![egui::Event::PointerMoved(egui::pos2(at.0, at.1))]);
+        }
+
+        fn start_drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+            self.move_to(from);
+            self.button(egui::PointerButton::Primary, from, true);
+            self.move_to(to);
+        }
+
+        fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+            self.start_drag(from, to);
+            self.button(egui::PointerButton::Primary, to, false);
+        }
+
+        fn key(&mut self, key: Key, text: Option<&str>) {
+            for pressed in [true, false] {
+                let mut events = vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }];
+                if pressed {
+                    events.extend(text.map(|t| egui::Event::Text(t.to_owned())));
+                }
+                self.frame(events);
+            }
+        }
+
+        fn boxes(&self) -> &[Annotation] {
+            &self.project.images[0].annotations
+        }
+    }
+
+    #[test]
+    fn a_drawn_box_can_be_moved_and_deleted_without_leaving_the_draw_tool() {
+        let mut b = Bench::new();
+        b.key(Key::Num1, Some("1"));
+        assert_eq!(b.state.tool, Tool::Draw(0));
+
+        b.drag((500.0, 350.0), (620.0, 500.0));
+        assert_eq!((b.boxes().len(), b.saves), (1, 1));
+        let drawn = b.boxes()[0].clone();
+        assert_eq!(b.state.selected_annotation_id.as_ref(), Some(&drawn.id));
+
+        b.drag((560.0, 420.0), (600.0, 420.0));
+        assert_eq!((b.boxes().len(), b.saves), (1, 2));
+        let moved = b.boxes()[0].clone();
+        assert_eq!(moved.id, drawn.id);
+        assert!(moved.x_min > drawn.x_min);
+        assert!((moved.x_max - moved.x_min - drawn.x_max + drawn.x_min).abs() < 1e-6);
+        assert_eq!((moved.y_min, moved.y_max), (drawn.y_min, drawn.y_max));
+
+        // Outside the selected box a new one is drawn.
+        b.drag((700.0, 350.0), (760.0, 450.0));
+        assert_eq!(b.boxes().len(), 2);
+
+        // Another class starts inside the first box instead of moving it.
+        b.key(Key::Num2, Some("2"));
+        assert_eq!(b.state.selected_annotation_id, None);
+        b.drag((590.0, 360.0), (620.0, 390.0));
+        assert_eq!(b.boxes().len(), 3);
+        assert_eq!(b.boxes()[2].class_id, 1);
+        assert_eq!(b.boxes()[0], moved);
+
+        // The small box still moves when grabbed in its middle.
+        let small = b.boxes()[2].clone();
+        b.drag((605.0, 375.0), (625.0, 385.0));
+        assert_eq!(b.boxes().len(), 3);
+        assert!(b.boxes()[2].x_min > small.x_min && b.boxes()[2].y_max > small.y_max);
+
+        b.key(Key::Delete, None);
+        assert_eq!((b.boxes().len(), b.deleted_images), (2, 0));
+
+        // A click selects a box again, and Delete then removes that box.
+        b.drag((660.0, 480.0), (660.0, 480.0));
+        assert_eq!(b.state.selected_annotation_id.as_ref(), Some(&moved.id));
+        b.key(Key::Delete, None);
+        assert_eq!((b.boxes().len(), b.deleted_images), (1, 0));
+
+        // The whole row in the box list selects, not only its text.
+        b.state.last_box_delete = None;
+        let (_, row) = b
+            .texts
+            .iter()
+            .filter(|(text, at)| text == "Body" && at.x > 1120.0)
+            .max_by(|x, y| x.1.y.total_cmp(&y.1.y))
+            .cloned()
+            .unwrap();
+        b.drag((row.x + 90.0, row.y + 6.0), (row.x + 90.0, row.y + 6.0));
+        assert!(b.state.selected_annotation_id.is_some());
+        b.key(Key::Delete, None);
+        assert_eq!((b.boxes().len(), b.deleted_images), (0, 0));
+
+        b.state.last_box_delete = None;
+        b.key(Key::Delete, None);
+        assert_eq!((b.boxes().len(), b.deleted_images), (0, 1));
+    }
+
+    #[test]
+    fn a_box_being_drawn_survives_keys_and_other_mouse_buttons() {
+        let mut b = Bench::new();
+        b.key(Key::Num1, Some("1"));
+
+        // The class key for the next box is pressed before the mouse button is released.
+        b.start_drag((500.0, 350.0), (560.0, 450.0));
+        b.key(Key::Num2, Some("2"));
+        assert_eq!((b.boxes().len(), b.saves), (1, 1));
+        assert_eq!(b.state.tool, Tool::Draw(1));
+        b.button(egui::PointerButton::Primary, (560.0, 450.0), false);
+        assert_eq!((b.boxes().len(), b.saves), (1, 1));
+
+        // A right click halfway neither drops nor ends the box.
+        b.start_drag((650.0, 350.0), (680.0, 400.0));
+        b.button(egui::PointerButton::Secondary, (680.0, 400.0), true);
+        b.button(egui::PointerButton::Secondary, (680.0, 400.0), false);
+        assert_eq!(b.boxes().len(), 1);
+        b.move_to((720.0, 450.0));
+        b.button(egui::PointerButton::Primary, (720.0, 450.0), false);
+        assert_eq!((b.boxes().len(), b.saves), (2, 2));
+
+        // Escape is the only key that gives the box up.
+        b.start_drag((500.0, 600.0), (560.0, 650.0));
+        b.key(Key::Escape, None);
+        b.button(egui::PointerButton::Primary, (560.0, 650.0), false);
+        assert_eq!((b.boxes().len(), b.saves), (2, 2));
+
+        // Moving to the next image saves the box first.
+        b.start_drag((500.0, 600.0), (560.0, 650.0));
+        b.key(Key::D, Some("d"));
+        assert_eq!((b.boxes().len(), b.saves), (3, 3));
+        assert_eq!(b.state.active_path, "other.png");
     }
 
     #[test]

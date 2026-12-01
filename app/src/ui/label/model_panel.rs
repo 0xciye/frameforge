@@ -54,7 +54,7 @@ impl RegisteredModel {
         if matches_project {
             format!("{} · {imgsz}", self.short_label())
         } else {
-            format!("{} · {imgsz} · class khác dự án", self.short_label())
+            format!("{} · {imgsz} · class khác thư mục", self.short_label())
         }
     }
 
@@ -263,7 +263,7 @@ pub fn show_model_panel(
         };
         ui.add(
             egui::Label::new(
-                egui::RichText::new(format!("Dự án: {proj_str}"))
+                egui::RichText::new(format!("Thư mục: {proj_str}"))
                     .size(11.0)
                     .color(TEXT_MUTED),
             )
@@ -272,7 +272,7 @@ pub fn show_model_panel(
         if project_has_labels {
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new("Lớp không khớp dự án")
+                    egui::RichText::new("Lớp không khớp thư mục")
                         .size(11.0)
                         .color(DANGER_TEXT),
                 )
@@ -369,6 +369,7 @@ pub fn show_model_panel(
                 action = Some(ModelPanelAction::StartBatch);
             }
 
+            ui.visuals_mut().widgets.inactive.bg_fill = theme::INPUT_BG;
             ui.checkbox(resuggest_labeled, "Gợi ý lại cả ảnh đã có box");
         }
     }

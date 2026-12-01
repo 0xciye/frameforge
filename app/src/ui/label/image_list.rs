@@ -52,7 +52,7 @@ pub fn show_image_list(
             format_vi_count(reviewed_count),
             format_vi_count(todo_count),
         );
-        panel_heading(ui, "Ảnh trong dự án", Some(&subtitle), |_| {});
+        panel_heading(ui, "Ảnh trong thư mục", Some(&subtitle), |_| {});
 
         Frame::new()
             .inner_margin(Margin::symmetric(10, 8))
@@ -160,7 +160,7 @@ pub fn show_image_list(
 
         if visible_indices.is_empty() {
             let msg = if images.is_empty() {
-                "Chưa có ảnh trong dự án"
+                "Chưa có ảnh trong thư mục"
             } else {
                 "Không có ảnh nào khớp bộ lọc"
             };
@@ -168,7 +168,7 @@ pub fn show_image_list(
             return;
         }
 
-        let max_name_chars = ((list_width - 74.0) / 7.0).floor().max(14.0) as usize;
+        let max_name_chars = ((list_width - 88.0) / 7.0).floor().max(14.0) as usize;
         let mut scroll = ScrollArea::vertical()
             .id_salt("label_virtual_image_list")
             .auto_shrink([false, false]);
@@ -179,8 +179,8 @@ pub fn show_image_list(
             scroll = scroll.vertical_scroll_offset(target_y);
         }
 
+        ui.spacing_mut().item_spacing.y = 0.0;
         scroll.show_rows(ui, IMAGE_ROW_HEIGHT, visible_indices.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
             for vis_idx in range {
                 let img_idx = visible_indices[vis_idx];
                 let item = &images[img_idx];

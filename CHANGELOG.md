@@ -2,6 +2,15 @@
 
 ## Chưa phát hành
 
+- Chỉ cần mở thư mục ảnh: bỏ tạo/lưu/mở dự án `.ffproj`; dự án cũ trong thư mục được chuyển sang tự động.
+- Ảnh và video dán thêm, chuyển hoặc xóa trong thư mục đang mở tự cập nhật; nhãn JSON do công cụ khác sửa tự đọc lại.
+- Box vừa vẽ được chọn sẵn: kéo để di chuyển hoặc chỉnh cỡ mà không vẽ thêm box khác.
+- Box đang vẽ không còn mất khi bấm phím hoặc chuột phải trước lúc nhả chuột; chỉ `Esc` bỏ box.
+- Bấm cả dòng trong danh sách box đều chọn box, nên `Delete` xóa box đó thay vì xóa ảnh.
+- `Delete` xóa nhanh ảnh đang mở vào Thùng rác khi không chọn box, thay `Shift+Delete` (trước đó không chạy).
+- Đóng app chờ mọi thay đổi lưu xong.
+- Danh sách nguồn media có thanh cuộn kéo được; thanh cuộn ở mọi bảng rõ hơn và không còn bị che.
+- Danh sách ảnh ở tab Gán nhãn mở đúng ảnh đang chọn kể cả khi ảnh nằm sâu trong dự án lớn.
 - Duyệt N ảnh duyệt cả ảnh không có nhãn; ảnh có thể còn vật hoặc đã đổi được giữ lại.
 - Ảnh trống khi xuất được tính theo phần trăm số ảnh có box; ít hơn mức chọn thì giữ hết.
 - `Enter` xác nhận ảnh trống rồi sang ảnh kế tiếp, thay phím `E`.

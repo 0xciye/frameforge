@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use rusqlite::params;
+use rusqlite::{Transaction, params};
 use serde_json::{Value, json};
 
 use crate::error::{EngineError, EngineResult};
@@ -59,6 +59,22 @@ pub fn move_to_trash(_paths: &[PathBuf]) -> EngineResult<()> {
     Err(EngineError::msg(
         "FrameForge chỉ hỗ trợ xóa vào Thùng rác trên Windows.",
     ))
+}
+
+/// Drops images and everything stored about them; boxes and candidates cascade.
+pub(crate) fn forget_images(tx: &Transaction<'_>, image_paths: &[String]) -> EngineResult<()> {
+    for sql in [
+        "DELETE FROM images WHERE path = ?1",
+        "DELETE FROM ai_inference_attempts WHERE image_path = ?1",
+        "DELETE FROM sidecar_state WHERE image_path = ?1",
+        "DELETE FROM image_digest_cache WHERE path = ?1",
+    ] {
+        let mut stmt = tx.prepare(sql)?;
+        for path in image_paths {
+            stmt.execute(params![path])?;
+        }
+    }
+    Ok(())
 }
 
 pub fn delete_images(project_value: &str, image_paths_val: &Value) -> EngineResult<Value> {
@@ -125,18 +141,7 @@ pub fn delete_images(project_value: &str, image_paths_val: &Value) -> EngineResu
     move_to_trash(&files)?;
 
     let tx = conn.transaction()?;
-    for p in &image_paths {
-        tx.execute("DELETE FROM images WHERE path = ?1", params![p])?;
-        tx.execute(
-            "DELETE FROM ai_inference_attempts WHERE image_path = ?1",
-            params![p],
-        )?;
-        tx.execute(
-            "DELETE FROM sidecar_state WHERE image_path = ?1",
-            params![p],
-        )?;
-        tx.execute("DELETE FROM image_digest_cache WHERE path = ?1", params![p])?;
-    }
+    forget_images(&tx, &image_paths)?;
     tx.commit()?;
 
     Ok(json!({

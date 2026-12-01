@@ -9,6 +9,7 @@ use crate::error::{EngineError, EngineResult};
 use crate::project_schema::{connect, is_frameforge_project, migrate};
 use crate::sidecar::ensure_state;
 use crate::util::{has_ext, resolve_existing};
+use crate::workspace::{is_skipped_dir, workspace_root};
 
 pub const IMAGE_EXTENSIONS: &[&str] = &[".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"];
 const MAX_INDEXED_FILES: usize = 2_000_000;
@@ -70,7 +71,9 @@ fn index_folder(root: &Path) -> HashMap<String, Vec<String>> {
         for entry in entries.flatten() {
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_dir() && !ft.is_symlink() {
-                stack.push(entry.path());
+                if !is_skipped_dir(&entry.path()) {
+                    stack.push(entry.path());
+                }
             } else if ft.is_file() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if is_image_name(&name) {
@@ -144,10 +147,9 @@ pub fn relocate_images(project_value: &str, root: Option<&str>) -> EngineResult<
     }
     let search_root = match root.filter(|s| !s.is_empty()) {
         Some(r) => resolve_existing(r)?,
-        None => project
-            .parent()
-            .ok_or_else(|| EngineError::msg("Thư mục ảnh không hợp lệ."))?
-            .to_path_buf(),
+        None => {
+            workspace_root(&project).ok_or_else(|| EngineError::msg("Thư mục ảnh không hợp lệ."))?
+        }
     };
     if !search_root.is_dir() {
         return Err(EngineError::msg("Thư mục ảnh không hợp lệ."));

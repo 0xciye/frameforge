@@ -19,6 +19,8 @@ pub const MIN_ZOOM: f32 = 0.25;
 pub const MAX_ZOOM: f32 = 32.0;
 pub const ZOOM_STEP: f32 = 1.25;
 const WHEEL_ZOOM_STEP: f32 = 1.15;
+const HANDLE_RADIUS: f32 = 8.0;
+const DRAG_THRESHOLD: f32 = 3.0;
 
 fn wheel_zoom_factor(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
     let notches = match unit {
@@ -49,6 +51,7 @@ pub enum Gesture {
         current: Point,
         class_id: usize,
         start_screen: Pos2,
+        dragged: bool,
         click_box_id: Option<String>,
     },
     Move {
@@ -56,6 +59,7 @@ pub enum Gesture {
         current: Point,
         original: Annotation,
         start_screen: Pos2,
+        dragged: bool,
         cycle_id: Option<String>,
     },
     Resize {
@@ -76,6 +80,146 @@ pub enum SaveStatus {
     Error(String),
 }
 
+/// What a finished gesture changes; `select` is the new selection when it changes.
+#[derive(Default)]
+pub struct GestureResult {
+    pub annotations: Option<Vec<Annotation>>,
+    pub select: Option<Option<String>>,
+}
+
+pub fn finish_gesture(gesture: Gesture, image: &ProjectImage) -> GestureResult {
+    let (width, height) = (image.width as f64, image.height as f64);
+    let replace = |updated: Annotation, original: &Annotation| {
+        (updated != *original).then(|| {
+            image
+                .annotations
+                .iter()
+                .map(|a| {
+                    if a.id == updated.id {
+                        updated.clone()
+                    } else {
+                        a.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    match gesture {
+        Gesture::Pan { .. } => GestureResult::default(),
+        Gesture::Draw {
+            start,
+            current,
+            class_id,
+            dragged,
+            click_box_id,
+            ..
+        } => {
+            if !dragged {
+                return GestureResult {
+                    annotations: None,
+                    select: Some(click_box_id),
+                };
+            }
+            let (x_min, x_max) = (start.x.min(current.x), start.x.max(current.x));
+            let (y_min, y_max) = (start.y.min(current.y), start.y.max(current.y));
+            if x_max - x_min < 1.0 || y_max - y_min < 1.0 {
+                return GestureResult::default();
+            }
+            let id = uuid::Uuid::new_v4().to_string();
+            let mut next = image.annotations.clone();
+            next.push(Annotation {
+                id: id.clone(),
+                class_id,
+                x_min,
+                y_min,
+                x_max,
+                y_max,
+                confidence: None,
+                source: "manual".to_owned(),
+                review_status: "reviewed".to_owned(),
+                source_model_id: None,
+                checkpoint_sha256: None,
+            });
+            GestureResult {
+                annotations: Some(next),
+                select: Some(Some(id)),
+            }
+        }
+        Gesture::Move {
+            start,
+            current,
+            original,
+            dragged,
+            cycle_id,
+            ..
+        } => {
+            if !dragged {
+                return GestureResult {
+                    annotations: None,
+                    select: cycle_id.map(Some),
+                };
+            }
+            GestureResult {
+                annotations: replace(
+                    move_box(&original, start, current, width, height),
+                    &original,
+                ),
+                select: None,
+            }
+        }
+        Gesture::Resize {
+            original,
+            current,
+            handle,
+        } => GestureResult {
+            annotations: replace(
+                resize_box(&original, handle, current, width, height),
+                &original,
+            ),
+            select: None,
+        },
+    }
+}
+
+/// The handle under the pointer. The middle of a small box stays free so it can still be moved.
+fn handle_at(
+    box_item: &Annotation,
+    to_screen: impl Fn(Point) -> Pos2,
+    pos: Pos2,
+) -> Option<ResizeHandle> {
+    let rect = Rect::from_min_max(
+        to_screen(Point {
+            x: box_item.x_min,
+            y: box_item.y_min,
+        }),
+        to_screen(Point {
+            x: box_item.x_max,
+            y: box_item.y_max,
+        }),
+    );
+    let margin = vec2(
+        (rect.width() * 0.25).min(HANDLE_RADIUS),
+        (rect.height() * 0.25).min(HANDLE_RADIUS),
+    );
+    if rect.shrink2(margin).contains(pos) {
+        return None;
+    }
+    handle_positions(box_item)
+        .into_iter()
+        .map(|(handle, at)| (handle, to_screen(at).distance(pos)))
+        .filter(|(_, distance)| *distance <= HANDLE_RADIUS)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(handle, _)| handle)
+}
+
+fn selected_box<'a>(image: &'a ProjectImage, selected: Option<&str>) -> Option<&'a Annotation> {
+    let id = selected?;
+    image
+        .annotations
+        .iter()
+        .find(|a| a.id == id && a.review_status != "rejected")
+}
+
 pub enum CanvasAction {
     StepImage(isize),
     MarkReviewed,
@@ -83,7 +227,7 @@ pub enum CanvasAction {
     DeleteCurrentImage,
     RefreshPreview,
     RetrySave,
-    ImportImages,
+    OpenFolder,
     CommitAnnotations(Vec<Annotation>, Option<String>),
 }
 
@@ -92,17 +236,18 @@ const SHORTCUT_ROWS: &[(&str, &str)] = &[
     ("N", "Ảnh chưa xong kế tiếp"),
     ("Enter", "Duyệt ảnh và sang kế tiếp"),
     ("V", "Chọn / sửa"),
+    ("Kéo box đang chọn", "Di chuyển box"),
     ("W", "Vẽ lớp gần nhất"),
     ("1-9 / chữ đầu", "Chọn hoặc đổi lớp"),
     ("H", "Ẩn / hiện nhãn box"),
     ("Mũi tên / Shift", "Dịch box 1 / 10 px"),
     ("Alt + Mũi tên", "Chỉnh cỡ box"),
     ("Delete / Backspace", "Xóa box đang chọn"),
-    ("Shift + Delete", "Xóa ảnh vào Thùng rác"),
+    ("Delete", "Xóa ảnh khi không chọn box"),
     ("Ctrl + Z / Y", "Hoàn tác / Làm lại"),
     ("+ / - / 0", "Phóng to / Thu nhỏ / Vừa khung"),
     ("Space / Chuột phải", "Kéo ảnh"),
-    ("Ctrl + S / O / N", "Lưu / Mở / Dự án mới"),
+    ("Ctrl + O", "Mở thư mục"),
     ("?", "Bảng phím tắt"),
 ];
 
@@ -174,10 +319,10 @@ pub fn show_canvas_panel(
             if empty_state(
                 &mut empty_ui,
                 icons::CROSSHAIR,
-                "Nhập thư mục ảnh hoặc trích xuất từ video để bắt đầu gán nhãn",
-                Some("Nhập ảnh"),
+                "Mở thư mục ảnh hoặc trích xuất từ video để bắt đầu gán nhãn",
+                Some("Mở thư mục"),
             ) {
-                action = Some(CanvasAction::ImportImages);
+                action = Some(CanvasAction::OpenFolder);
             }
             return;
         };
@@ -286,7 +431,7 @@ pub fn show_canvas_panel(
         if icon_button(
             &mut tb_ui,
             icons::TRASH_2,
-            "Xóa ảnh vào Thùng rác (Shift+Delete)",
+            "Xóa ảnh vào Thùng rác (Delete)",
             !inference_busy,
         )
         .clicked()
@@ -449,17 +594,15 @@ pub fn show_canvas_panel(
                 let right_down = ui.input(|i| i.pointer.button_pressed(PointerButton::Secondary));
                 let middle_down = ui.input(|i| i.pointer.button_pressed(PointerButton::Middle));
                 let primary_down = ui.input(|i| i.pointer.button_pressed(PointerButton::Primary));
-                let primary_released =
-                    ui.input(|i| i.pointer.button_released(PointerButton::Primary));
-                let any_released = ui.input(|i| {
-                    i.pointer.button_released(PointerButton::Primary)
-                        || i.pointer.button_released(PointerButton::Secondary)
-                        || i.pointer.button_released(PointerButton::Middle)
-                });
+                let primary_held = ui.input(|i| i.pointer.primary_down());
+                let any_held = ui.input(|i| i.pointer.any_down());
 
                 let pan_mode = space_held || matches!(*tool, Tool::Pan);
 
-                if stage_resp.hovered() && (right_down || middle_down || (primary_down && pan_mode))
+                if gesture.is_some() {
+                    // Another button must not drop the box being drawn.
+                } else if stage_resp.hovered()
+                    && (right_down || middle_down || (primary_down && pan_mode))
                 {
                     if let Some(pos) = pointer_pos {
                         *gesture = Some(Gesture::Pan {
@@ -475,73 +618,52 @@ pub fn show_canvas_panel(
                 {
                     let img_pt = to_image(pos);
 
-                    // 1. Check resize handles on currently selected box
-                    let mut hit_handle: Option<(Annotation, ResizeHandle)> = None;
-                    if let Some(sel_id) = selected_annotation_id.as_deref()
-                        && let Some(sel_ann) = image
-                            .annotations
-                            .iter()
-                            .find(|a| a.id == sel_id && a.review_status != "rejected")
+                    let selected = selected_box(image, selected_annotation_id.as_deref());
+                    if let Some(sel) = selected
+                        && let Some(handle) = handle_at(sel, to_screen, pos)
                     {
-                        for (h, hp) in handle_positions(sel_ann) {
-                            if to_screen(hp).distance(pos) <= 8.0 {
-                                hit_handle = Some((sel_ann.clone(), h));
-                                break;
-                            }
-                        }
-                    }
-
-                    if let Some((orig, h)) = hit_handle {
                         *gesture = Some(Gesture::Resize {
-                            original: orig,
+                            original: sel.clone(),
                             current: img_pt,
-                            handle: h,
+                            handle,
                         });
                     } else {
                         let tol = (2.0 / total_scale) as f64;
                         let hits = boxes_at(&image.annotations, img_pt, tol);
-                        match *tool {
-                            Tool::Draw(class_id) => {
-                                let click_box_id = hits.first().map(|b| b.id.clone());
-                                *gesture = Some(Gesture::Draw {
-                                    start: img_pt,
-                                    current: img_pt,
-                                    class_id,
-                                    start_screen: pos,
-                                    click_box_id,
-                                });
-                            }
-                            Tool::Select => {
-                                if let Some(&first) = hits.first() {
-                                    let cycle_id = if selected_annotation_id.as_deref()
-                                        == Some(first.id.as_str())
-                                        && hits.len() > 1
-                                    {
-                                        Some(hits[1].id.clone())
-                                    } else {
-                                        None
-                                    };
-                                    let target = if let Some(sel_id) =
-                                        selected_annotation_id.as_deref()
-                                        && let Some(found) = hits.iter().find(|b| b.id == sel_id)
-                                    {
-                                        (*found).clone()
-                                    } else {
-                                        *selected_annotation_id = Some(first.id.clone());
-                                        first.clone()
-                                    };
-                                    *gesture = Some(Gesture::Move {
-                                        start: img_pt,
-                                        current: img_pt,
-                                        original: target,
-                                        start_screen: pos,
-                                        cycle_id,
-                                    });
-                                } else {
-                                    *selected_annotation_id = None;
-                                }
-                            }
-                            Tool::Pan => {}
+                        let selected_hit =
+                            selected.and_then(|sel| hits.iter().position(|b| b.id == sel.id));
+                        let target = match (*tool, selected_hit) {
+                            (Tool::Pan, _) => None,
+                            // While drawing only the selected box moves: a new box may start
+                            // inside any other one.
+                            (_, Some(i)) => Some(hits[i].clone()),
+                            (Tool::Select, None) => hits.first().map(|b| (*b).clone()),
+                            (Tool::Draw(_), None) => None,
+                        };
+                        if let Some(original) = target {
+                            let cycle_id = selected_hit
+                                .filter(|_| hits.len() > 1)
+                                .map(|i| hits[(i + 1) % hits.len()].id.clone());
+                            *selected_annotation_id = Some(original.id.clone());
+                            *gesture = Some(Gesture::Move {
+                                start: img_pt,
+                                current: img_pt,
+                                original,
+                                start_screen: pos,
+                                dragged: false,
+                                cycle_id,
+                            });
+                        } else if let Tool::Draw(class_id) = *tool {
+                            *gesture = Some(Gesture::Draw {
+                                start: img_pt,
+                                current: img_pt,
+                                class_id,
+                                start_screen: pos,
+                                dragged: false,
+                                click_box_id: hits.first().map(|b| b.id.clone()),
+                            });
+                        } else {
+                            *selected_annotation_id = None;
                         }
                     }
                 }
@@ -555,11 +677,22 @@ pub fn show_canvas_panel(
                         }) => {
                             *pan = *initial_pan + (pos - *start_screen);
                         }
-                        Some(Gesture::Draw { current, .. }) => {
+                        Some(
+                            Gesture::Draw {
+                                current,
+                                start_screen,
+                                dragged,
+                                ..
+                            }
+                            | Gesture::Move {
+                                current,
+                                start_screen,
+                                dragged,
+                                ..
+                            },
+                        ) => {
                             *current = to_image(pos);
-                        }
-                        Some(Gesture::Move { current, .. }) => {
-                            *current = to_image(pos);
+                            *dragged |= pos.distance(*start_screen) >= DRAG_THRESHOLD;
                         }
                         Some(Gesture::Resize { current, .. }) => {
                             *current = to_image(pos);
@@ -569,110 +702,29 @@ pub fn show_canvas_panel(
                 }
 
                 // Finish active gesture on release
-                if any_released && let Some(done) = gesture.take() {
-                    match done {
-                        Gesture::Pan { .. } => {}
-                        Gesture::Draw {
-                            start,
-                            current,
-                            class_id,
-                            start_screen,
-                            click_box_id,
-                        } if primary_released => {
-                            let end_screen = pointer_pos.unwrap_or(start_screen);
-                            let x_min = start.x.min(current.x);
-                            let y_min = start.y.min(current.y);
-                            let x_max = start.x.max(current.x);
-                            let y_max = start.y.max(current.y);
-                            if end_screen.distance(start_screen) < 3.0 {
-                                *selected_annotation_id = click_box_id;
-                            } else if (x_max - x_min) >= 1.0 && (y_max - y_min) >= 1.0 {
-                                let new_id = uuid::Uuid::new_v4().to_string();
-                                let mut next = image.annotations.clone();
-                                next.push(Annotation {
-                                    id: new_id,
-                                    class_id,
-                                    x_min,
-                                    y_min,
-                                    x_max,
-                                    y_max,
-                                    confidence: None,
-                                    source: "manual".to_owned(),
-                                    review_status: "reviewed".to_owned(),
-                                    source_model_id: None,
-                                    checkpoint_sha256: None,
-                                });
-                                // Keep selection empty after drawing so switching class shortcuts starts the next box cleanly.
-                                *selected_annotation_id = None;
-                                action = Some(CanvasAction::CommitAnnotations(next, None));
-                            }
-                        }
-                        Gesture::Move {
-                            start,
-                            current,
-                            original,
-                            start_screen,
-                            cycle_id,
-                        } if primary_released => {
-                            let end_screen = pointer_pos.unwrap_or(start_screen);
-                            if end_screen.distance(start_screen) < 3.0 {
-                                if let Some(next_id) = cycle_id {
-                                    *selected_annotation_id = Some(next_id);
-                                }
-                            } else {
-                                let moved = move_box(
-                                    &original,
-                                    start,
-                                    current,
-                                    loaded.width as f64,
-                                    loaded.height as f64,
-                                );
-                                if moved != original {
-                                    let next: Vec<Annotation> = image
-                                        .annotations
-                                        .iter()
-                                        .map(|a| {
-                                            if a.id == moved.id {
-                                                moved.clone()
-                                            } else {
-                                                a.clone()
-                                            }
-                                        })
-                                        .collect();
-                                    action = Some(CanvasAction::CommitAnnotations(next, None));
-                                }
-                            }
-                        }
-                        Gesture::Resize {
-                            original,
-                            current,
-                            handle,
-                        } if primary_released => {
-                            let resized = resize_box(
-                                &original,
-                                handle,
-                                current,
-                                loaded.width as f64,
-                                loaded.height as f64,
-                            );
-                            if resized != original {
-                                let next: Vec<Annotation> = image
-                                    .annotations
-                                    .iter()
-                                    .map(|a| {
-                                        if a.id == resized.id {
-                                            resized.clone()
-                                        } else {
-                                            a.clone()
-                                        }
-                                    })
-                                    .collect();
-                                action = Some(CanvasAction::CommitAnnotations(next, None));
-                            }
-                        }
-                        _ => {}
+                let released = match gesture {
+                    Some(Gesture::Pan { .. }) => !any_held,
+                    Some(_) => !primary_held,
+                    None => false,
+                };
+                if released && let Some(done) = gesture.take() {
+                    let result = finish_gesture(done, image);
+                    if let Some(select) = result.select {
+                        *selected_annotation_id = select;
+                    }
+                    if let Some(next) = result.annotations {
+                        action = Some(CanvasAction::CommitAnnotations(next, None));
                     }
                 }
+
+                let selected_under_pointer = pointer_pos.and_then(|pos| {
+                    let sel = selected_box(image, selected_annotation_id.as_deref())?;
+                    let handle = handle_at(sel, to_screen, pos);
+                    let tol = (2.0 / total_scale) as f64;
+                    let inside =
+                        !boxes_at(std::slice::from_ref(sel), to_image(pos), tol).is_empty();
+                    (handle.is_some() || inside).then_some(handle)
+                });
 
                 // Cursor icon feedback
                 if stage_resp.hovered() {
@@ -682,25 +734,16 @@ pub fn show_canvas_panel(
                         CursorIcon::Grab
                     } else if let Some(Gesture::Resize { handle, .. }) = gesture {
                         handle.cursor_icon()
+                    } else if matches!(gesture, Some(Gesture::Move { .. })) {
+                        CursorIcon::Move
+                    } else if let Some(hover) = selected_under_pointer
+                        && gesture.is_none()
+                    {
+                        hover.map_or(CursorIcon::Move, ResizeHandle::cursor_icon)
                     } else if matches!(*tool, Tool::Draw(_)) {
                         CursorIcon::Crosshair
                     } else {
-                        let mut hover_cursor = CursorIcon::Default;
-                        if let Some(pos) = pointer_pos
-                            && let Some(sel_id) = selected_annotation_id.as_deref()
-                            && let Some(sel_ann) = image
-                                .annotations
-                                .iter()
-                                .find(|a| a.id == sel_id && a.review_status != "rejected")
-                        {
-                            for (h, hp) in handle_positions(sel_ann) {
-                                if to_screen(hp).distance(pos) <= 8.0 {
-                                    hover_cursor = h.cursor_icon();
-                                    break;
-                                }
-                            }
-                        }
-                        hover_cursor
+                        CursorIcon::Default
                     };
                     ui.ctx().set_cursor_icon(cursor);
                 }
@@ -836,6 +879,8 @@ pub fn show_canvas_panel(
                     // Crosshair guides in Draw mode
                     if *show_crosshair
                         && matches!(*tool, Tool::Draw(_))
+                        && (matches!(gesture, Some(Gesture::Draw { .. }))
+                            || (gesture.is_none() && selected_under_pointer.is_none()))
                         && !pan_mode
                         && stage_resp.hovered()
                         && let Some(pos) = pointer_pos
@@ -862,7 +907,7 @@ pub fn show_canvas_panel(
                     painter.text(
                         stage_rect.center(),
                         Align2::CENTER_CENTER,
-                        "Kích thước ảnh trên đĩa khác dự án",
+                        "Kích thước ảnh trên đĩa đã đổi",
                         egui::FontId::new(13.0, theme::font_semibold()),
                         DANGER,
                     );

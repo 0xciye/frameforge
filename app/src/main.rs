@@ -7,6 +7,7 @@ mod state;
 mod textures;
 mod theme;
 mod ui;
+mod watcher;
 
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -22,19 +23,16 @@ use egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, wgpu};
 use serde_json::{Value, json};
 
 use crate::backend::Backend;
-use crate::backend::security::{
-    open_directory_in_explorer, validate_extension, validate_path_limit,
-};
+use crate::backend::security::{open_directory_in_explorer, validate_extension};
 use crate::backend::types::{
-    BackendEvent, EngineStatus, HealthResponse, ImportDryRun, InferenceCapabilities, JobId,
+    BackendEvent, EngineStatus, HealthResponse, InferenceCapabilities, JobId,
 };
 use crate::backend::worker::WORKER_CANCELLED;
 use crate::state::prefs::UiPrefs;
 use crate::state::project::{
-    Annotation, MediaSource, NegativeCandidate, ProjectImage, ProjectState, format_vi_count,
-    project_name_from_path, project_path_for_image_folder,
+    Annotation, MediaSource, NegativeCandidate, ProjectImage, ProjectState, folder_name,
+    format_vi_count, is_inside,
 };
-use crate::state::session::{SessionSnapshot, session_save_delay_ms};
 use crate::textures::{ImageTextureCache, PreviewTextureLoader, ThumbnailTextureCache};
 use crate::theme::{
     APP_BG, BLUE, DEFAULT_UI_SCALE, LINE_SOFT, MAX_UI_SCALE, MIN_UI_SCALE, OK, STATUSBAR_HEIGHT,
@@ -51,9 +49,23 @@ use crate::ui::label::{LabelCommand, LabelWorkspaceState, show_label_tab};
 use crate::ui::steps::show_step_bar;
 use crate::ui::toolbar::{ActiveTab, ToolbarAction, show_toolbar};
 use crate::ui::widgets::{confirm_modal, error_banner};
+use crate::watcher::{FolderChange, FolderWatcher};
 
 /// UI preferences are written at most once per second instead of on every image switch.
 const PREFS_SAVE_DELAY: Duration = Duration::from_secs(1);
+const SETTINGS_SAVE_DELAY: Duration = Duration::from_millis(500);
+/// JSON files written by the app itself must not look like edits made by another tool.
+const OWN_JSON_WRITE: Duration = Duration::from_secs(2);
+/// Images still being copied cannot be read yet and are tried again.
+const SYNC_RETRY_DELAY: Duration = Duration::from_secs(2);
+const MAX_SYNC_RETRIES: u32 = 5;
+
+#[derive(Clone)]
+struct Workspace {
+    folder: String,
+    /// Database inside the folder, the `path` of every engine command.
+    project_path: String,
+}
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icons/icon-128.png");
 
@@ -142,33 +154,22 @@ fn load_window_icon() -> Option<Arc<egui::IconData>> {
 
 #[derive(Clone)]
 enum PendingJob {
-    CreateProject {
-        path: String,
-        then_import: Option<Vec<String>>,
+    OpenWorkspace {
+        requested: String,
+        then_sources: Vec<String>,
     },
-    RelocateBeforeOpen {
-        path: String,
-        then_import: Option<Vec<String>>,
+    SyncWorkspace {
+        workspace: Workspace,
+        opening: bool,
+        then_sources: Vec<String>,
     },
     LoadProject {
-        path: String,
-        then_import: Option<Vec<String>>,
-        switch_to_label: bool,
+        workspace: Workspace,
+        then_sources: Vec<String>,
         preserve_active_image: bool,
     },
-    SaveProject {
-        path: String,
-        then_import: Option<Vec<String>>,
-    },
-    ImportDryRun {
-        project_path: String,
-        input_paths: Vec<String>,
-    },
-    ImportCommit {
-        project_path: String,
-    },
-    LoadSession,
-    SaveSession,
+    SaveProject,
+    SaveSettings,
     SaveAnnotations {
         image_path: String,
         status: String,
@@ -177,12 +178,9 @@ enum PendingJob {
         class_names: Vec<String>,
         select_model_id: Option<String>,
     },
-    DeleteClass {
-        project_path: String,
-    },
+    DeleteClass,
     DeleteImages {
         deleted_path: String,
-        next_path: Option<String>,
     },
     BulkReviewImages,
     ListModels,
@@ -197,16 +195,12 @@ enum PendingJob {
         image_path: String,
         skipped_large: i64,
     },
-    AutoLabelBatch {
-        project_path: String,
-    },
+    AutoLabelBatch,
     ReviewNegativeCandidate {
         project_path: String,
         action: String,
     },
-    InspectSources {
-        input_paths: Vec<String>,
-    },
+    InspectSources,
     ExtractFrames,
     ValidateDataset {
         config_key: String,
@@ -215,61 +209,45 @@ enum PendingJob {
 }
 
 enum ActiveModal {
-    ConfirmNew,
-    ConfirmOpen(Option<String>),
-    ConfirmClose,
-    MissingImages {
-        project_path: String,
-        still_missing: usize,
-        then_import: Option<Vec<String>>,
-    },
-    ImportJsonReview {
-        project_path: String,
-        input_paths: Vec<String>,
-        found_images: usize,
-        json_images: usize,
-    },
-    ConfirmDeleteImage {
+    Open(Option<String>),
+    Close,
+    DeleteImage {
         image_path: String,
         box_count: usize,
         next_path: Option<String>,
     },
-    ConfirmBulkReview {
+    BulkReview {
         image_paths: Vec<String>,
         empty_count: usize,
     },
-    ConfirmDeleteModel {
+    DeleteModel {
         run_id: String,
         label: String,
     },
-    ConfirmAdoptModelClasses {
+    AdoptModelClasses {
         run_id: String,
         model_label: String,
         model_classes: Vec<String>,
         project_classes: Vec<String>,
     },
-    ConfirmResuggestImage {
+    ResuggestImage {
         checkpoint: String,
         image_path: String,
         fingerprint: String,
         confidence: f64,
         human_boxes: usize,
     },
-    ConfirmResuggestBatch {
+    ResuggestBatch {
         checkpoint: String,
         confidence: f64,
         count: usize,
     },
-    ConfirmDeleteClass {
+    DeleteClass {
         class_id: usize,
         class_name: String,
         box_count: usize,
     },
-    ConfirmImportImagesOrSources {
-        input_paths: Vec<String>,
-        sources: Vec<MediaSource>,
-    },
-    ConfirmOverwriteExtract {
+    OverwriteExtract {
         source_paths: Vec<String>,
         output_dir: String,
         options: ExtractionOptions,
@@ -327,6 +305,7 @@ fn percentile_ms(samples: &[f64], pct: f64) -> f64 {
 }
 
 struct FrameForgeApp {
+    egui_ctx: egui::Context,
     backend: Backend,
     textures: ImageTextureCache,
     preview_loader: PreviewTextureLoader,
@@ -341,26 +320,25 @@ struct FrameForgeApp {
     /// Changes only when images are added, removed or replaced; label edits keep it.
     image_set_revision: u64,
     cached_counts: (u64, usize, usize),
-    project_path: Option<String>,
-    dirty: bool,
+    workspace: Option<Workspace>,
+    watcher: Option<FolderWatcher>,
+    sync_retry_due: Option<Instant>,
+    sync_retries: u32,
+    last_own_write: Instant,
+    settings_save_due: Option<Instant>,
     prefs: UiPrefs,
     prefs_save_due: Option<Instant>,
 
     pending_jobs: HashMap<JobId, PendingJob>,
     active_inference_job: Option<JobId>,
     active_extract_job: Option<JobId>,
-    importing: bool,
     opening_project: bool,
-    session_loaded: bool,
-    user_interacted_project: bool,
-    initial_project: Option<PathBuf>,
-
-    session_dirty_since: Option<Instant>,
-    session_save_due: Option<Instant>,
+    restore_checked: bool,
     saved_notice_until: Option<Instant>,
 
     active_modal: Option<ActiveModal>,
     allow_close: bool,
+    closing: bool,
 
     active_tab: ActiveTab,
     ui_scale: f32,
@@ -412,6 +390,7 @@ impl FrameForgeApp {
         label.ai_panel_open = prefs.ai_panel_open;
 
         let mut app = Self {
+            egui_ctx: cc.egui_ctx.clone(),
             backend,
             textures,
             preview_loader,
@@ -424,23 +403,23 @@ impl FrameForgeApp {
             project_revision: 1,
             image_set_revision: 1,
             cached_counts: (0, 0, 0),
-            project_path: None,
-            dirty: false,
+            workspace: None,
+            watcher: None,
+            sync_retry_due: None,
+            sync_retries: 0,
+            last_own_write: Instant::now(),
+            settings_save_due: None,
             prefs,
             prefs_save_due: None,
             pending_jobs: HashMap::new(),
             active_inference_job: None,
             active_extract_job: None,
-            importing: false,
             opening_project: false,
-            session_loaded: false,
-            user_interacted_project: false,
-            initial_project: launch.initial_project,
-            session_dirty_since: None,
-            session_save_due: None,
+            restore_checked: false,
             saved_notice_until: None,
             active_modal: None,
             allow_close: false,
+            closing: false,
             active_tab: launch.initial_tab,
             ui_scale,
             gpu_label,
@@ -458,10 +437,8 @@ impl FrameForgeApp {
 
         app.refresh_models();
 
-        if let Some(proj) = app.initial_project.take() {
-            app.user_interacted_project = true;
-            app.session_loaded = true;
-            app.begin_open_project(proj.to_string_lossy().into_owned(), None);
+        if let Some(folder) = launch.initial_project {
+            app.begin_open_workspace(folder.to_string_lossy().into_owned(), Vec::new());
         }
 
         app
@@ -542,296 +519,263 @@ impl FrameForgeApp {
         self.pending_jobs.insert(id, PendingJob::ListModels);
     }
 
-    fn schedule_session_save(&mut self) {
-        if self.bench.is_some() {
-            return;
-        }
-        let now = Instant::now();
-        let first = *self.session_dirty_since.get_or_insert(now);
-        let elapsed_ms = now.saturating_duration_since(first).as_millis() as u64;
-        let light = self.project_path.is_some() && !self.dirty;
-        let delay = session_save_delay_ms(self.project.images.len(), light, elapsed_ms);
-        self.session_save_due = Some(now + Duration::from_millis(delay));
+    fn project_path(&self) -> Option<&str> {
+        self.workspace.as_ref().map(|w| w.project_path.as_str())
     }
 
-    fn tick_session_autosave(&mut self, ctx: &egui::Context) {
-        let Some(due) = self.session_save_due else {
+    fn folder(&self) -> Option<&str> {
+        self.workspace.as_ref().map(|w| w.folder.as_str())
+    }
+
+    fn schedule_settings_save(&mut self) {
+        if self.workspace.is_some() && self.bench.is_none() {
+            self.settings_save_due = Some(Instant::now() + SETTINGS_SAVE_DELAY);
+        }
+    }
+
+    fn tick_settings_save(&mut self, ctx: &egui::Context) {
+        let Some(due) = self.settings_save_due else {
             return;
         };
         let now = Instant::now();
         if now < due {
-            ctx.request_repaint_after(due.saturating_duration_since(now));
-            return;
+            ctx.request_repaint_after(due - now);
+        } else {
+            self.flush_settings();
         }
-        self.session_save_due = None;
-        self.session_dirty_since = None;
-
-        let light = self.project_path.is_some() && !self.dirty;
-        let light_project = light.then(|| {
-            json!({
-                "id": self.project.id,
-                "name": self.project.name,
-                "settings_version": self.project.settings_version,
-                "sources": [],
-                "settings": self.project.settings,
-                "images": [],
-                "class_names": self.project.class_names,
-            })
-        });
-        let tab_name = match self.active_tab {
-            ActiveTab::Extract => "extract",
-            ActiveTab::Label => "label",
-            ActiveTab::Dataset => "dataset",
-        };
-        let session_meta = json!({
-            "project_path": self.project_path,
-            "active_tab": tab_name,
-            "light": light,
-            "dirty": self.dirty,
-        });
-        let job_id = match light_project {
-            Some(project) => self.backend.run_write(
-                "save_session",
-                json!({ "project": project, "session": session_meta }),
-            ),
-            None => self
-                .backend
-                .save_session(self.project.clone(), session_meta),
-        };
-        self.pending_jobs.insert(job_id, PendingJob::SaveSession);
     }
 
-    fn has_unsaved_or_active_work(&self) -> bool {
-        self.dirty
-            || self.backend.has_active_worker_jobs()
+    fn flush_settings(&mut self) {
+        if self.settings_save_due.take().is_none() {
+            return;
+        }
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        let sources: Vec<&MediaSource> = self
+            .project
+            .sources
+            .iter()
+            .filter(|s| !is_inside(&workspace.folder, &s.path))
+            .collect();
+        let id = self.backend.run_write(
+            "save_workspace",
+            json!({
+                "path": workspace.project_path,
+                "settings": self.project.settings,
+                "sources": sources,
+            }),
+        );
+        self.pending_jobs.insert(id, PendingJob::SaveSettings);
+    }
+
+    fn has_active_work(&self) -> bool {
+        self.backend.has_active_worker_jobs()
             || self.label.inference_busy
             || self.extract.extracting
     }
 
-    fn request_new_project(&mut self) {
-        if self.has_unsaved_or_active_work() {
-            self.active_modal = Some(ActiveModal::ConfirmNew);
+    fn has_pending_saves(&self) -> bool {
+        self.settings_save_due.is_some()
+            || self.pending_jobs.values().any(|job| {
+                matches!(
+                    job,
+                    PendingJob::SaveAnnotations { .. }
+                        | PendingJob::SaveSettings
+                        | PendingJob::SaveProject
+                        | PendingJob::SetProjectClasses { .. }
+                        | PendingJob::DeleteClass
+                        | PendingJob::DeleteImages { .. }
+                        | PendingJob::BulkReviewImages
+                        | PendingJob::SaveAiSuggestions { .. }
+                        | PendingJob::ReviewNegativeCandidate { .. }
+                )
+            })
+    }
+
+    fn request_open_folder(&mut self, path: Option<String>) {
+        if self.has_active_work() {
+            self.active_modal = Some(ActiveModal::Open(path));
         } else {
-            self.pick_and_create_project(None);
+            self.open_folder_or_dialog(path);
         }
     }
 
-    fn pick_and_create_project(&mut self, then_import: Option<Vec<String>>) {
-        let picked = rfd::FileDialog::new()
-            .set_title("Tạo dự án FrameForge mới")
-            .add_filter("Dự án FrameForge", &["ffproj"])
-            .set_file_name("du-an.ffproj")
-            .save_file();
-        let Some(mut path) = picked else {
-            return;
-        };
-        if path.extension().is_none() {
-            path.set_extension("ffproj");
-        }
-        let path_str = path.to_string_lossy().into_owned();
-        self.dispatch_create_project(path_str, then_import);
-    }
-
-    fn dispatch_create_project(&mut self, path: String, then_import: Option<Vec<String>>) {
-        if let Err(err) = validate_extension(Path::new(&path), "ffproj") {
-            self.error_message = Some(err);
-            return;
-        }
-        let name = project_name_from_path(Path::new(&path));
-        self.user_interacted_project = true;
-        self.status_text = format!("Đang tạo dự án {name}");
-        let job_id = self.backend.run_write(
-            "create_project",
-            json!({
-                "path": path,
-                "name": name,
-            }),
-        );
-        self.pending_jobs
-            .insert(job_id, PendingJob::CreateProject { path, then_import });
-    }
-
-    fn request_open_project(&mut self, path: Option<String>) {
-        if self.has_unsaved_or_active_work() {
-            self.active_modal = Some(ActiveModal::ConfirmOpen(path));
-        } else {
-            self.open_project_or_dialog(path);
+    fn open_folder_or_dialog(&mut self, path: Option<String>) {
+        let target = path.or_else(|| {
+            rfd::FileDialog::new()
+                .set_title("Mở thư mục ảnh")
+                .pick_folder()
+                .map(|p| p.to_string_lossy().into_owned())
+        });
+        if let Some(target) = target {
+            self.begin_open_workspace(target, Vec::new());
         }
     }
 
-    fn open_project_or_dialog(&mut self, path: Option<String>) {
-        let target = match path {
-            Some(p) => p,
-            None => {
-                let picked = rfd::FileDialog::new()
-                    .set_title("Mở dự án FrameForge")
-                    .add_filter("Dự án FrameForge", &["ffproj"])
-                    .pick_file();
-                let Some(p) = picked else {
-                    return;
-                };
-                p.to_string_lossy().into_owned()
-            }
-        };
-        self.begin_open_project(target, None);
-    }
-
-    fn begin_open_project(&mut self, path: String, then_import: Option<Vec<String>>) {
-        if let Err(err) = validate_extension(Path::new(&path), "ffproj") {
-            self.error_message = Some(err);
-            return;
-        }
-        self.user_interacted_project = true;
+    fn begin_open_workspace(&mut self, path: String, then_sources: Vec<String>) {
+        self.flush_settings();
+        self.restore_checked = true;
         self.opening_project = true;
-        self.status_text = format!("Đang mở {}", project_name_from_path(Path::new(&path)));
+        self.status_text = format!("Đang mở {}", folder_name(&path));
         let job_id = self
             .backend
-            .run_write("relocate_images", json!({ "path": path }));
-        self.pending_jobs
-            .insert(job_id, PendingJob::RelocateBeforeOpen { path, then_import });
+            .run_write("open_workspace", json!({ "path": path }));
+        self.pending_jobs.insert(
+            job_id,
+            PendingJob::OpenWorkspace {
+                requested: path,
+                then_sources,
+            },
+        );
     }
 
-    fn dispatch_load_project(
+    fn dispatch_sync(
         &mut self,
-        path: String,
-        then_import: Option<Vec<String>>,
-        switch_to_label: bool,
+        workspace: Workspace,
+        labels: bool,
+        opening: bool,
+        then_sources: Vec<String>,
+    ) {
+        let job_id = self.backend.run_write(
+            "sync_workspace",
+            json!({ "path": workspace.project_path, "labels": labels }),
+        );
+        self.pending_jobs.insert(
+            job_id,
+            PendingJob::SyncWorkspace {
+                workspace,
+                opening,
+                then_sources,
+            },
+        );
+    }
+
+    fn watch_folder(&mut self, folder: &str) {
+        let ctx = self.egui_ctx.clone();
+        match FolderWatcher::new(Path::new(folder), move |wait| {
+            ctx.request_repaint_after(wait);
+        }) {
+            Ok(watcher) => self.watcher = Some(watcher),
+            Err(err) => {
+                self.watcher = None;
+                self.error_message = Some(format!("Không theo dõi được thư mục: {err}"));
+            }
+        }
+    }
+
+    /// Follows files pasted, moved or deleted in the open folder.
+    fn tick_folder_sync(&mut self, ctx: &egui::Context) {
+        let Some(workspace) = self.workspace.clone() else {
+            return;
+        };
+        let busy = self.opening_project
+            || self.extract.extracting
+            || self.label.inference_busy
+            || self.label.bulk_reviewing
+            || self.label.gesture.is_some()
+            || self.dataset.exporting
+            || self.pending_jobs.values().any(|j| {
+                matches!(
+                    j,
+                    PendingJob::SyncWorkspace { .. } | PendingJob::LoadProject { .. }
+                )
+            });
+        if busy {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(due) = self.sync_retry_due {
+            if now < due {
+                ctx.request_repaint_after(due - now);
+            } else {
+                self.sync_retry_due = None;
+                self.dispatch_sync(workspace, false, false, Vec::new());
+                return;
+            }
+        }
+        match self.watcher.as_ref().map(FolderWatcher::poll) {
+            Some(Ok(Some(FolderChange::Media))) => {
+                self.sync_retries = 0;
+                self.dispatch_sync(workspace, true, false, Vec::new());
+            }
+            Some(Ok(Some(FolderChange::LabelsOnly)))
+                if self.last_own_write.elapsed() > OWN_JSON_WRITE && !self.has_pending_saves() =>
+            {
+                self.dispatch_sync(workspace, true, false, Vec::new());
+            }
+            Some(Err(wait)) => ctx.request_repaint_after(wait),
+            _ => {}
+        }
+    }
+
+    /// The image leaves the list at once so the next one can be deleted without waiting; it comes
+    /// back when the engine could not move it to the Recycle Bin.
+    fn delete_image(&mut self, image_path: String, next_path: Option<String>) {
+        let Some(project_path) = self.project_path().map(str::to_owned) else {
+            return;
+        };
+        let id = self.backend.run_write(
+            "delete_images",
+            json!({ "path": project_path, "image_paths": [&image_path] }),
+        );
+        self.textures.invalidate(&image_path);
+        self.project.images.retain(|img| img.path != image_path);
+        self.bump_project_revision();
+        if self.label.active_path == image_path
+            && let Some(next) = next_path
+        {
+            self.label.active_path = next;
+        }
+        self.label.selected_annotation_id = None;
+        self.label.gesture = None;
+        self.pending_jobs.insert(
+            id,
+            PendingJob::DeleteImages {
+                deleted_path: image_path,
+            },
+        );
+    }
+
+    fn reload_workspace(&mut self) {
+        if let Some(workspace) = self.workspace.clone() {
+            self.dispatch_load(workspace, Vec::new(), true);
+        }
+    }
+
+    fn dispatch_load(
+        &mut self,
+        workspace: Workspace,
+        then_sources: Vec<String>,
         preserve_active_image: bool,
     ) {
-        let job_id = self.backend.load_project(&path);
+        let job_id = self.backend.load_project(&workspace.project_path);
         self.pending_jobs.insert(
             job_id,
             PendingJob::LoadProject {
-                path,
-                then_import,
-                switch_to_label,
+                workspace,
+                then_sources,
                 preserve_active_image,
             },
         );
     }
 
-    fn request_save_project(&mut self, then_import: Option<Vec<String>>) {
-        let target = if let Some(existing) = self.project_path.clone() {
-            existing
-        } else {
-            let picked = rfd::FileDialog::new()
-                .set_title("Lưu dự án FrameForge")
-                .add_filter("Dự án FrameForge", &["ffproj"])
-                .set_file_name("du-an.ffproj")
-                .save_file();
-            let Some(mut p) = picked else {
-                return;
-            };
-            if p.extension().is_none() {
-                p.set_extension("ffproj");
-            }
-            p.to_string_lossy().into_owned()
-        };
-        if let Err(err) = validate_extension(Path::new(&target), "ffproj") {
-            self.error_message = Some(err);
-            return;
-        }
-        self.project.name = project_name_from_path(Path::new(&target));
-        self.status_text = "Đang lưu dự án".to_owned();
-        let job_id = self.backend.save_project(&target, self.project.clone());
-        self.pending_jobs.insert(
-            job_id,
-            PendingJob::SaveProject {
-                path: target,
-                then_import,
-            },
-        );
-    }
-
-    fn request_import_images(&mut self) {
-        let Some(folders) = rfd::FileDialog::new()
-            .set_title("Chọn thư mục ảnh để nhập")
-            .pick_folders()
-        else {
+    /// Media picked before any folder is open turns the folder it lies in into the workspace.
+    fn add_media_paths(&mut self, paths: Vec<String>) {
+        let Some(first) = paths.first() else {
             return;
         };
-        let input_paths: Vec<String> = folders
-            .into_iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        self.begin_import_paths(input_paths);
-    }
-
-    fn begin_import_paths(&mut self, input_paths: Vec<String>) {
-        if input_paths.is_empty() {
+        if self.workspace.is_some() {
+            self.dispatch_inspect_sources(paths);
             return;
         }
-        let path_bufs: Vec<PathBuf> = input_paths.iter().map(PathBuf::from).collect();
-        if let Err(err) = validate_path_limit(&path_bufs) {
-            self.error_message = Some(err);
-            return;
-        }
-
-        if let Some(proj_path) = self.project_path.clone() {
-            self.dispatch_import_dry_run(proj_path, input_paths);
-            return;
-        }
-
-        let is_empty_workspace = self.project.images.is_empty() && self.project.sources.is_empty();
-        if is_empty_workspace {
-            let first = Path::new(&input_paths[0]);
-            let base_folder = if first.is_dir() {
-                first
-            } else {
-                first.parent().unwrap_or(first)
-            };
-            let auto_proj = project_path_for_image_folder(base_folder);
-            let auto_str = auto_proj.to_string_lossy().into_owned();
-            if auto_proj.is_file() {
-                self.begin_open_project(auto_str, Some(input_paths));
-            } else {
-                self.dispatch_create_project(auto_str, Some(input_paths));
-            }
+        let first_path = Path::new(first);
+        let folder = if first_path.is_dir() {
+            first_path
         } else {
-            self.request_save_project(Some(input_paths));
-        }
-    }
-
-    fn dispatch_import_dry_run(&mut self, project_path: String, input_paths: Vec<String>) {
-        self.importing = true;
-        self.status_text = "Đang quét ảnh cần nhập".to_owned();
-        let job_id = self.backend.run_short(
-            "import_images",
-            json!({
-                "path": project_path,
-                "paths": input_paths,
-                "mark_reviewed": false,
-                "dry_run": true,
-            }),
-        );
-        self.pending_jobs.insert(
-            job_id,
-            PendingJob::ImportDryRun {
-                project_path,
-                input_paths,
-            },
-        );
-    }
-
-    fn dispatch_import_commit(
-        &mut self,
-        project_path: String,
-        input_paths: Vec<String>,
-        mark_reviewed: bool,
-    ) {
-        self.importing = true;
-        self.status_text = "Đang nhập ảnh vào dự án".to_owned();
-        let job_id = self.backend.run_write(
-            "import_images",
-            json!({
-                "path": project_path,
-                "paths": input_paths,
-                "mark_reviewed": mark_reviewed,
-                "dry_run": false,
-            }),
-        );
-        self.pending_jobs
-            .insert(job_id, PendingJob::ImportCommit { project_path });
+            first_path.parent().unwrap_or(first_path)
+        };
+        self.begin_open_workspace(folder.to_string_lossy().into_owned(), paths);
     }
 
     fn dispatch_predict_single(
@@ -869,7 +813,7 @@ impl FrameForgeApp {
     }
 
     fn dispatch_batch_inference(&mut self, checkpoint: String, confidence: f64, replace: bool) {
-        let Some(project_path) = self.project_path.clone() else {
+        let Some(project_path) = self.project_path().map(str::to_owned) else {
             return;
         };
         if replace {
@@ -894,8 +838,7 @@ impl FrameForgeApp {
             }),
         );
         self.active_inference_job = Some(job_id);
-        self.pending_jobs
-            .insert(job_id, PendingJob::AutoLabelBatch { project_path });
+        self.pending_jobs.insert(job_id, PendingJob::AutoLabelBatch);
     }
 
     fn handle_label_commands(&mut self, commands: Vec<LabelCommand>) {
@@ -913,7 +856,7 @@ impl FrameForgeApp {
                         img.status = status.clone();
                     }
                     self.bump_label_revision();
-                    if let Some(proj_path) = self.project_path.clone() {
+                    if let Some(proj_path) = self.project_path().map(str::to_owned) {
                         let job_id = self.backend.run_write(
                             "save_annotations",
                             json!({
@@ -932,7 +875,7 @@ impl FrameForgeApp {
                     class_names,
                     select_model_id,
                 } => {
-                    if let Some(proj_path) = self.project_path.clone() {
+                    if let Some(proj_path) = self.project_path().map(str::to_owned) {
                         let job_id = self.backend.run_write(
                             "set_project_classes",
                             json!({
@@ -950,7 +893,7 @@ impl FrameForgeApp {
                     } else {
                         self.label.applying_classes = false;
                         self.error_message =
-                            Some("Hãy lưu dự án trước khi khai báo lớp.".to_owned());
+                            Some("Hãy mở thư mục ảnh trước khi khai báo lớp.".to_owned());
                     }
                 }
                 LabelCommand::DeleteClass {
@@ -958,7 +901,7 @@ impl FrameForgeApp {
                     class_name,
                     box_count,
                 } => {
-                    self.active_modal = Some(ActiveModal::ConfirmDeleteClass {
+                    self.active_modal = Some(ActiveModal::DeleteClass {
                         class_id,
                         class_name,
                         box_count,
@@ -968,18 +911,23 @@ impl FrameForgeApp {
                     image_path,
                     box_count,
                     next_path,
+                    confirm,
                 } => {
-                    self.active_modal = Some(ActiveModal::ConfirmDeleteImage {
-                        image_path,
-                        box_count,
-                        next_path,
-                    });
+                    if confirm {
+                        self.active_modal = Some(ActiveModal::DeleteImage {
+                            image_path,
+                            box_count,
+                            next_path,
+                        });
+                    } else {
+                        self.delete_image(image_path, next_path);
+                    }
                 }
                 LabelCommand::BulkReviewImages {
                     image_paths,
                     empty_count,
                 } => {
-                    self.active_modal = Some(ActiveModal::ConfirmBulkReview {
+                    self.active_modal = Some(ActiveModal::BulkReview {
                         image_paths,
                         empty_count,
                     });
@@ -1016,7 +964,7 @@ impl FrameForgeApp {
                         .find(|m| m.run_id == run_id)
                         .map(RegisteredModel::short_label)
                         .unwrap_or_else(|| run_id.clone());
-                    self.active_modal = Some(ActiveModal::ConfirmDeleteModel { run_id, label });
+                    self.active_modal = Some(ActiveModal::DeleteModel { run_id, label });
                 }
                 LabelCommand::RefreshModels => {
                     self.refresh_models();
@@ -1029,7 +977,7 @@ impl FrameForgeApp {
                     human_boxes,
                 } => {
                     if human_boxes > 0 {
-                        self.active_modal = Some(ActiveModal::ConfirmResuggestImage {
+                        self.active_modal = Some(ActiveModal::ResuggestImage {
                             checkpoint,
                             image_path,
                             fingerprint,
@@ -1052,7 +1000,7 @@ impl FrameForgeApp {
                     count,
                 } => {
                     if replace {
-                        self.active_modal = Some(ActiveModal::ConfirmResuggestBatch {
+                        self.active_modal = Some(ActiveModal::ResuggestBatch {
                             checkpoint,
                             confidence,
                             count,
@@ -1075,7 +1023,7 @@ impl FrameForgeApp {
                     action,
                     fingerprint,
                 } => {
-                    if let Some(proj_path) = self.project_path.clone() {
+                    if let Some(proj_path) = self.project_path().map(str::to_owned) {
                         let job_id = self.backend.run_write(
                             "review_ai_negative_candidate",
                             json!({
@@ -1094,12 +1042,10 @@ impl FrameForgeApp {
                         );
                     }
                 }
-                LabelCommand::ImportImages => {
-                    self.request_import_images();
-                }
+                LabelCommand::OpenFolder => self.request_open_folder(None),
                 LabelCommand::ActiveImageChanged(path) => {
-                    if let Some(proj_path) = self.project_path.clone() {
-                        self.prefs.set_last_image(&proj_path, &path);
+                    if let Some(folder) = self.folder().map(str::to_owned) {
+                        self.prefs.set_last_image(&folder, &path);
                         self.schedule_prefs_save();
                     }
                 }
@@ -1115,8 +1061,7 @@ impl FrameForgeApp {
         let id = self
             .backend
             .run_short("inspect_sources", json!({ "paths": input_paths }));
-        self.pending_jobs
-            .insert(id, PendingJob::InspectSources { input_paths });
+        self.pending_jobs.insert(id, PendingJob::InspectSources);
     }
 
     fn add_media_sources(&mut self, sources: Vec<MediaSource>) {
@@ -1134,9 +1079,8 @@ impl FrameForgeApp {
             }
         }
         if added_count > 0 {
-            self.dirty = true;
             self.bump_project_revision();
-            self.schedule_session_save();
+            self.schedule_settings_save();
             self.status_text = format!("Đã thêm {} nguồn media", format_vi_count(added_count));
         }
     }
@@ -1166,18 +1110,13 @@ impl FrameForgeApp {
 
     fn allowed_open_roots(&self) -> Vec<PathBuf> {
         let mut roots = Vec::new();
-        if let Some(pp) = self.project_path.as_deref()
-            && let Some(parent) = Path::new(pp).parent()
-        {
-            roots.push(parent.to_path_buf());
+        if let Some(folder) = self.folder() {
+            roots.push(PathBuf::from(folder));
         }
         if !self.extract.output_directory.trim().is_empty() {
             roots.push(PathBuf::from(&self.extract.output_directory));
         }
-        if let Some(def) = self
-            .extract
-            .default_output_dir(self.project_path.as_deref())
-        {
+        if let Some(def) = self.extract.default_output_dir(self.folder()) {
             roots.push(PathBuf::from(def));
         }
         if !self.dataset.output_directory.trim().is_empty() {
@@ -1204,10 +1143,10 @@ impl FrameForgeApp {
                     {
                         let s = dir.to_string_lossy().into_owned();
                         self.dataset.output_directory = s.clone();
-                        if let Some(pp) = self.project_path.as_deref() {
+                        if let Some(folder) = self.workspace.as_ref().map(|w| &w.folder) {
                             self.prefs
                                 .export_dir_by_project
-                                .insert(pp.to_lowercase(), s);
+                                .insert(folder.to_lowercase(), s);
                             self.save_prefs();
                         }
                     }
@@ -1227,10 +1166,10 @@ impl FrameForgeApp {
                             };
                             let s = dir.to_string_lossy().into_owned();
                             self.dataset.output_directory = s.clone();
-                            if let Some(pp) = self.project_path.as_deref() {
+                            if let Some(folder) = self.workspace.as_ref().map(|w| &w.folder) {
                                 self.prefs
                                     .export_dir_by_project
-                                    .insert(pp.to_lowercase(), s.clone());
+                                    .insert(folder.to_lowercase(), s.clone());
                                 self.save_prefs();
                             }
                             s
@@ -1257,8 +1196,7 @@ impl FrameForgeApp {
                     self.label.search_query.clear();
                     self.active_tab = ActiveTab::Label;
                 }
-                DatasetCommand::SaveProject => self.request_save_project(None),
-                DatasetCommand::ImportImages => self.request_import_images(),
+                DatasetCommand::OpenFolder => self.request_open_folder(None),
                 DatasetCommand::GoExtract => self.active_tab = ActiveTab::Extract,
             }
         }
@@ -1283,7 +1221,7 @@ impl FrameForgeApp {
                             .into_iter()
                             .map(|p| p.to_string_lossy().into_owned())
                             .collect();
-                        self.dispatch_inspect_sources(paths);
+                        self.add_media_paths(paths);
                     }
                 }
                 ExtractCommand::AddMediaFolder => {
@@ -1295,7 +1233,7 @@ impl FrameForgeApp {
                             .into_iter()
                             .map(|p| p.to_string_lossy().into_owned())
                             .collect();
-                        self.dispatch_inspect_sources(paths);
+                        self.add_media_paths(paths);
                     }
                 }
                 ExtractCommand::RemoveSource(path) => {
@@ -1308,9 +1246,8 @@ impl FrameForgeApp {
                         self.extract.playing = false;
                         self.preview_loader.clear();
                     }
-                    self.dirty = true;
                     self.bump_project_revision();
-                    self.schedule_session_save();
+                    self.schedule_settings_save();
                 }
                 ExtractCommand::ChooseOutputDir => {
                     if let Some(dir) = rfd::FileDialog::new()
@@ -1344,7 +1281,7 @@ impl FrameForgeApp {
                         }
                     };
                     if options.existing_file_behavior == "overwrite" {
-                        self.active_modal = Some(ActiveModal::ConfirmOverwriteExtract {
+                        self.active_modal = Some(ActiveModal::OverwriteExtract {
                             source_paths,
                             output_dir: destination,
                             options,
@@ -1361,8 +1298,7 @@ impl FrameForgeApp {
                 }
                 ExtractCommand::OptionsChanged(opts) => {
                     self.project.settings = opts.to_json_value();
-                    self.dirty = true;
-                    self.schedule_session_save();
+                    self.schedule_settings_save();
                 }
                 ExtractCommand::OpenImageInLabel(path) => {
                     self.label.image_filter = crate::ui::label::filters::ImageFilter::All;
@@ -1370,8 +1306,8 @@ impl FrameForgeApp {
                     self.label.active_path = path.clone();
                     self.label.selected_annotation_id = None;
                     self.active_tab = ActiveTab::Label;
-                    if let Some(pp) = self.project_path.clone() {
-                        self.prefs.set_last_image(&pp, &path);
+                    if let Some(folder) = self.folder().map(str::to_owned) {
+                        self.prefs.set_last_image(&folder, &path);
                         self.save_prefs();
                     }
                 }
@@ -1404,7 +1340,7 @@ impl FrameForgeApp {
                     painter.text(
                         inset.center(),
                         Align2::CENTER_CENTER,
-                        "Thả tệp .ffproj để mở hoặc thư mục ảnh để nhập",
+                        "Thả thư mục ảnh để mở hoặc video để trích",
                         egui::FontId::new(16.0, theme::font_semibold()),
                         TEXT,
                     );
@@ -1422,23 +1358,26 @@ impl FrameForgeApp {
         if dropped.is_empty() {
             return;
         }
-        if let Some(proj) = dropped.iter().find(|p| {
+        // On the extract tab a folder dropped into an open workspace is more media to cut.
+        let as_media = self.active_tab == ActiveTab::Extract && self.workspace.is_some();
+        let is_project = |p: &PathBuf| {
             p.extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("ffproj"))
-        }) {
-            self.request_open_project(Some(proj.to_string_lossy().into_owned()));
+        };
+        let folder = dropped
+            .iter()
+            .find(|p| is_project(p) || (!as_media && p.is_dir()));
+        if let Some(folder) = folder {
+            self.request_open_folder(Some(folder.to_string_lossy().into_owned()));
             return;
         }
-        let paths: Vec<String> = dropped
-            .into_iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        if self.active_tab == ActiveTab::Extract {
-            self.dispatch_inspect_sources(paths);
-        } else {
-            self.begin_import_paths(paths);
-        }
+        self.add_media_paths(
+            dropped
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        );
     }
 
     fn poll_backend_events(&mut self) {
@@ -1478,16 +1417,14 @@ impl FrameForgeApp {
                 }
                 BackendEvent::ProjectLoaded { job_id, result } => {
                     if let Some(PendingJob::LoadProject {
-                        path,
-                        then_import,
-                        switch_to_label,
+                        workspace,
+                        then_sources,
                         preserve_active_image,
                     }) = self.pending_jobs.remove(&job_id)
                     {
                         self.apply_loaded_project(
-                            path,
-                            then_import,
-                            switch_to_label,
+                            workspace,
+                            then_sources,
                             preserve_active_image,
                             result,
                         );
@@ -1514,13 +1451,16 @@ impl FrameForgeApp {
                                     gpu_ready: self.gpu_ready,
                                     gpu_error: self.gpu_error.clone(),
                                 };
-                                if !self.opening_project && !self.importing {
+                                if !self.opening_project {
                                     self.status_text = "Sẵn sàng".to_owned();
                                 }
-                                if !self.session_loaded && !self.user_interacted_project {
-                                    self.session_loaded = true;
-                                    let sid = self.backend.run_short("load_session", json!({}));
-                                    self.pending_jobs.insert(sid, PendingJob::LoadSession);
+                                if !self.restore_checked {
+                                    self.restore_checked = true;
+                                    if let Some(last) = self.prefs.recent_folders.first().cloned()
+                                        && Path::new(&last).is_dir()
+                                    {
+                                        self.begin_open_workspace(last, Vec::new());
+                                    }
                                 }
                             }
                             Ok(_) => {
@@ -1558,76 +1498,155 @@ impl FrameForgeApp {
 
     fn apply_loaded_project(
         &mut self,
-        path: String,
-        then_import: Option<Vec<String>>,
-        switch_to_label: bool,
+        workspace: Workspace,
+        then_sources: Vec<String>,
         preserve_active_image: bool,
         result: Result<Box<ProjectState>, String>,
     ) {
-        self.opening_project = false;
+        if !preserve_active_image {
+            self.opening_project = false;
+        }
         let mut loaded = match result {
             Ok(loaded) => *loaded,
             Err(err) => {
-                if !Path::new(&path).is_file() {
-                    self.prefs.forget_project(&path);
-                    self.save_prefs();
-                }
                 self.error_message = Some(err);
-                self.status_text = "Không đọc được dự án".to_owned();
+                self.status_text = "Không đọc được thư mục".to_owned();
                 return;
             }
         };
-        let count = loaded.images.len();
         let same_project = self
-            .project_path
-            .as_deref()
-            .is_some_and(|p| p.eq_ignore_ascii_case(&path));
+            .folder()
+            .is_some_and(|f| f.eq_ignore_ascii_case(&workspace.folder));
+        if preserve_active_image && !same_project {
+            // Another folder was opened while this reload was queued.
+            return;
+        }
+        let count = loaded.images.len();
         if same_project {
             self.keep_unsaved_labels(&mut loaded);
         }
+        loaded.name = folder_name(&workspace.folder);
+        if self.settings_save_due.is_some() && same_project {
+            loaded.settings = self.project.settings.clone();
+        }
+        let known_sources: HashSet<String> = if preserve_active_image {
+            self.project
+                .sources
+                .iter()
+                .map(|s| s.path.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
         self.project = loaded;
-        self.project_path = Some(path.clone());
-        self.dirty = false;
+        self.workspace = Some(workspace.clone());
         self.bump_project_revision();
 
-        if !preserve_active_image || !same_project {
-            self.textures.clear();
-            self.preview_loader.clear();
-            self.thumbs.clear();
-            self.extract.sync_from_project(&self.project);
-            self.extract.output_directory.clear();
-            self.extract.progress = None;
-            let saved_export = self
-                .prefs
-                .export_dir_by_project
-                .get(&path.to_lowercase())
-                .map(String::as_str);
-            self.dataset.reset_for_project(saved_export);
-            let saved_last = self.prefs.last_image(&path).map(str::to_owned);
-            self.label
-                .reset_for_new_project(saved_last.as_deref(), &self.project);
+        if preserve_active_image {
+            for source in &self.project.sources {
+                if source.kind == "video" && !known_sources.contains(&source.path) {
+                    self.extract.selected_paths.insert(source.path.clone());
+                }
+            }
+            let current: HashSet<&str> = self
+                .project
+                .sources
+                .iter()
+                .map(|s| s.path.as_str())
+                .collect();
+            self.extract
+                .selected_paths
+                .retain(|p| current.contains(p.as_str()));
+            return;
         }
 
+        self.textures.clear();
+        self.preview_loader.clear();
+        self.thumbs.clear();
+        self.extract
+            .sync_from_project(&self.project, &workspace.folder);
+        self.extract.output_directory.clear();
+        self.extract.progress = None;
+        let saved_export = self
+            .prefs
+            .export_dir_by_project
+            .get(&workspace.folder.to_lowercase())
+            .map(String::as_str);
+        self.dataset.reset_for_project(saved_export);
+        let saved_last = self.prefs.last_image(&workspace.folder).map(str::to_owned);
+        self.label
+            .reset_for_new_project(saved_last.as_deref(), &self.project);
         if self.bench.is_none() {
-            self.prefs.remember_project(&path);
+            self.prefs.remember_folder(&workspace.folder);
             self.save_prefs();
-            self.schedule_session_save();
-        }
-        if switch_to_label {
-            self.active_tab = ActiveTab::Label;
         }
         self.status_text = format!(
             "Đã mở {} · {} ảnh",
             self.project.name,
             format_vi_count(count)
         );
-        if let Some(inputs) = then_import {
-            self.dispatch_import_dry_run(path, inputs);
+        if !then_sources.is_empty() {
+            self.dispatch_inspect_sources(then_sources);
         }
     }
 
-    /// A reload must not undo label edits whose save is still queued or failed and can be retried.
+    fn apply_sync(
+        &mut self,
+        workspace: Workspace,
+        opening: bool,
+        then_sources: Vec<String>,
+        result: Result<Value, String>,
+    ) {
+        let data = match result {
+            Ok(data) => data,
+            Err(err) => {
+                if opening {
+                    self.opening_project = false;
+                    if let Some(current) = self.folder().map(str::to_owned) {
+                        self.watch_folder(&current);
+                    }
+                }
+                self.error_message = Some(err);
+                self.status_text = "Không đọc được thư mục".to_owned();
+                return;
+            }
+        };
+        let count = |key: &str| data.get(key).and_then(Value::as_u64).unwrap_or(0) as usize;
+        if count("error_count") > 0 && self.sync_retries < MAX_SYNC_RETRIES {
+            self.sync_retries += 1;
+            self.sync_retry_due = Some(Instant::now() + SYNC_RETRY_DELAY);
+        }
+        if opening {
+            self.dispatch_load(workspace, then_sources, false);
+            return;
+        }
+        if data.get("changed").and_then(Value::as_bool) != Some(true) {
+            return;
+        }
+        let parts: Vec<String> = [
+            ("added_images", "Thêm", "ảnh"),
+            ("removed_images", "Bỏ", "ảnh"),
+            ("relocated_images", "Chuyển", "ảnh"),
+            ("updated_labels", "Đọc lại", "nhãn"),
+        ]
+        .into_iter()
+        .filter(|(key, _, _)| count(key) > 0)
+        .map(|(key, verb, unit)| format!("{verb} {} {unit}", format_vi_count(count(key))))
+        .collect();
+        if !parts.is_empty() {
+            self.status_text = parts.join(" · ");
+        }
+        self.dispatch_load(workspace, then_sources, true);
+    }
+
+    /// A reload must not undo label edits whose save is still queued or failed and can be retried,
+    /// nor bring back images whose deletion is still queued.
     fn keep_unsaved_labels(&self, loaded: &mut ProjectState) {
+        for job in self.pending_jobs.values() {
+            if let PendingJob::DeleteImages { deleted_path } = job {
+                loaded.images.retain(|img| img.path != *deleted_path);
+            }
+        }
         let mut unsaved: HashSet<&str> = self
             .pending_jobs
             .values()
@@ -1681,212 +1700,60 @@ impl FrameForgeApp {
         pending: PendingJob,
         result: Result<Value, String>,
     ) {
+        self.last_own_write = Instant::now();
         match pending {
-            PendingJob::CreateProject { path, then_import } => match result {
-                Ok(_) => {
-                    self.textures.clear();
-                    self.preview_loader.clear();
-                    self.thumbs.clear();
-                    self.project = ProjectState {
-                        name: project_name_from_path(Path::new(&path)),
-                        ..Default::default()
-                    };
-                    self.project_path = Some(path.clone());
-                    self.dirty = false;
-                    self.bump_project_revision();
-                    self.extract.sync_from_project(&self.project);
-                    self.extract.output_directory.clear();
-                    self.extract.progress = None;
-                    self.dataset.reset_for_project(None);
-                    self.label.reset_for_new_project(None, &self.project);
-                    self.prefs.remember_project(&path);
-                    self.save_prefs();
-                    self.schedule_session_save();
-                    self.status_text = format!("Đã tạo dự án {}", self.project.name);
-                    if let Some(inputs) = then_import {
-                        self.dispatch_import_dry_run(path, inputs);
-                    }
-                }
-                Err(err) => {
-                    self.error_message = Some(err);
-                    self.status_text = "Tạo dự án thất bại".to_owned();
-                }
-            },
-            PendingJob::RelocateBeforeOpen { path, then_import } => match result {
+            PendingJob::OpenWorkspace {
+                requested,
+                then_sources,
+            } => match result {
                 Ok(data) => {
-                    let still_missing = data
-                        .get("still_missing_count")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0) as usize;
-                    let relocated = data
-                        .get("relocated_count")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0) as usize;
-                    if relocated > 0 {
-                        self.status_text = format!(
-                            "Đã cập nhật đường dẫn cho {} ảnh",
-                            format_vi_count(relocated)
-                        );
-                    }
-                    if still_missing > 0 && self.bench.is_none() && self.screenshot_out.is_none() {
-                        self.opening_project = false;
-                        self.active_modal = Some(ActiveModal::MissingImages {
-                            project_path: path,
-                            still_missing,
-                            then_import,
-                        });
-                    } else {
-                        self.dispatch_load_project(path, then_import, false, false);
-                    }
+                    let text = |key: &str| {
+                        data.get(key)
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned()
+                    };
+                    let workspace = Workspace {
+                        folder: text("folder"),
+                        project_path: text("project_path"),
+                    };
+                    self.sync_retries = 0;
+                    self.sync_retry_due = None;
+                    // Watch before listing, so nothing added in between is missed.
+                    self.watch_folder(&workspace.folder);
+                    self.dispatch_sync(workspace, true, true, then_sources);
                 }
                 Err(err) => {
                     self.opening_project = false;
-                    if !Path::new(&path).is_file() {
-                        self.prefs.forget_project(&path);
+                    if !Path::new(&requested).exists() {
+                        self.prefs.forget_folder(&requested);
                         self.save_prefs();
                     }
                     self.error_message = Some(err);
-                    self.status_text = "Không mở được dự án".to_owned();
+                    self.status_text = "Không mở được thư mục".to_owned();
                 }
             },
+            PendingJob::SyncWorkspace {
+                workspace,
+                opening,
+                then_sources,
+            } => self.apply_sync(workspace, opening, then_sources, result),
             // Delivered as `BackendEvent::ProjectLoaded`.
             PendingJob::LoadProject { .. } => {}
-            PendingJob::SaveProject { path, then_import } => match result {
+            PendingJob::SaveProject => match result {
                 Ok(_) => {
-                    self.project_path = Some(path.clone());
-                    self.dirty = false;
-                    self.saved_notice_until = Some(Instant::now() + Duration::from_millis(2500));
-                    self.prefs.remember_project(&path);
-                    self.save_prefs();
-                    self.schedule_session_save();
-                    self.status_text = "Đã lưu".to_owned();
-                    if let Some(inputs) = then_import {
-                        self.dispatch_import_dry_run(path, inputs);
+                    if let Some(workspace) = self.workspace.clone() {
+                        self.dispatch_sync(workspace, false, false, Vec::new());
                     }
                 }
-                Err(err) => {
-                    self.error_message = Some(err);
-                    self.status_text = "Lưu dự án thất bại".to_owned();
-                }
+                Err(err) => self.error_message = Some(err),
             },
-            PendingJob::ImportDryRun {
-                project_path,
-                input_paths,
-            } => match result
-                .and_then(|data| serde_json::from_value(data).map_err(|err| err.to_string()))
-            {
-                Ok(ImportDryRun {
-                    found_images,
-                    new_images,
-                    json_images,
-                }) => {
-                    if new_images == 0 {
-                        self.importing = false;
-                        self.status_text = if found_images == 0 {
-                            "Không tìm thấy ảnh hợp lệ trong thư mục đã chọn".to_owned()
-                        } else {
-                            "Tất cả ảnh trong thư mục đã có trong dự án".to_owned()
-                        };
-                    } else if json_images > 0 {
-                        self.importing = false;
-                        self.active_modal = Some(ActiveModal::ImportJsonReview {
-                            project_path,
-                            input_paths,
-                            found_images: new_images,
-                            json_images,
-                        });
-                    } else {
-                        self.dispatch_import_commit(project_path, input_paths, false);
-                    }
+            PendingJob::SaveSettings => match result {
+                Ok(_) => {
+                    self.saved_notice_until = Some(Instant::now() + Duration::from_millis(1500));
                 }
-                Err(err) => {
-                    self.importing = false;
-                    self.error_message = Some(err);
-                    self.status_text = "Quét ảnh thất bại".to_owned();
-                }
+                Err(err) => self.error_message = Some(err),
             },
-            PendingJob::ImportCommit { project_path } => {
-                self.importing = false;
-                match result {
-                    Ok(data) => {
-                        let imported = data
-                            .get("imported_images")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0) as usize;
-                        let labeled = data
-                            .get("labeled_images")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0) as usize;
-                        self.status_text = format!(
-                            "Đã nhập {} ảnh ({} có nhãn)",
-                            format_vi_count(imported),
-                            format_vi_count(labeled)
-                        );
-                        self.dispatch_load_project(project_path, None, true, false);
-                    }
-                    Err(err) => {
-                        self.error_message = Some(err);
-                        self.status_text = "Nhập ảnh thất bại".to_owned();
-                    }
-                }
-            }
-            PendingJob::LoadSession => {
-                if self.user_interacted_project {
-                    return;
-                }
-                if let Ok(val) = result
-                    && let Ok(snap) = serde_json::from_value::<SessionSnapshot>(val)
-                    && snap.available
-                {
-                    let light = snap
-                        .session
-                        .as_ref()
-                        .and_then(|s| s.get("light"))
-                        .and_then(Value::as_bool)
-                        == Some(true);
-                    let orig_path = snap
-                        .session
-                        .as_ref()
-                        .and_then(|s| s.get("project_path"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-
-                    if light
-                        && snap.original_project_exists
-                        && let Some(pp) = orig_path
-                    {
-                        self.begin_open_project(pp, None);
-                    } else if let Some(proj) = snap.project {
-                        self.project = proj;
-                        self.bump_project_revision();
-                        let saved_last = orig_path
-                            .as_deref()
-                            .and_then(|p| self.prefs.last_image(p))
-                            .map(str::to_owned);
-                        self.label
-                            .reset_for_new_project(saved_last.as_deref(), &self.project);
-                        if snap.original_project_exists
-                            && snap.original_project_unchanged
-                            && let Some(pp) = orig_path
-                        {
-                            self.project_path = Some(pp);
-                            self.dirty = false;
-                        } else {
-                            self.project_path = None;
-                            self.dirty =
-                                !self.project.images.is_empty() || !self.project.sources.is_empty();
-                        }
-                        self.status_text = format!(
-                            "Đã khôi phục phiên · {} ảnh",
-                            format_vi_count(self.project.images.len())
-                        );
-                    }
-                }
-            }
-            PendingJob::SaveSession => {
-                let _ = result;
-            }
             PendingJob::SaveAnnotations { image_path, status } => {
                 // A newer edit of this image is still being saved: this response is older than what
                 // the user sees, so applying it would drop the boxes drawn since.
@@ -1927,14 +1794,12 @@ impl FrameForgeApp {
                         if let Some(mid) = select_model_id {
                             self.label.selected_model_id = mid;
                             self.label.inference_message = Some(format!(
-                                "Dự án dùng class của model: {}",
+                                "Dùng class của model: {}",
                                 self.project.class_names.join(", ")
                             ));
                         }
-                        if data.get("images").is_some()
-                            && let Some(pp) = self.project_path.clone()
-                        {
-                            self.dispatch_load_project(pp, None, false, true);
+                        if data.get("images").is_some() {
+                            self.reload_workspace();
                         } else {
                             self.bump_project_revision();
                         }
@@ -1945,7 +1810,7 @@ impl FrameForgeApp {
                     }
                 }
             }
-            PendingJob::DeleteClass { project_path } => {
+            PendingJob::DeleteClass => {
                 self.label.applying_classes = false;
                 match result {
                     Ok(data) => {
@@ -1969,7 +1834,7 @@ impl FrameForgeApp {
                         } else {
                             format!("Đã xóa lớp {deleted_name}")
                         };
-                        self.dispatch_load_project(project_path, None, false, true);
+                        self.reload_workspace();
                     }
                     Err(err) => {
                         self.label.class_error = Some(err.clone());
@@ -1977,23 +1842,15 @@ impl FrameForgeApp {
                     }
                 }
             }
-            PendingJob::DeleteImages {
-                deleted_path,
-                next_path,
-            } => match result {
+            PendingJob::DeleteImages { deleted_path } => match result {
                 Ok(_) => {
-                    self.textures.invalidate(&deleted_path);
                     self.label.history.delete_for_path(&deleted_path);
-                    self.project.images.retain(|img| img.path != deleted_path);
-                    self.bump_project_revision();
-                    if let Some(next) = next_path {
-                        self.label.active_path = next;
-                    }
-                    self.label.selected_annotation_id = None;
+                    self.label.save_states.remove(&deleted_path);
                     self.status_text = "Đã chuyển ảnh vào Thùng rác".to_owned();
                 }
                 Err(err) => {
                     self.error_message = Some(err);
+                    self.reload_workspace();
                 }
             },
             PendingJob::BulkReviewImages => {
@@ -2001,9 +1858,7 @@ impl FrameForgeApp {
                 match result {
                     Ok(data) => {
                         self.label.bulk_review_message = Some(bulk_review_summary(&data));
-                        if let Some(pp) = self.project_path.clone() {
-                            self.dispatch_load_project(pp, None, false, true);
-                        }
+                        self.reload_workspace();
                     }
                     Err(err) => {
                         self.label.bulk_review_message = Some(err);
@@ -2058,9 +1913,9 @@ impl FrameForgeApp {
                             self.label.inference_message =
                                 Some(format!("Đã nhập {model_label} · sẵn sàng gợi ý box"));
                         } else if !self.project.has_any_labels_or_candidates()
-                            && self.project_path.is_some()
+                            && self.workspace.is_some()
                         {
-                            self.active_modal = Some(ActiveModal::ConfirmAdoptModelClasses {
+                            self.active_modal = Some(ActiveModal::AdoptModelClasses {
                                 run_id,
                                 model_label,
                                 model_classes: class_names,
@@ -2116,7 +1971,7 @@ impl FrameForgeApp {
                             .get("skipped_large_objects")
                             .and_then(Value::as_i64)
                             .unwrap_or(0);
-                        if let Some(proj_path) = self.project_path.clone() {
+                        if let Some(proj_path) = self.project_path().map(str::to_owned) {
                             let sid = self.backend.run_write(
                                 "save_ai_suggestions",
                                 json!({
@@ -2181,16 +2036,14 @@ impl FrameForgeApp {
                                 base
                             });
                         }
-                        if let Some(pp) = self.project_path.clone() {
-                            self.dispatch_load_project(pp, None, false, true);
-                        }
+                        self.reload_workspace();
                     }
                     Err(err) => {
                         self.label.inference_error = Some(err);
                     }
                 }
             }
-            PendingJob::AutoLabelBatch { project_path } => {
+            PendingJob::AutoLabelBatch => {
                 if self.active_inference_job == Some(job_id) {
                     self.active_inference_job = None;
                 }
@@ -2222,7 +2075,7 @@ impl FrameForgeApp {
                         self.label.inference_message = Some(format!(
                             "{prefix}: {processed} ảnh · {with_det} có box · {neg} không phát hiện"
                         ));
-                        self.dispatch_load_project(project_path, None, false, true);
+                        self.reload_workspace();
                     }
                     Err(err) => {
                         self.label.inference_error = Some(err);
@@ -2241,10 +2094,10 @@ impl FrameForgeApp {
                         } else {
                             "Đã loại candidate âm tính.".to_owned()
                         });
-                        if self.project_path.as_deref() == Some(project_path.as_str())
+                        if self.project_path() == Some(project_path.as_str())
                             && !self.apply_candidate_review(&data)
                         {
-                            self.dispatch_load_project(project_path, None, false, true);
+                            self.reload_workspace();
                         }
                     }
                     Err(err) => {
@@ -2252,7 +2105,7 @@ impl FrameForgeApp {
                     }
                 }
             }
-            PendingJob::InspectSources { input_paths } => match result {
+            PendingJob::InspectSources => match result {
                 Ok(data) => {
                     let sources: Vec<MediaSource> = data
                         .get("sources")
@@ -2276,11 +2129,6 @@ impl FrameForgeApp {
                                 "Không tìm thấy video hoặc ảnh hợp lệ.".to_owned()
                             }));
                         self.status_text = "Không có nguồn hợp lệ".to_owned();
-                    } else if sources.iter().all(|s| s.kind == "image") {
-                        self.active_modal = Some(ActiveModal::ConfirmImportImagesOrSources {
-                            input_paths,
-                            sources,
-                        });
                     } else {
                         self.add_media_sources(sources);
                         if unsupported > 0 || first_err.is_some() {
@@ -2370,9 +2218,11 @@ impl FrameForgeApp {
                             }
                         }
 
-                        self.dirty = true;
                         self.bump_project_revision();
-                        self.schedule_session_save();
+                        if let Some(path) = self.project_path().map(str::to_owned) {
+                            let id = self.backend.save_project(&path, self.project.clone());
+                            self.pending_jobs.insert(id, PendingJob::SaveProject);
+                        }
 
                         let exported = data
                             .get("exported_images")
@@ -2450,150 +2300,43 @@ impl FrameForgeApp {
         };
         let mut open = true;
         match modal {
-            ActiveModal::ConfirmNew => {
+            ActiveModal::Open(target) => {
                 match confirm_modal(
                     ctx,
                     &mut open,
-                    "Tạo dự án mới",
-                    "Thay đổi chưa lưu hoặc tác vụ đang chạy sẽ bị hủy.",
-                    "Tạo mới",
+                    "Mở thư mục khác",
+                    "Tác vụ đang chạy sẽ bị hủy.",
+                    "Mở thư mục",
                     "Hủy",
                     true,
                 ) {
                     Some(true) => {
                         self.backend.cancel_all_workers();
-                        self.pick_and_create_project(None);
+                        self.open_folder_or_dialog(target);
                     }
                     Some(false) => {}
-                    None => self.active_modal = Some(ActiveModal::ConfirmNew),
+                    None => self.active_modal = Some(ActiveModal::Open(target)),
                 }
             }
-            ActiveModal::ConfirmOpen(target) => {
-                match confirm_modal(
-                    ctx,
-                    &mut open,
-                    "Mở dự án khác",
-                    "Thay đổi chưa lưu hoặc tác vụ đang chạy sẽ bị hủy.",
-                    "Mở dự án",
-                    "Hủy",
-                    true,
-                ) {
-                    Some(true) => {
-                        self.backend.cancel_all_workers();
-                        self.open_project_or_dialog(target);
-                    }
-                    Some(false) => {}
-                    None => self.active_modal = Some(ActiveModal::ConfirmOpen(target)),
-                }
-            }
-            ActiveModal::ConfirmClose => {
+            ActiveModal::Close => {
                 match confirm_modal(
                     ctx,
                     &mut open,
                     "Thoát FrameForge",
-                    "Dự án còn thay đổi chưa lưu hoặc tác vụ đang chạy.",
+                    "Tác vụ đang chạy sẽ bị hủy.",
                     "Thoát",
                     "Ở lại",
                     true,
                 ) {
                     Some(true) => {
                         self.backend.cancel_all_workers();
-                        self.save_prefs();
-                        self.allow_close = true;
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                        self.begin_close();
                     }
                     Some(false) => {}
-                    None => self.active_modal = Some(ActiveModal::ConfirmClose),
+                    None => self.active_modal = Some(ActiveModal::Close),
                 }
             }
-            ActiveModal::MissingImages {
-                project_path,
-                still_missing,
-                then_import,
-            } => {
-                let body = format!(
-                    "Còn {} ảnh chưa tìm thấy ở vị trí cũ. Chọn thư mục mới để tự cập nhật đường dẫn?",
-                    format_vi_count(still_missing)
-                );
-                match confirm_modal(
-                    ctx,
-                    &mut open,
-                    "Ảnh bị di chuyển",
-                    &body,
-                    "Chọn thư mục",
-                    "Mở luôn",
-                    false,
-                ) {
-                    Some(true) => {
-                        if let Some(folder) = rfd::FileDialog::new()
-                            .set_title("Chọn thư mục chứa ảnh đã di chuyển")
-                            .pick_folder()
-                        {
-                            self.opening_project = true;
-                            let job_id = self.backend.run_write(
-                                "relocate_images",
-                                json!({
-                                    "path": project_path,
-                                    "root": folder.to_string_lossy(),
-                                }),
-                            );
-                            self.pending_jobs.insert(
-                                job_id,
-                                PendingJob::RelocateBeforeOpen {
-                                    path: project_path,
-                                    then_import,
-                                },
-                            );
-                        } else {
-                            self.dispatch_load_project(project_path, then_import, false, false);
-                        }
-                    }
-                    Some(false) => {
-                        self.dispatch_load_project(project_path, then_import, false, false);
-                    }
-                    None => {
-                        self.active_modal = Some(ActiveModal::MissingImages {
-                            project_path,
-                            still_missing,
-                            then_import,
-                        });
-                    }
-                }
-            }
-            ActiveModal::ImportJsonReview {
-                project_path,
-                input_paths,
-                found_images,
-                json_images,
-            } => {
-                let body = format!(
-                    "Tìm thấy {} ảnh mới, trong đó {} ảnh có nhãn JSON cạnh tệp. Đánh dấu các ảnh có JSON là Đã review?",
-                    format_vi_count(found_images),
-                    format_vi_count(json_images)
-                );
-                match confirm_modal(
-                    ctx,
-                    &mut open,
-                    "Nhập ảnh có nhãn JSON",
-                    &body,
-                    "Đã review",
-                    "Chưa review",
-                    false,
-                ) {
-                    Some(mark_reviewed) => {
-                        self.dispatch_import_commit(project_path, input_paths, mark_reviewed);
-                    }
-                    None => {
-                        self.active_modal = Some(ActiveModal::ImportJsonReview {
-                            project_path,
-                            input_paths,
-                            found_images,
-                            json_images,
-                        });
-                    }
-                }
-            }
-            ActiveModal::ConfirmDeleteImage {
+            ActiveModal::DeleteImage {
                 image_path,
                 box_count,
                 next_path,
@@ -2614,27 +2357,10 @@ impl FrameForgeApp {
                     "Hủy",
                     true,
                 ) {
-                    Some(true) => {
-                        if let Some(proj_path) = self.project_path.clone() {
-                            let id = self.backend.run_write(
-                                "delete_images",
-                                json!({
-                                    "path": proj_path,
-                                    "image_paths": [image_path],
-                                }),
-                            );
-                            self.pending_jobs.insert(
-                                id,
-                                PendingJob::DeleteImages {
-                                    deleted_path: image_path,
-                                    next_path,
-                                },
-                            );
-                        }
-                    }
+                    Some(true) => self.delete_image(image_path, next_path),
                     Some(false) => {}
                     None => {
-                        self.active_modal = Some(ActiveModal::ConfirmDeleteImage {
+                        self.active_modal = Some(ActiveModal::DeleteImage {
                             image_path,
                             box_count,
                             next_path,
@@ -2642,7 +2368,7 @@ impl FrameForgeApp {
                     }
                 }
             }
-            ActiveModal::ConfirmBulkReview {
+            ActiveModal::BulkReview {
                 image_paths,
                 empty_count,
             } => {
@@ -2666,7 +2392,7 @@ impl FrameForgeApp {
                     false,
                 ) {
                     Some(true) => {
-                        if let Some(proj_path) = self.project_path.clone() {
+                        if let Some(proj_path) = self.project_path().map(str::to_owned) {
                             self.label.bulk_reviewing = true;
                             self.label.bulk_review_message = None;
                             let id = self.backend.run_write(
@@ -2681,14 +2407,14 @@ impl FrameForgeApp {
                     }
                     Some(false) => {}
                     None => {
-                        self.active_modal = Some(ActiveModal::ConfirmBulkReview {
+                        self.active_modal = Some(ActiveModal::BulkReview {
                             image_paths,
                             empty_count,
                         });
                     }
                 }
             }
-            ActiveModal::ConfirmDeleteModel { run_id, label } => {
+            ActiveModal::DeleteModel { run_id, label } => {
                 let body = format!(
                     "Xóa model \"{label}\" khỏi FrameForge? Tệp .onnx gốc và các box đã gán vẫn được giữ nguyên."
                 );
@@ -2702,11 +2428,11 @@ impl FrameForgeApp {
                     }
                     Some(false) => {}
                     None => {
-                        self.active_modal = Some(ActiveModal::ConfirmDeleteModel { run_id, label });
+                        self.active_modal = Some(ActiveModal::DeleteModel { run_id, label });
                     }
                 }
             }
-            ActiveModal::ConfirmAdoptModelClasses {
+            ActiveModal::AdoptModelClasses {
                 run_id,
                 model_label,
                 model_classes,
@@ -2731,7 +2457,7 @@ impl FrameForgeApp {
                     false,
                 ) {
                     Some(true) => {
-                        if let Some(proj_path) = self.project_path.clone() {
+                        if let Some(proj_path) = self.project_path().map(str::to_owned) {
                             self.label.applying_classes = true;
                             let id = self.backend.run_write(
                                 "set_project_classes",
@@ -2754,7 +2480,7 @@ impl FrameForgeApp {
                             Some(format!("Đã nhập {model_label} · lớp không khớp dự án"));
                     }
                     None => {
-                        self.active_modal = Some(ActiveModal::ConfirmAdoptModelClasses {
+                        self.active_modal = Some(ActiveModal::AdoptModelClasses {
                             run_id,
                             model_label,
                             model_classes,
@@ -2763,7 +2489,7 @@ impl FrameForgeApp {
                     }
                 }
             }
-            ActiveModal::ConfirmResuggestImage {
+            ActiveModal::ResuggestImage {
                 checkpoint,
                 image_path,
                 fingerprint,
@@ -2792,7 +2518,7 @@ impl FrameForgeApp {
                     }
                     Some(false) => {}
                     None => {
-                        self.active_modal = Some(ActiveModal::ConfirmResuggestImage {
+                        self.active_modal = Some(ActiveModal::ResuggestImage {
                             checkpoint,
                             image_path,
                             fingerprint,
@@ -2802,7 +2528,7 @@ impl FrameForgeApp {
                     }
                 }
             }
-            ActiveModal::ConfirmResuggestBatch {
+            ActiveModal::ResuggestBatch {
                 checkpoint,
                 confidence,
                 count,
@@ -2825,7 +2551,7 @@ impl FrameForgeApp {
                     }
                     Some(false) => {}
                     None => {
-                        self.active_modal = Some(ActiveModal::ConfirmResuggestBatch {
+                        self.active_modal = Some(ActiveModal::ResuggestBatch {
                             checkpoint,
                             confidence,
                             count,
@@ -2833,30 +2559,23 @@ impl FrameForgeApp {
                     }
                 }
             }
-            ActiveModal::ConfirmDeleteClass {
+            ActiveModal::DeleteClass {
                 class_id,
                 class_name,
                 box_count,
             } => {
                 let body = if box_count > 0 {
                     format!(
-                        "Xóa lớp \"{class_name}\" khỏi dự án? Toàn bộ {} box thuộc lớp này sẽ bị xóa và mã lớp phía sau sẽ tự dồn lại.",
+                        "Xóa lớp \"{class_name}\" khỏi thư mục? Toàn bộ {} box thuộc lớp này sẽ bị xóa và mã lớp phía sau sẽ tự dồn lại.",
                         format_vi_count(box_count)
                     )
                 } else {
-                    format!("Xóa lớp \"{class_name}\" khỏi dự án?")
+                    format!("Xóa lớp \"{class_name}\" khỏi thư mục?")
                 };
-                match confirm_modal(
-                    ctx,
-                    &mut open,
-                    "Xóa lớp của dự án",
-                    &body,
-                    "Xóa lớp",
-                    "Hủy",
-                    true,
-                ) {
+                match confirm_modal(ctx, &mut open, "Xóa lớp", &body, "Xóa lớp", "Hủy", true)
+                {
                     Some(true) => {
-                        if let Some(proj_path) = self.project_path.clone() {
+                        if let Some(proj_path) = self.project_path().map(str::to_owned) {
                             self.label.applying_classes = true;
                             let id = self.backend.run_write(
                                 "delete_project_class",
@@ -2865,17 +2584,12 @@ impl FrameForgeApp {
                                     "class_id": class_id,
                                 }),
                             );
-                            self.pending_jobs.insert(
-                                id,
-                                PendingJob::DeleteClass {
-                                    project_path: proj_path,
-                                },
-                            );
+                            self.pending_jobs.insert(id, PendingJob::DeleteClass);
                         }
                     }
                     Some(false) => {}
                     None => {
-                        self.active_modal = Some(ActiveModal::ConfirmDeleteClass {
+                        self.active_modal = Some(ActiveModal::DeleteClass {
                             class_id,
                             class_name,
                             box_count,
@@ -2883,38 +2597,7 @@ impl FrameForgeApp {
                     }
                 }
             }
-            ActiveModal::ConfirmImportImagesOrSources {
-                input_paths,
-                sources,
-            } => {
-                let body = format!(
-                    "Đã chọn {} ảnh. Thêm thẳng vào dự án để gán nhãn tại chỗ hay đưa vào danh sách nguồn để cắt crop?",
-                    format_vi_count(sources.len())
-                );
-                match confirm_modal(
-                    ctx,
-                    &mut open,
-                    "Thêm ảnh",
-                    &body,
-                    "Thêm để gán nhãn",
-                    "Nguồn cắt frame",
-                    false,
-                ) {
-                    Some(true) => {
-                        self.begin_import_paths(input_paths);
-                    }
-                    Some(false) => {
-                        self.add_media_sources(sources);
-                    }
-                    None => {
-                        self.active_modal = Some(ActiveModal::ConfirmImportImagesOrSources {
-                            input_paths,
-                            sources,
-                        });
-                    }
-                }
-            }
-            ActiveModal::ConfirmOverwriteExtract {
+            ActiveModal::OverwriteExtract {
                 source_paths,
                 output_dir,
                 options,
@@ -2935,7 +2618,7 @@ impl FrameForgeApp {
                     }
                     Some(false) => {}
                     None => {
-                        self.active_modal = Some(ActiveModal::ConfirmOverwriteExtract {
+                        self.active_modal = Some(ActiveModal::OverwriteExtract {
                             source_paths,
                             output_dir,
                             options,
@@ -2950,11 +2633,31 @@ impl FrameForgeApp {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        if !self.allow_close && self.bench.is_none() && self.has_unsaved_or_active_work() {
+        if self.allow_close || self.bench.is_some() || self.screenshot_out.is_some() {
+            return;
+        }
+        if self.has_active_work() && !self.closing {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.active_modal = Some(ActiveModal::ConfirmClose);
-        } else if self.bench.is_none() {
+            self.active_modal = Some(ActiveModal::Close);
+        } else if self.has_pending_saves() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.begin_close();
+        } else {
             self.save_prefs();
+        }
+    }
+
+    fn begin_close(&mut self) {
+        self.closing = true;
+        self.settings_save_due = self.settings_save_due.map(|_| Instant::now());
+        self.save_prefs();
+    }
+
+    /// Closes once every queued save has reached the disk.
+    fn tick_close(&mut self, ctx: &egui::Context) {
+        if self.closing && !self.allow_close && !self.has_pending_saves() {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
         }
     }
 
@@ -2962,7 +2665,7 @@ impl FrameForgeApp {
         if self.screenshot_out.is_none() {
             return;
         }
-        if self.opening_project || self.importing {
+        if self.opening_project {
             ctx.request_repaint();
             return;
         }
@@ -2977,7 +2680,7 @@ impl FrameForgeApp {
             return;
         }
         if self.active_tab == ActiveTab::Dataset
-            && self.project_path.is_some()
+            && self.workspace.is_some()
             && !self.project.images.is_empty()
             && self.dataset.error.is_none()
             && (self.dataset.report.is_none() || self.dataset.validating)
@@ -3138,9 +2841,7 @@ impl FrameForgeApp {
         }
         let mut scale_delta = 0.0_f32;
         let mut reset_scale = false;
-        let mut cmd_new = false;
         let mut cmd_open = false;
-        let mut cmd_save = false;
 
         ctx.input(|i| {
             if i.modifiers.command {
@@ -3153,14 +2854,8 @@ impl FrameForgeApp {
                 if i.key_pressed(Key::Num0) {
                     reset_scale = true;
                 }
-                if i.key_pressed(Key::N) {
-                    cmd_new = true;
-                }
                 if i.key_pressed(Key::O) {
                     cmd_open = true;
-                }
-                if i.key_pressed(Key::S) {
-                    cmd_save = true;
                 }
             }
         });
@@ -3175,12 +2870,8 @@ impl FrameForgeApp {
             self.save_prefs();
         }
 
-        if cmd_new {
-            self.request_new_project();
-        } else if cmd_open {
-            self.request_open_project(None);
-        } else if cmd_save {
-            self.request_save_project(None);
+        if cmd_open {
+            self.request_open_folder(None);
         }
     }
 }
@@ -3200,14 +2891,15 @@ impl eframe::App for FrameForgeApp {
         self.thumbs.poll(&ctx);
         self.handle_close_guard(&ctx);
         self.handle_global_shortcuts(&ctx);
-        self.tick_session_autosave(&ctx);
+        self.tick_settings_save(&ctx);
+        self.tick_folder_sync(&ctx);
+        self.tick_close(&ctx);
         self.tick_prefs_save(&ctx);
         self.tick_bench_before_ui(&ctx);
         self.handle_screenshot(&ctx);
 
         let total_images = self.project.images.len();
         let (todo_images, reviewed_images) = self.todo_and_reviewed_counts();
-        let prev_tab = self.active_tab;
 
         egui::Panel::top("topbar_and_steps")
             .frame(Frame::new().fill(TOPBAR_BG))
@@ -3215,23 +2907,17 @@ impl eframe::App for FrameForgeApp {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if let Some(action) = show_toolbar(
                     ui,
-                    &self.project.name,
-                    self.project_path.as_deref(),
-                    self.dirty,
-                    &self.prefs.recent_projects,
+                    self.folder(),
+                    &self.prefs.recent_folders,
                     &self.engine_status,
-                    self.importing,
                 ) {
                     match action {
-                        ToolbarAction::NewProject => self.request_new_project(),
-                        ToolbarAction::OpenProject => self.request_open_project(None),
-                        ToolbarAction::OpenRecent(p) => self.request_open_project(Some(p)),
-                        ToolbarAction::SaveProject => self.request_save_project(None),
-                        ToolbarAction::ImportImages => self.request_import_images(),
-                        ToolbarAction::OpenAutoLabel => {
+                        ToolbarAction::OpenFolder => self.request_open_folder(None),
+                        ToolbarAction::OpenRecent(p) => self.request_open_folder(Some(p)),
+                        ToolbarAction::AutoLabel => {
                             self.active_tab = ActiveTab::Label;
                         }
-                        ToolbarAction::OpenDataset => {
+                        ToolbarAction::ExportDataset => {
                             self.active_tab = ActiveTab::Dataset;
                         }
                     }
@@ -3249,10 +2935,6 @@ impl eframe::App for FrameForgeApp {
                     self.error_message = None;
                 }
             });
-
-        if self.active_tab != prev_tab && self.project_path.is_some() {
-            self.schedule_session_save();
-        }
 
         let show_saved_badge = self
             .saved_notice_until
@@ -3309,7 +2991,7 @@ impl eframe::App for FrameForgeApp {
         let mut extract_commands = Vec::new();
         let mut label_commands = Vec::new();
         let mut dataset_commands = Vec::new();
-        let has_saved_project = self.project_path.is_some();
+        let workspace = self.workspace.clone();
         let engine_ready = matches!(self.engine_status, EngineStatus::Ready { .. });
         let modal_open = self.active_modal.is_some();
         egui::CentralPanel::default()
@@ -3320,7 +3002,7 @@ impl eframe::App for FrameForgeApp {
                         ui,
                         &mut self.extract,
                         &self.project,
-                        self.project_path.as_deref(),
+                        workspace.as_ref().map(|w| w.folder.as_str()),
                         engine_ready,
                         &mut self.preview_loader,
                         &mut self.thumbs,
@@ -3334,7 +3016,7 @@ impl eframe::App for FrameForgeApp {
                         &self.project,
                         self.project_revision,
                         self.image_set_revision,
-                        has_saved_project,
+                        workspace.is_some(),
                         &mut self.textures,
                         modal_open,
                     );
@@ -3344,7 +3026,7 @@ impl eframe::App for FrameForgeApp {
                         ui,
                         &mut self.dataset,
                         &self.project,
-                        self.project_path.as_deref(),
+                        workspace.as_ref().map(|w| w.project_path.as_str()),
                         self.project_revision,
                         engine_ready,
                     );

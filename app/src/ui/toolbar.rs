@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use egui::{
     Align, Color32, CornerRadius, Frame, Id, Layout, Margin, Popup, PopupCloseBehavior, Sense,
     Stroke, StrokeKind, Ui, vec2,
@@ -7,7 +5,7 @@ use egui::{
 
 use crate::backend::types::EngineStatus;
 use crate::icons;
-use crate::state::project::{project_name_from_path, shorten_middle};
+use crate::state::project::{folder_name, shorten_middle};
 use crate::theme::{
     self, BLUE_BORDER, BLUE_SOFT, DANGER, LINE_SOFT, OK, TEXT, TEXT_MUTED, TOPBAR_BG,
     TOPBAR_HEIGHT, WARN,
@@ -25,29 +23,24 @@ pub enum ActiveTab {
 }
 
 pub enum ToolbarAction {
-    NewProject,
-    OpenProject,
+    OpenFolder,
     OpenRecent(String),
-    SaveProject,
-    ImportImages,
-    OpenAutoLabel,
-    OpenDataset,
+    AutoLabel,
+    ExportDataset,
 }
 
 pub fn show_toolbar(
     ui: &mut Ui,
-    project_name: &str,
-    project_path: Option<&str>,
-    dirty: bool,
-    recent_projects: &[String],
+    folder: Option<&str>,
+    recent_folders: &[String],
     engine_status: &EngineStatus,
-    importing: bool,
 ) -> Option<ToolbarAction> {
     let mut action = None;
     let engine_ready = matches!(engine_status, EngineStatus::Ready { .. });
-    let location_text = project_path
-        .map(|p| shorten_middle(p, 32))
-        .unwrap_or_else(|| "Chưa lưu".to_owned());
+    let title = folder
+        .map(folder_name)
+        .unwrap_or_else(|| "Chưa mở thư mục".to_owned());
+    let location_text = folder.map(|p| shorten_middle(p, 32)).unwrap_or_default();
 
     Frame::new()
         .fill(TOPBAR_BG)
@@ -79,16 +72,7 @@ pub fn show_toolbar(
                     |ui| {
                         ui.add_space(6.0);
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            ui.add(
-                                egui::Label::new(theme::medium_text(project_name, 12.5, TEXT))
-                                    .truncate(),
-                            );
-                            if dirty {
-                                ui.label(egui::RichText::new("•").size(14.0).color(WARN));
-                            }
-                        });
+                        ui.add(egui::Label::new(theme::medium_text(&title, 12.5, TEXT)).truncate());
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(&location_text)
@@ -101,42 +85,36 @@ pub fn show_toolbar(
                 );
 
                 ui.add_space(6.0);
-                if styled_button(ui, Some(icons::PLUS), "Mới", ButtonTone::Ghost, true, false)
-                    .clicked()
-                {
-                    action = Some(ToolbarAction::NewProject);
-                }
-
                 if styled_button(
                     ui,
                     Some(icons::FOLDER_OPEN),
-                    "Mở",
+                    "Mở thư mục",
                     ButtonTone::Ghost,
                     true,
                     false,
                 )
                 .clicked()
                 {
-                    action = Some(ToolbarAction::OpenProject);
+                    action = Some(ToolbarAction::OpenFolder);
                 }
-                let recent_btn = icon_button(ui, icons::CHEVRON_DOWN, "Dự án gần đây", true);
+                let recent_btn = icon_button(ui, icons::CHEVRON_DOWN, "Thư mục gần đây", true);
                 Popup::from_toggle_button_response(&recent_btn)
-                    .id(Id::unique("recent_projects_popup"))
+                    .id(Id::unique("recent_folders_popup"))
                     .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
                         ui.set_min_width(290.0);
                         ui.set_max_width(320.0);
-                        if recent_projects.is_empty() {
+                        if recent_folders.is_empty() {
                             ui.label(
-                                egui::RichText::new("Chưa có dự án gần đây")
+                                egui::RichText::new("Chưa có thư mục gần đây")
                                     .size(11.5)
                                     .color(TEXT_MUTED),
                             );
                         } else {
                             ui.spacing_mut().item_spacing.y = 3.0;
-                            for recent in recent_projects {
-                                let is_current = project_path
-                                    .is_some_and(|cur| cur.eq_ignore_ascii_case(recent));
+                            for recent in recent_folders {
+                                let is_current =
+                                    folder.is_some_and(|cur| cur.eq_ignore_ascii_case(recent));
                                 let (row_rect, resp) = ui.allocate_exact_size(
                                     vec2(ui.available_width(), 40.0),
                                     Sense::click(),
@@ -168,7 +146,7 @@ pub fn show_toolbar(
                                         .max_rect(row_rect.shrink2(vec2(8.0, 4.0))),
                                 );
                                 row_ui.spacing_mut().item_spacing.y = 1.0;
-                                let title = project_name_from_path(Path::new(recent));
+                                let title = folder_name(recent);
                                 row_ui.add(
                                     egui::Label::new(theme::medium_text(title, 12.0, TEXT))
                                         .truncate(),
@@ -189,37 +167,8 @@ pub fn show_toolbar(
                         }
                     });
 
-                if styled_button(
-                    ui,
-                    Some(icons::SAVE),
-                    "Lưu",
-                    ButtonTone::Ghost,
-                    engine_ready,
-                    false,
-                )
-                .clicked()
-                {
-                    action = Some(ToolbarAction::SaveProject);
-                }
-
                 toolbar_divider(ui);
 
-                if styled_button(
-                    ui,
-                    Some(if importing {
-                        icons::LOADER_CIRCLE
-                    } else {
-                        icons::FILE_JSON
-                    }),
-                    "Nhập ảnh",
-                    ButtonTone::Ghost,
-                    engine_ready && !importing,
-                    false,
-                )
-                .clicked()
-                {
-                    action = Some(ToolbarAction::ImportImages);
-                }
                 if styled_button(
                     ui,
                     Some(icons::SPARKLES),
@@ -230,7 +179,7 @@ pub fn show_toolbar(
                 )
                 .clicked()
                 {
-                    action = Some(ToolbarAction::OpenAutoLabel);
+                    action = Some(ToolbarAction::AutoLabel);
                 }
                 if styled_button(
                     ui,
@@ -242,7 +191,7 @@ pub fn show_toolbar(
                 )
                 .clicked()
                 {
-                    action = Some(ToolbarAction::OpenDataset);
+                    action = Some(ToolbarAction::ExportDataset);
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

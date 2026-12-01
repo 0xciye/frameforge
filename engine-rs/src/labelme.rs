@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use rayon::prelude::*;
 use regex::Regex;
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 use crate::error::{EngineError, EngineResult};
@@ -238,6 +238,54 @@ pub fn import_images(
         }));
     }
 
+    let done = import_new_images(&mut conn, &new_images, mark_reviewed)?;
+    let mut errors = done.errors;
+    let total_errors = errors.len();
+    errors.truncate(50);
+    let synced = done.synced;
+    let read_images_len = synced
+        .get("read_images")
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .unwrap_or(0);
+
+    Ok(json!({
+        "found_images": images.len(),
+        "imported_images": done.imported.len(),
+        "json_images": read_images_len,
+        "labeled_images": done.labeled_images,
+        "unlabeled_images": done.imported.len() - done.labeled_images,
+        "reviewed_images": done.reviewed_images,
+        "box_count": done.box_count,
+        "skipped_existing": images.len() - new_images.len(),
+        "unsupported_shapes": synced.get("unsupported_shapes").and_then(Value::as_i64).unwrap_or(0),
+        "unknown_labels": synced.get("unknown_labels").and_then(Value::as_i64).unwrap_or(0),
+        "clipped_boxes": synced.get("clipped_boxes").and_then(Value::as_i64).unwrap_or(0),
+        "degenerate_boxes": synced.get("degenerate_boxes").and_then(Value::as_i64).unwrap_or(0),
+        "errors": errors,
+        "error_count": total_errors,
+    }))
+}
+
+#[derive(Default)]
+pub(crate) struct ImportedImages {
+    pub imported: Vec<String>,
+    pub labeled_images: usize,
+    pub reviewed_images: usize,
+    pub box_count: i64,
+    pub synced: Value,
+    pub errors: Vec<Value>,
+}
+
+/// Adds images that are not in the project yet, in place, together with the labels beside them.
+pub(crate) fn import_new_images(
+    conn: &mut Connection,
+    new_images: &[PathBuf],
+    mark_reviewed: bool,
+) -> EngineResult<ImportedImages> {
+    if new_images.is_empty() {
+        return Ok(ImportedImages::default());
+    }
     let sized: Vec<(PathBuf, Option<(u32, u32)>)> = new_images
         .par_iter()
         .map(|img| (img.clone(), image_size(img)))
@@ -286,7 +334,7 @@ pub fn import_images(
         .iter()
         .map(|(p, _, _)| p.to_string_lossy().into_owned())
         .collect();
-    let synced = sidecar::sync_conn(&mut conn, Some(&imported), mark_reviewed, &[])?;
+    let synced = sidecar::sync_conn(conn, Some(&imported), mark_reviewed, &[])?;
 
     let imported_set: HashSet<&String> = imported.iter().collect();
     let mut per_image: HashMap<String, i64> = HashMap::new();
@@ -315,29 +363,12 @@ pub fn import_images(
     if let Some(serrs) = synced.get("errors").and_then(Value::as_array) {
         errors.extend(serrs.iter().cloned());
     }
-    let total_errors = errors.len();
-    errors.truncate(50);
-
-    let read_images_len = synced
-        .get("read_images")
-        .and_then(Value::as_array)
-        .map(|a| a.len())
-        .unwrap_or(0);
-
-    Ok(json!({
-        "found_images": images.len(),
-        "imported_images": planned.len(),
-        "json_images": read_images_len,
-        "labeled_images": labeled_images,
-        "unlabeled_images": planned.len() - labeled_images,
-        "reviewed_images": reviewed_images,
-        "box_count": box_count,
-        "skipped_existing": images.len() - new_images.len(),
-        "unsupported_shapes": synced.get("unsupported_shapes").and_then(Value::as_i64).unwrap_or(0),
-        "unknown_labels": synced.get("unknown_labels").and_then(Value::as_i64).unwrap_or(0),
-        "clipped_boxes": synced.get("clipped_boxes").and_then(Value::as_i64).unwrap_or(0),
-        "degenerate_boxes": synced.get("degenerate_boxes").and_then(Value::as_i64).unwrap_or(0),
-        "errors": errors,
-        "error_count": total_errors,
-    }))
+    Ok(ImportedImages {
+        imported,
+        labeled_images,
+        reviewed_images,
+        box_count,
+        synced,
+        errors,
+    })
 }

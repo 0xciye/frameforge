@@ -30,10 +30,6 @@ enum TaskPayload {
         path: String,
         project: Box<ProjectState>,
     },
-    SaveSession {
-        project: Box<ProjectState>,
-        session: Value,
-    },
 }
 
 const READ_POOL_THREADS: usize = 3;
@@ -68,7 +64,7 @@ impl Backend {
                 .spawn(move || run_in_process_loop(rx, tx, rp));
         }
 
-        // Single dedicated thread serializes every .ffproj and session write in strict FIFO order.
+        // Single dedicated thread serializes every project write in strict FIFO order.
         {
             let tx = event_tx.clone();
             let rp = Arc::clone(&repaint);
@@ -119,16 +115,6 @@ impl Backend {
             TaskPayload::SaveProject {
                 path: path.to_owned(),
                 project: Box::new(project),
-            },
-        )
-    }
-
-    pub fn save_session(&self, project: ProjectState, session: Value) -> JobId {
-        self.send_write(
-            "save_session".to_owned(),
-            TaskPayload::SaveSession {
-                project: Box::new(project),
-                session,
             },
         )
     }
@@ -207,13 +193,6 @@ fn run_in_process_loop(
             TaskPayload::LoadProject { path } => json!({ "path": path }),
             TaskPayload::SaveProject { path, project } => match serde_json::to_value(project) {
                 Ok(project) => json!({ "path": path, "project": project }),
-                Err(err) => {
-                    finish(&tx, &repaint, job_id, command, Err(err.to_string()));
-                    continue;
-                }
-            },
-            TaskPayload::SaveSession { project, session } => match serde_json::to_value(project) {
-                Ok(project) => json!({ "project": project, "session": session }),
                 Err(err) => {
                     finish(&tx, &repaint, job_id, command, Err(err.to_string()));
                     continue;
@@ -453,52 +432,6 @@ mod tests {
             }
             other => panic!("expected typed project, got {other:?}"),
         }
-    }
-
-    /// The import dialog decides from the dry-run counters, so their names are part of the contract.
-    #[test]
-    fn import_dry_run_reports_new_images() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let backend = Backend::with_app_data_dir(dir.path().to_path_buf(), noop_repaint());
-        let proj_str = dir
-            .path()
-            .join("nhap.ffproj")
-            .to_string_lossy()
-            .into_owned();
-        let folder = dir.path().join("ảnh");
-        std::fs::create_dir_all(&folder).unwrap();
-        image::RgbImage::new(32, 32)
-            .save(folder.join("a.png"))
-            .unwrap();
-        let args = json!({
-            "path": proj_str,
-            "paths": [folder.to_string_lossy()],
-            "dry_run": true,
-            "mark_reviewed": false,
-        });
-        backend.run_write(
-            "create_project",
-            json!({ "path": proj_str, "name": "Nhập" }),
-        );
-        backend.run_write("import_images", args.clone());
-        let mut commit = args.clone();
-        commit["dry_run"] = json!(false);
-        backend.run_write("import_images", commit);
-        backend.run_write("import_images", args);
-        let counts: Vec<crate::backend::types::ImportDryRun> =
-            wait_for_n(&backend, 4, Duration::from_secs(5))
-                .into_iter()
-                .enumerate()
-                .filter(|(i, _)| *i == 1 || *i == 3)
-                .map(|(_, ev)| match ev {
-                    BackendEvent::Finished {
-                        result: Ok(data), ..
-                    } => serde_json::from_value(data).unwrap(),
-                    other => panic!("unexpected {other:?}"),
-                })
-                .collect();
-        assert_eq!((counts[0].found_images, counts[0].new_images), (1, 1));
-        assert_eq!((counts[1].found_images, counts[1].new_images), (1, 0));
     }
 
     #[test]

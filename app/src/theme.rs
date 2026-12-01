@@ -45,6 +45,8 @@ pub const BUTTON_SUBTLE_BORDER: Color32 = Color32::from_rgb(0x3b, 0x3d, 0x43);
 pub const BUTTON_SUBTLE_HOVER_BORDER: Color32 = Color32::from_rgb(0x4e, 0x79, 0xac);
 pub const TOOL_HOVER_BG: Color32 = Color32::from_rgb(0x25, 0x27, 0x2b);
 pub const TOOL_HOVER_BORDER: Color32 = Color32::from_rgb(0x38, 0x3a, 0x40);
+pub const SCROLL_HANDLE: Color32 = Color32::from_rgb(0x4a, 0x51, 0x5c);
+pub const SCROLL_HANDLE_HOVER: Color32 = Color32::from_rgb(0x68, 0x71, 0x7e);
 pub const INPUT_BG: Color32 = Color32::from_rgb(0x16, 0x17, 0x19);
 pub const SPLITTER_BAR: Color32 = Color32::from_rgb(0x45, 0x48, 0x4f);
 pub const SPLITTER_BAR_ACTIVE: Color32 = Color32::from_rgb(0x65, 0xa8, 0xfb);
@@ -141,8 +143,8 @@ pub fn install_fonts_and_theme(ctx: &Context) {
         style.spacing.combo_height = 220.0;
         style.spacing.scroll = egui::style::ScrollStyle {
             floating: false,
-            bar_width: 7.0,
-            handle_min_length: 24.0,
+            bar_width: 9.0,
+            handle_min_length: 40.0,
             bar_inner_margin: 3.0,
             bar_outer_margin: 2.0,
             ..egui::style::ScrollStyle::solid()
@@ -201,7 +203,7 @@ pub fn install_fonts_and_theme(ctx: &Context) {
             expansion: 0.0,
         };
         visuals.widgets.inactive = WidgetVisuals {
-            bg_fill: BUTTON_SUBTLE_BG,
+            bg_fill: SCROLL_HANDLE,
             weak_bg_fill: INPUT_BG,
             bg_stroke: Stroke::new(1.0, BUTTON_SUBTLE_BORDER),
             corner_radius: CornerRadius::same(5),
@@ -209,7 +211,7 @@ pub fn install_fonts_and_theme(ctx: &Context) {
             expansion: 0.0,
         };
         visuals.widgets.hovered = WidgetVisuals {
-            bg_fill: BUTTON_SUBTLE_HOVER,
+            bg_fill: SCROLL_HANDLE_HOVER,
             weak_bg_fill: TOOL_HOVER_BG,
             bg_stroke: Stroke::new(1.0, BUTTON_SUBTLE_HOVER_BORDER),
             corner_radius: CornerRadius::same(5),
@@ -217,7 +219,7 @@ pub fn install_fonts_and_theme(ctx: &Context) {
             expansion: 0.0,
         };
         visuals.widgets.active = WidgetVisuals {
-            bg_fill: BLUE_SOFT,
+            bg_fill: BLUE,
             weak_bg_fill: BLUE_SOFT,
             bg_stroke: Stroke::new(1.0, BLUE),
             corner_radius: CornerRadius::same(5),

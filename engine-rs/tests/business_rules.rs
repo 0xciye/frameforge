@@ -804,3 +804,143 @@ fn bulk_review_includes_empty_images_that_are_safe_to_call_empty() {
     );
     assert_eq!(report["data"]["reviewed_negative_count"], 2, "{report}");
 }
+
+#[test]
+fn a_folder_is_the_project_and_follows_its_files() {
+    let dir = TempDir::new().unwrap();
+    let folder = dir.path().join("anh");
+    fs::create_dir(&folder).unwrap();
+    let folder_str = canon_str(&folder);
+    for i in 0..3u32 {
+        write_distinct_png(&folder.join(format!("a{i}.png")), 64, 64, i + 1);
+    }
+    let opened = req("open_workspace", json!({ "path": folder_str }));
+    assert_eq!(opened["ok"], true, "{opened}");
+    assert_eq!(opened["data"]["created"], true);
+    let project = opened["data"]["project_path"].as_str().unwrap().to_owned();
+    assert!(Path::new(&project).is_file());
+    let visible: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.ends_with(".png"))
+        .collect();
+    assert_eq!(visible, [".frameforge"]);
+
+    let sync = || req("sync_workspace", json!({ "path": project }))["data"].clone();
+    let first = sync();
+    assert_eq!(first["added_images"], 3, "{first}");
+    assert_eq!(first["added_sources"], 3, "{first}");
+    assert_eq!(sync()["changed"], false);
+
+    // Label one image, then paste, move and delete files.
+    assert_eq!(
+        req(
+            "set_project_classes",
+            json!({ "path": project, "class_names": ["head"] })
+        )["ok"],
+        true
+    );
+    let a0 = canon_str(&folder.join("a0.png"));
+    let labeled = req(
+        "save_annotations",
+        json!({
+            "path": project, "image_path": a0, "status": "reviewed",
+            "image_fingerprint": fingerprint(&a0),
+            "annotations": [{ "id": "b", "class_id": 0, "x_min": 4.0, "y_min": 4.0, "x_max": 30.0,
+                "y_max": 30.0, "source": "manual", "review_status": "reviewed" }],
+        }),
+    );
+    assert_eq!(labeled["ok"], true, "{labeled}");
+    write_distinct_png(&folder.join("moi.png"), 64, 64, 50);
+    fs::create_dir(folder.join("con")).unwrap();
+    fs::rename(folder.join("a0.png"), folder.join("con").join("a0.png")).unwrap();
+    fs::remove_file(folder.join("a1.png")).unwrap();
+    // Exported datasets and hidden folders inside the workspace are not new images.
+    let export = folder.join("frameforge_dataset_1");
+    fs::create_dir(&export).unwrap();
+    fs::write(export.join("data.yaml"), "x").unwrap();
+    fs::write(export.join("manifest.json"), "{}").unwrap();
+    write_distinct_png(&export.join("a1.png"), 64, 64, 60);
+
+    let second = sync();
+    assert_eq!(second["added_images"], 1, "{second}");
+    assert_eq!(second["removed_images"], 1, "{second}");
+    assert_eq!(second["relocated_images"], 1, "{second}");
+    let loaded = req("load_project", json!({ "path": project }))["data"].clone();
+    let mut names: Vec<String> = loaded["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["path"].as_str().unwrap()[folder_str.len() + 1..].to_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["a2.png", "con\\a0.png", "moi.png"]);
+    let moved = loaded["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["path"].as_str().unwrap().ends_with("a0.png"))
+        .unwrap();
+    assert_eq!(moved["annotations"].as_array().unwrap().len(), 1);
+    assert_eq!(loaded["sources"].as_array().unwrap().len(), 3);
+
+    // Settings are saved without touching the sources that follow the folder.
+    let outside = dir.path().join("ngoai.png");
+    write_distinct_png(&outside, 64, 64, 70);
+    let external = json!({ "path": canon_str(&outside), "name": "ngoai.png", "kind": "image",
+        "width": 64, "height": 64, "size_bytes": 1 });
+    let saved = req(
+        "save_workspace",
+        json!({ "path": project, "settings": { "interval": 5 }, "sources": [external] }),
+    );
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(sync()["changed"], false);
+    let loaded = req("load_project", json!({ "path": project }))["data"].clone();
+    assert_eq!(loaded["sources"].as_array().unwrap().len(), 4);
+    assert_eq!(loaded["settings"]["interval"], 5);
+
+    // An edited JSON file wins.
+    let json_path = folder.join("con").join("a0.json");
+    if !json_path.is_file() {
+        fs::rename(folder.join("a0.json"), &json_path).unwrap();
+        sync();
+    }
+    let text = fs::read_to_string(&json_path).unwrap();
+    fs::write(&json_path, text.replace("30.0", "31.0")).unwrap();
+    assert_eq!(sync()["updated_labels"], 1);
+}
+
+#[test]
+fn an_old_project_file_becomes_the_folder_database() {
+    let dir = TempDir::new().unwrap();
+    let folder = dir.path().join("cu");
+    fs::create_dir(&folder).unwrap();
+    write_distinct_png(&folder.join("a.png"), 64, 64, 1);
+    let old = folder.join("cu.ffproj");
+    let old_str = old.to_string_lossy().into_owned();
+    req("create_project", json!({ "path": old_str, "name": "cu" }));
+    req(
+        "set_project_classes",
+        json!({ "path": old_str, "class_names": ["body", "head"] }),
+    );
+    req(
+        "import_images",
+        json!({ "path": old_str, "paths": [canon_str(&folder)] }),
+    );
+
+    let opened = req("open_workspace", json!({ "path": canon_str(&folder) }));
+    assert_eq!(opened["ok"], true, "{opened}");
+    assert_eq!(opened["data"]["created"], false);
+    assert!(opened["data"]["adopted_from"].is_string());
+    assert!(!old.exists());
+    let project = opened["data"]["project_path"].as_str().unwrap();
+    let synced = req("sync_workspace", json!({ "path": project }));
+    assert_eq!(synced["data"]["added_images"], 0, "{synced}");
+    let loaded = req("load_project", json!({ "path": project }))["data"].clone();
+    assert_eq!(loaded["class_names"], json!(["body", "head"]));
+    assert_eq!(loaded["images"].as_array().unwrap().len(), 1);
+    // Opening the project file or the hidden folder itself lands in the same workspace.
+    let again = req("open_workspace", json!({ "path": project }));
+    assert_eq!(again["data"]["project_path"], project, "{again}");
+}

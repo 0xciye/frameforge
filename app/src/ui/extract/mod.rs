@@ -11,7 +11,7 @@ use egui::{
 };
 
 use crate::icons;
-use crate::state::project::{MediaSource, ProjectState, format_vi_count, project_name_from_path};
+use crate::state::project::{MediaSource, ProjectState, folder_name, format_vi_count, is_inside};
 use crate::textures::{PreviewTextureLoader, ThumbnailTextureCache};
 use crate::theme::{
     self, BLUE_BORDER, BLUE_ICON, BLUE_SOFT, CROP_ORANGE, DANGER_TEXT, LINE_SOFT, OK, PANEL_INSET,
@@ -84,9 +84,15 @@ impl Default for ExtractWorkspaceState {
 }
 
 impl ExtractWorkspaceState {
-    pub fn sync_from_project(&mut self, project: &ProjectState) {
+    /// Images of the folder are already the dataset: only videos and media from elsewhere start selected.
+    pub fn sync_from_project(&mut self, project: &ProjectState, folder: &str) {
         self.options = ExtractionOptions::from_project_settings(&project.settings);
-        self.selected_paths = project.sources.iter().map(|s| s.path.clone()).collect();
+        self.selected_paths = project
+            .sources
+            .iter()
+            .filter(|s| s.kind == "video" || !is_inside(folder, &s.path))
+            .map(|s| s.path.clone())
+            .collect();
         self.active_source_path = project.sources.first().map(|s| s.path.clone());
         self.frame_index = 0;
         self.playing = false;
@@ -94,20 +100,13 @@ impl ExtractWorkspaceState {
         self.preview_debounce_due = None;
     }
 
-    pub fn default_output_dir(&self, project_path: Option<&str>) -> Option<String> {
+    pub fn default_output_dir(&self, folder: Option<&str>) -> Option<String> {
         if !self.output_directory.trim().is_empty() {
             return Some(self.output_directory.clone());
         }
-        let pp = project_path?;
-        let p = Path::new(pp);
-        let parent = p.parent()?;
-        let name = project_name_from_path(p);
-        Some(
-            parent
-                .join(format!("{name}_frames"))
-                .to_string_lossy()
-                .into_owned(),
-        )
+        let folder = folder?;
+        let frames = Path::new(folder).join(format!("{}_frames", folder_name(folder)));
+        Some(frames.to_string_lossy().into_owned())
     }
 }
 
@@ -116,7 +115,7 @@ pub fn show_extract_tab(
     ui: &mut Ui,
     state: &mut ExtractWorkspaceState,
     project: &ProjectState,
-    project_path: Option<&str>,
+    folder: Option<&str>,
     engine_ready: bool,
     preview_loader: &mut PreviewTextureLoader,
     thumbs: &mut ThumbnailTextureCache,
@@ -272,7 +271,7 @@ pub fn show_extract_tab(
     );
 
     // 1. Left: Sources Panel
-    show_sources_panel(ui, left_rect, state, project, &mut commands);
+    show_sources_panel(ui, left_rect, state, project, folder, &mut commands);
 
     vertical_splitter(
         ui,
@@ -308,7 +307,7 @@ pub fn show_extract_tab(
         right_rect,
         state,
         project,
-        project_path,
+        folder,
         engine_ready,
         preview_loader,
         &mut commands,
@@ -329,7 +328,7 @@ pub fn show_extract_tab(
         gallery_rect,
         state,
         project,
-        project_path,
+        folder,
         thumbs,
         &mut commands,
     );
@@ -337,11 +336,14 @@ pub fn show_extract_tab(
     commands
 }
 
+const SOURCE_ROW_HEIGHT: f32 = 46.0;
+
 fn show_sources_panel(
     ui: &mut Ui,
     rect: Rect,
     state: &mut ExtractWorkspaceState,
     project: &ProjectState,
+    folder: Option<&str>,
     commands: &mut Vec<ExtractCommand>,
 ) {
     let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
@@ -431,128 +433,124 @@ fn show_sources_panel(
             return;
         }
 
-        let inner_w = (rect.width() - 16.0).max(140.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
         ScrollArea::vertical()
             .id_salt("extract_sources_scroll")
             .auto_shrink([false, false])
-            .show_rows(ui, 44.0, project.sources.len(), |ui, range| {
-                ui.spacing_mut().item_spacing.y = 0.0;
+            .show_rows(ui, SOURCE_ROW_HEIGHT, project.sources.len(), |ui, range| {
                 for idx in range {
                     let src = &project.sources[idx];
-                    let is_active = state.active_source_path.as_deref() == Some(src.path.as_str());
-                    let mut checked = state.selected_paths.contains(&src.path);
-                    let bg = if is_active {
-                        BLUE_SOFT
-                    } else {
-                        Color32::from_rgb(0x1e, 0x20, 0x25)
-                    };
-                    let border = if is_active { BLUE_BORDER } else { LINE_SOFT };
-                    Frame::new()
-                        .inner_margin(Margin::symmetric(6, 2))
-                        .show(ui, |ui| {
-                            Frame::new()
-                                .fill(bg)
-                                .stroke(Stroke::new(1.0, border))
-                                .corner_radius(CornerRadius::same(5))
-                                .inner_margin(Margin::symmetric(6, 4))
-                                .show(ui, |ui| {
-                                    ui.set_width((inner_w - 8.0).max(120.0));
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 5.0;
-                                        if ui
-                                            .add_enabled(
-                                                !state.extracting,
-                                                egui::Checkbox::without_text(&mut checked),
-                                            )
-                                            .changed()
-                                        {
-                                            if checked {
-                                                state.selected_paths.insert(src.path.clone());
-                                            } else {
-                                                state.selected_paths.remove(&src.path);
-                                            }
-                                        }
-
-                                        let icon_glyph = if src.kind == "video" {
-                                            icons::FILE_VIDEO
-                                        } else {
-                                            icons::FILE_IMAGE
-                                        };
-                                        ui.label(theme::icon_text(icon_glyph, 13.5, BLUE_ICON));
-
-                                        let copy_w = (inner_w - 88.0).max(60.0);
-                                        let click_resp = ui
-                                            .allocate_ui_with_layout(
-                                                vec2(copy_w, 30.0),
-                                                Layout::top_down(Align::LEFT),
-                                                |ui| {
-                                                    ui.spacing_mut().item_spacing.y = 1.0;
-                                                    let title = shorten_middle_text(&src.name, 19);
-                                                    let l1 = ui.add(
-                                                        egui::Label::new(theme::medium_text(
-                                                            title, 11.5, TEXT,
-                                                        ))
-                                                        .truncate()
-                                                        .sense(Sense::click()),
-                                                    );
-                                                    let meta = if src.kind == "video" {
-                                                        format!(
-                                                            "{}×{} · {} · {}",
-                                                            src.width,
-                                                            src.height,
-                                                            format_time(src.duration_seconds),
-                                                            format_bytes(src.size_bytes)
-                                                        )
-                                                    } else {
-                                                        format!(
-                                                            "{}×{} · {}",
-                                                            src.width,
-                                                            src.height,
-                                                            format_bytes(src.size_bytes)
-                                                        )
-                                                    };
-                                                    let l2 = ui.add(
-                                                        egui::Label::new(
-                                                            egui::RichText::new(meta)
-                                                                .size(10.5)
-                                                                .color(TEXT_MUTED),
-                                                        )
-                                                        .truncate()
-                                                        .sense(Sense::click()),
-                                                    );
-                                                    l1.union(l2)
-                                                },
-                                            )
-                                            .inner;
-                                        apply_cursor(&click_resp, true);
-                                        if click_resp.clicked() {
-                                            state.active_source_path = Some(src.path.clone());
-                                            state.frame_index = 0;
-                                            state.playing = false;
-                                        }
-
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                if icon_button(
-                                                    ui,
-                                                    icons::X,
-                                                    "Gỡ nguồn",
-                                                    !state.extracting,
-                                                )
-                                                .clicked()
-                                                {
-                                                    commands.push(ExtractCommand::RemoveSource(
-                                                        src.path.clone(),
-                                                    ));
-                                                }
-                                            },
-                                        );
-                                    });
-                                });
-                        });
+                    let removable = !folder.is_some_and(|f| is_inside(f, &src.path));
+                    show_source_row(ui, src, removable, state, commands);
                 }
             });
+    });
+}
+
+fn show_source_row(
+    ui: &mut Ui,
+    src: &MediaSource,
+    removable: bool,
+    state: &mut ExtractWorkspaceState,
+    commands: &mut Vec<ExtractCommand>,
+) {
+    let is_active = state.active_source_path.as_deref() == Some(src.path.as_str());
+    let (bg, border) = if is_active {
+        (BLUE_SOFT, BLUE_BORDER)
+    } else {
+        (Color32::from_rgb(0x1e, 0x20, 0x25), LINE_SOFT)
+    };
+    let (row_rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), SOURCE_ROW_HEIGHT),
+        Sense::hover(),
+    );
+    let card = row_rect.shrink2(vec2(6.0, 2.0));
+    ui.painter().rect(
+        card,
+        CornerRadius::same(5),
+        bg,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(&src.path)
+            .max_rect(card.shrink2(vec2(6.0, 3.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    row.spacing_mut().item_spacing.x = 5.0;
+    row.visuals_mut().widgets.inactive.bg_fill = theme::INPUT_BG;
+
+    let mut checked = state.selected_paths.contains(&src.path);
+    if row
+        .add_enabled(
+            !state.extracting,
+            egui::Checkbox::without_text(&mut checked),
+        )
+        .changed()
+    {
+        if checked {
+            state.selected_paths.insert(src.path.clone());
+        } else {
+            state.selected_paths.remove(&src.path);
+        }
+    }
+
+    let icon_glyph = if src.kind == "video" {
+        icons::FILE_VIDEO
+    } else {
+        icons::FILE_IMAGE
+    };
+    row.label(theme::icon_text(icon_glyph, 13.5, BLUE_ICON));
+
+    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        // Media inside the folder is listed for as long as the file is there.
+        if removable && icon_button(ui, icons::X, "Gỡ nguồn", !state.extracting).clicked() {
+            commands.push(ExtractCommand::RemoveSource(src.path.clone()));
+        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.add_space(2.0);
+            let max_chars = ((ui.available_width() / 6.6) as usize).max(12);
+            let title = ui.add(
+                egui::Label::new(theme::medium_text(
+                    shorten_middle_text(&src.name, max_chars),
+                    11.5,
+                    TEXT,
+                ))
+                .truncate()
+                .sense(Sense::click()),
+            );
+            let meta = if src.kind == "video" {
+                format!(
+                    "{}×{} · {} · {}",
+                    src.width,
+                    src.height,
+                    format_time(src.duration_seconds),
+                    format_bytes(src.size_bytes)
+                )
+            } else {
+                format!(
+                    "{}×{} · {}",
+                    src.width,
+                    src.height,
+                    format_bytes(src.size_bytes)
+                )
+            };
+            let detail = ui.add(
+                egui::Label::new(egui::RichText::new(meta).size(10.5).color(TEXT_MUTED))
+                    .truncate()
+                    .sense(Sense::click()),
+            );
+            let resp = title.union(detail);
+            apply_cursor(&resp, true);
+            if resp.clicked() {
+                state.active_source_path = Some(src.path.clone());
+                state.frame_index = 0;
+                state.playing = false;
+            }
+        });
     });
 }
 
@@ -815,7 +813,7 @@ fn show_settings_panel(
     rect: Rect,
     state: &mut ExtractWorkspaceState,
     project: &ProjectState,
-    project_path: Option<&str>,
+    folder: Option<&str>,
     engine_ready: bool,
     preview_loader: &PreviewTextureLoader,
     commands: &mut Vec<ExtractCommand>,
@@ -826,12 +824,12 @@ fn show_settings_panel(
         panel_heading(ui, "Thiết lập trích xuất", None, |_| {});
 
         let mut changed = false;
-        let inner_w = (rect.width() - 24.0).max(200.0);
 
         ScrollArea::vertical()
             .id_salt("extract_settings_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let inner_w = (ui.available_width() - 22.0).max(200.0);
                 Frame::new()
                     .inner_margin(Margin::symmetric(11, 9))
                     .show(ui, |ui| {
@@ -1172,7 +1170,7 @@ fn show_settings_panel(
                                 });
                         });
 
-                        let dest = state.default_output_dir(project_path);
+                        let dest = state.default_output_dir(folder);
                         let dest_display = dest
                             .as_deref()
                             .map(|d| shorten_middle_path(d, 30))
@@ -1312,7 +1310,7 @@ fn show_gallery_panel(
     rect: Rect,
     state: &mut ExtractWorkspaceState,
     project: &ProjectState,
-    project_path: Option<&str>,
+    folder: Option<&str>,
     thumbs: &mut ThumbnailTextureCache,
     commands: &mut Vec<ExtractCommand>,
 ) {
@@ -1320,10 +1318,10 @@ fn show_gallery_panel(
     panel_frame().show(&mut gal_ui, |ui| {
         ui.set_min_size(rect.size() - vec2(2.0, 2.0));
         let heading = format!(
-            "Ảnh trong dự án ({})",
+            "Ảnh trong thư mục ({})",
             format_vi_count(project.images.len())
         );
-        let open_dir = state.default_output_dir(project_path);
+        let open_dir = state.default_output_dir(folder);
         panel_heading(ui, &heading, None, |ui| {
             if let Some(ref d) = open_dir
                 && Path::new(d).is_dir()
@@ -1358,11 +1356,11 @@ fn show_gallery_panel(
         let cols = (((avail_w + gap) / (card_w + gap)).floor() as usize).max(1);
         let total_rows = project.images.len().div_ceil(cols);
 
+        ui.spacing_mut().item_spacing.y = gap;
         ScrollArea::vertical()
             .id_salt("extract_virtual_gallery")
             .auto_shrink([false, false])
-            .show_rows(ui, card_h + gap, total_rows, |ui, row_range| {
-                ui.spacing_mut().item_spacing.y = gap;
+            .show_rows(ui, card_h, total_rows, |ui, row_range| {
                 for row in row_range {
                     let start_idx = row * cols;
                     let end_idx = (start_idx + cols).min(project.images.len());
