@@ -27,6 +27,7 @@ pub enum ToolbarAction {
     OpenRecent(String),
     AutoLabel,
     ExportDataset,
+    OpenKeymap,
 }
 
 pub fn show_toolbar(
@@ -196,6 +197,9 @@ pub fn show_toolbar(
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 7.0;
+                    if icon_button(ui, icons::SETTINGS_2, "Phím tắt", true).clicked() {
+                        action = Some(ToolbarAction::OpenKeymap);
+                    }
                     let (dot_color, badge_label, tooltip) = match engine_status {
                         EngineStatus::Checking => (
                             WARN,

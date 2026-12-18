@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::state::keymap::Keymap;
 use crate::state::project::ProjectImage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,8 +28,6 @@ impl ImageFilter {
         }
     }
 }
-
-const RESERVED_KEYS: &[char] = &['a', 'd', 'n', 'v', 'w', 'h'];
 
 pub fn matches_filter(image: &ProjectImage, filter: ImageFilter) -> bool {
     match filter {
@@ -83,11 +82,14 @@ pub fn filter_image_indices(
     out
 }
 
-/// Class shortcuts: `1`–`9` by class ID order, plus unique first Unicode letter excluding reserved keys.
-pub fn class_shortcuts(class_names: &[String]) -> HashMap<char, usize> {
+/// Class shortcuts: `1`–`9` by class ID order, plus unique first Unicode letter excluding active keymap keys.
+pub fn class_shortcuts(class_names: &[String], keymap: &Keymap) -> HashMap<char, usize> {
+    let reserved = keymap.reserved_class_chars();
     let mut keys = HashMap::new();
     for (class_id, _) in class_names.iter().take(9).enumerate() {
-        if let Some(digit) = char::from_digit((class_id + 1) as u32, 10) {
+        if let Some(digit) = char::from_digit((class_id + 1) as u32, 10)
+            && !reserved.contains(&digit)
+        {
             keys.insert(digit, class_id);
         }
     }
@@ -101,7 +103,7 @@ pub fn class_shortcuts(class_names: &[String]) -> HashMap<char, usize> {
         }
     }
     for (letter, ids) in by_letter {
-        if ids.len() == 1 && !RESERVED_KEYS.contains(&letter) {
+        if ids.len() == 1 && !reserved.contains(&letter) {
             keys.insert(letter, ids[0]);
         }
     }
@@ -150,13 +152,14 @@ mod tests {
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-        let sc = class_shortcuts(&names);
+        let km = Keymap::default();
+        let sc = class_shortcuts(&names, &km);
         assert_eq!(sc.get(&'1'), Some(&0));
         assert_eq!(sc.get(&'2'), Some(&1));
         assert_eq!(sc.get(&'b'), Some(&1));
         assert_eq!(sc.get(&'p'), Some(&8));
-        for r in RESERVED_KEYS {
-            assert!(!sc.contains_key(r), "Reserved key {r} must not bind");
+        for r in ['a', 'd', 'n', 'v', 'w', 'h'] {
+            assert!(!sc.contains_key(&r), "Reserved key {r} must not bind");
         }
     }
 
@@ -168,7 +171,7 @@ mod tests {
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-        let sc = class_shortcuts(&names);
+        let sc = class_shortcuts(&names, &Keymap::default());
         assert!(!sc.contains_key(&'c'));
         assert_eq!(sc.get(&'b'), Some(&2));
         assert_eq!(sc.get(&'z'), Some(&9));

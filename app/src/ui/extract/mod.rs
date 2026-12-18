@@ -1069,6 +1069,16 @@ fn show_settings_panel(
                             });
                         }
 
+                        if toggle_switch(
+                            ui,
+                            &mut state.options.pick_sharpest_in_window,
+                            "Chọn frame nét nhất",
+                        )
+                        .changed()
+                        {
+                            changed = true;
+                        }
+
                         if toggle_switch(ui, &mut state.options.filter_blurry, "Bỏ ảnh mờ")
                             .changed()
                         {
@@ -1082,7 +1092,7 @@ fn show_settings_panel(
                                         .size(11.5)
                                         .color(TEXT_SECONDARY),
                                 );
-                                if styled_slider(ui, &mut blur, 0..=500, "").changed() {
+                                if styled_slider(ui, &mut blur, 0..=1000, "").changed() {
                                     state.options.blur_threshold = blur as f64;
                                     changed = true;
                                 }

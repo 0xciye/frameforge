@@ -16,6 +16,7 @@ use egui::{
 use frameforge_engine::box_rules::{ObjectBox, redundant_boxes};
 
 use crate::icons;
+use crate::state::keymap::{KeyAction, KeyBinding, Keymap};
 use crate::state::project::{Annotation, ProjectImage, ProjectState};
 use crate::textures::ImageTextureCache;
 use crate::theme::{
@@ -90,6 +91,7 @@ pub enum LabelCommand {
         fingerprint: Option<String>,
     },
     OpenFolder,
+    OpenKeymap,
     ActiveImageChanged(String),
 }
 
@@ -112,7 +114,6 @@ pub struct LabelWorkspaceState {
     pub zoom_locked: bool,
     pub show_box_labels: bool,
     pub show_crosshair: bool,
-    pub show_shortcuts: bool,
     pub space_held: bool,
 
     pub history: AnnotationHistoryStore,
@@ -177,7 +178,6 @@ impl Default for LabelWorkspaceState {
             zoom_locked: false,
             show_box_labels: true,
             show_crosshair: true,
-            show_shortcuts: false,
             space_held: false,
             history: AnnotationHistoryStore::default(),
             save_states: HashMap::new(),
@@ -561,6 +561,7 @@ pub fn show_label_tab(
     image_set_revision: u64,
     has_saved_project: bool,
     textures: &mut ImageTextureCache,
+    keymap: &Keymap,
     modal_open: bool,
 ) -> Vec<LabelCommand> {
     let mut commands = Vec::new();
@@ -610,6 +611,7 @@ pub fn show_label_tab(
             active_img,
             cached_fp.as_deref(),
             can_edit,
+            keymap,
             &mut commands,
         );
     }
@@ -721,7 +723,7 @@ pub fn show_label_tab(
         &mut state.zoom_locked,
         &mut state.show_box_labels,
         &mut state.show_crosshair,
-        &mut state.show_shortcuts,
+        keymap,
         state.space_held,
         &save_status,
     ) {
@@ -772,6 +774,9 @@ pub fn show_label_tab(
             CanvasAction::OpenFolder => {
                 commands.push(LabelCommand::OpenFolder);
             }
+            CanvasAction::OpenKeymap => {
+                commands.push(LabelCommand::OpenKeymap);
+            }
             CanvasAction::CommitAnnotations(next, req_status) => {
                 if let (Some(img), Some(fp)) = (active_img, cached_fp.as_deref()) {
                     state.commit_annotations(
@@ -797,6 +802,7 @@ pub fn show_label_tab(
         cached_fp.as_deref(),
         can_edit,
         has_saved_project,
+        keymap,
         &mut commands,
     );
 
@@ -813,6 +819,7 @@ fn show_tools_panel(
     cached_fp: Option<&str>,
     can_edit: bool,
     has_saved_project: bool,
+    keymap: &Keymap,
     commands: &mut Vec<LabelCommand>,
 ) {
     let mut tools_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
@@ -852,7 +859,7 @@ fn show_tools_panel(
                                 true,
                                 false,
                             )
-                            .on_hover_text("Chọn / sửa box (V)")
+                            .on_hover_text(keymap.tooltip(KeyAction::ToolSelect, "Chọn / sửa box"))
                             .clicked()
                             {
                                 state.gesture = None;
@@ -864,15 +871,20 @@ fn show_tools_panel(
                                 ButtonTone::Secondary
                             };
                             if styled_button(ui, Some(icons::HAND), "Kéo", pan_tone, true, false)
-                                .on_hover_text("Kéo ảnh (Space)")
+                                .on_hover_text(keymap.tooltip(KeyAction::PanHold, "Kéo ảnh"))
                                 .clicked()
                             {
                                 state.gesture = None;
                                 state.tool = Tool::Pan;
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icon_button(ui, icons::REDO_2, "Làm lại (Ctrl+Y)", can_redo)
-                                    .clicked()
+                                if icon_button(
+                                    ui,
+                                    icons::REDO_2,
+                                    &keymap.tooltip(KeyAction::Redo, "Làm lại"),
+                                    can_redo,
+                                )
+                                .clicked()
                                     && let (Some(img), Some(fp)) = (active_img, cached_fp)
                                     && let Some(snap) = state.history.pop_redo(
                                         &img.path,
@@ -890,8 +902,13 @@ fn show_tools_panel(
                                         fingerprint: fp.to_owned(),
                                     });
                                 }
-                                if icon_button(ui, icons::UNDO_2, "Hoàn tác (Ctrl+Z)", can_undo)
-                                    .clicked()
+                                if icon_button(
+                                    ui,
+                                    icons::UNDO_2,
+                                    &keymap.tooltip(KeyAction::Undo, "Hoàn tác"),
+                                    can_undo,
+                                )
+                                .clicked()
                                     && let (Some(img), Some(fp)) = (active_img, cached_fp)
                                     && let Some(snap) = state.history.pop_undo(
                                         &img.path,
@@ -916,7 +933,7 @@ fn show_tools_panel(
 
                         // Classes Section
                         let project_has_labels = project.has_any_labels_or_candidates();
-                        let shortcuts = class_shortcuts(&project.class_names);
+                        let shortcuts = class_shortcuts(&project.class_names, keymap);
 
                         ui.horizontal(|ui| {
                             ui.label(theme::semibold_text("Lớp", 12.0, TEXT));
@@ -1676,10 +1693,11 @@ fn handle_label_shortcuts(
     active_img: Option<&ProjectImage>,
     cached_fp: Option<&str>,
     can_edit: bool,
+    keymap: &Keymap,
     commands: &mut Vec<LabelCommand>,
 ) {
     let typing = ctx.egui_wants_keyboard_input();
-    state.space_held = !typing && ctx.input(|i| i.key_down(Key::Space));
+    state.space_held = !typing && ctx.input(|i| keymap.get(KeyAction::PanHold).is_down(i));
     if typing {
         return;
     }
@@ -1689,23 +1707,21 @@ fn handle_label_shortcuts(
         shift,
         alt,
         pressed_esc,
-        pressed_enter,
+        pressed_review,
         pressed_del,
         fresh_del,
         pressed_backspace,
-        pressed_a,
-        pressed_d,
-        pressed_pgup,
-        pressed_pgdn,
-        pressed_n,
-        pressed_v,
-        pressed_w,
-        pressed_h,
-        pressed_z,
-        pressed_y,
-        pressed_plus,
-        pressed_minus,
-        pressed_zero,
+        pressed_prev,
+        pressed_next,
+        pressed_todo,
+        pressed_select,
+        pressed_draw,
+        pressed_labels,
+        pressed_undo,
+        pressed_redo,
+        pressed_zoom_in,
+        pressed_zoom_out,
+        pressed_zoom_reset,
         pressed_question,
         arrow_dir,
         typed_chars,
@@ -1724,49 +1740,55 @@ fn handle_label_shortcuts(
                 }
             }
         }
-        let dir = if i.key_pressed(Key::ArrowLeft) {
-            Some((-1.0, 0.0))
-        } else if i.key_pressed(Key::ArrowRight) {
-            Some((1.0, 0.0))
-        } else if i.key_pressed(Key::ArrowUp) {
-            Some((0.0, -1.0))
-        } else if i.key_pressed(Key::ArrowDown) {
-            Some((0.0, 1.0))
+        let dir = if !i.modifiers.command {
+            if i.key_pressed(Key::ArrowLeft) {
+                Some((-1.0, 0.0))
+            } else if i.key_pressed(Key::ArrowRight) {
+                Some((1.0, 0.0))
+            } else if i.key_pressed(Key::ArrowUp) {
+                Some((0.0, -1.0))
+            } else if i.key_pressed(Key::ArrowDown) {
+                Some((0.0, 1.0))
+            } else {
+                None
+            }
         } else {
             None
         };
+        let fallback_pgup = i.modifiers.is_none()
+            && i.key_pressed(Key::PageUp)
+            && !keymap.is_bound(KeyBinding::key(Key::PageUp));
+        let fallback_pgdn = i.modifiers.is_none()
+            && i.key_pressed(Key::PageDown)
+            && !keymap.is_bound(KeyBinding::key(Key::PageDown));
+        let fallback_backspace = i.modifiers.is_none()
+            && i.key_pressed(Key::Backspace)
+            && !keymap.is_bound(KeyBinding::key(Key::Backspace));
+        let fallback_redo = i.modifiers.command
+            && i.modifiers.shift
+            && !i.modifiers.alt
+            && i.key_pressed(Key::Z)
+            && !keymap.is_bound(KeyBinding::new(Key::Z, true, true, false));
         (
             i.modifiers.command,
             i.modifiers.shift,
             i.modifiers.alt,
             i.key_pressed(Key::Escape),
-            i.key_pressed(Key::Enter),
-            i.key_pressed(Key::Delete),
-            i.events.iter().any(|ev| {
-                matches!(
-                    ev,
-                    egui::Event::Key {
-                        key: Key::Delete,
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    }
-                )
-            }),
-            i.key_pressed(Key::Backspace),
-            i.key_pressed(Key::A),
-            i.key_pressed(Key::D),
-            i.key_pressed(Key::PageUp),
-            i.key_pressed(Key::PageDown),
-            i.key_pressed(Key::N),
-            i.key_pressed(Key::V),
-            i.key_pressed(Key::W),
-            i.key_pressed(Key::H),
-            i.key_pressed(Key::Z),
-            i.key_pressed(Key::Y),
-            i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals),
-            i.key_pressed(Key::Minus),
-            i.key_pressed(Key::Num0),
+            keymap.get(KeyAction::MarkReviewed).pressed(i),
+            keymap.get(KeyAction::DeleteSelected).pressed(i),
+            keymap.get(KeyAction::DeleteSelected).pressed_no_repeat(i),
+            fallback_backspace,
+            keymap.get(KeyAction::PrevImage).pressed(i) || fallback_pgup,
+            keymap.get(KeyAction::NextImage).pressed(i) || fallback_pgdn,
+            keymap.get(KeyAction::NextTodo).pressed(i),
+            keymap.get(KeyAction::ToolSelect).pressed(i),
+            keymap.get(KeyAction::ToolDraw).pressed(i),
+            keymap.get(KeyAction::ToggleBoxLabels).pressed(i),
+            keymap.get(KeyAction::Undo).pressed(i),
+            keymap.get(KeyAction::Redo).pressed(i) || fallback_redo,
+            keymap.get(KeyAction::ZoomIn).pressed(i),
+            keymap.get(KeyAction::ZoomOut).pressed(i),
+            keymap.get(KeyAction::ZoomReset).pressed(i),
             q,
             dir,
             chars,
@@ -1774,20 +1796,20 @@ fn handle_label_shortcuts(
     });
 
     // A key that leaves the box being dragged saves it first; only Escape gives it up.
-    let class_key = typed_chars
-        .iter()
-        .any(|ch| class_shortcuts(&project.class_names).contains_key(ch));
+    let class_key = !cmd_ctrl
+        && !alt
+        && typed_chars
+            .iter()
+            .any(|ch| class_shortcuts(&project.class_names, keymap).contains_key(ch));
     let mut edited = None;
-    if (pressed_enter
-        || pressed_a
-        || pressed_d
-        || pressed_pgup
-        || pressed_pgdn
-        || pressed_n
-        || pressed_v
-        || pressed_w
-        || pressed_z
-        || pressed_y
+    if (pressed_review
+        || pressed_prev
+        || pressed_next
+        || pressed_todo
+        || pressed_select
+        || pressed_draw
+        || pressed_undo
+        || pressed_redo
         || arrow_dir.is_some()
         || class_key)
         && can_edit
@@ -1819,7 +1841,7 @@ fn handle_label_shortcuts(
     let active_img = edited.as_ref().or(active_img);
 
     // Undo / Redo
-    if cmd_ctrl && pressed_z && !shift {
+    if pressed_undo {
         if let (Some(img), Some(fp)) = (active_img, cached_fp)
             && can_edit
             && let Some(snap) = state
@@ -1839,7 +1861,7 @@ fn handle_label_shortcuts(
         }
         return;
     }
-    if cmd_ctrl && (pressed_y || (pressed_z && shift)) {
+    if pressed_redo {
         if let (Some(img), Some(fp)) = (active_img, cached_fp)
             && can_edit
             && let Some(snap) = state
@@ -1860,10 +1882,6 @@ fn handle_label_shortcuts(
         return;
     }
 
-    if cmd_ctrl {
-        return;
-    }
-
     if (pressed_del || pressed_backspace) && state.gesture.is_some() {
         return;
     }
@@ -1871,8 +1889,6 @@ fn handle_label_shortcuts(
     if pressed_esc {
         if state.gesture.is_some() {
             state.gesture = None;
-        } else if state.show_shortcuts {
-            state.show_shortcuts = false;
         } else {
             state.selected_annotation_id = None;
             state.tool = Tool::Select;
@@ -1880,8 +1896,8 @@ fn handle_label_shortcuts(
         return;
     }
 
-    if pressed_question {
-        state.show_shortcuts = !state.show_shortcuts;
+    if pressed_question && !cmd_ctrl && !alt {
+        commands.push(LabelCommand::OpenKeymap);
         return;
     }
 
@@ -1982,8 +1998,8 @@ fn handle_label_shortcuts(
         return;
     }
 
-    // Enter: approve all pending AI suggestions, or confirm the pending empty image, then step to next todo
-    if pressed_enter {
+    // MarkReviewed: approve all pending AI suggestions, or confirm the pending empty image, then step to next todo
+    if pressed_review {
         if let (Some(img), Some(fp)) = (active_img, cached_fp)
             && can_edit
         {
@@ -2027,24 +2043,24 @@ fn handle_label_shortcuts(
         return;
     }
 
-    if pressed_a || pressed_pgup {
+    if pressed_prev {
         state.step_image(project, -1, false, commands);
         return;
     }
-    if pressed_d || pressed_pgdn {
+    if pressed_next {
         state.step_image(project, 1, false, commands);
         return;
     }
-    if pressed_n {
+    if pressed_todo {
         state.step_image(project, 1, true, commands);
         return;
     }
-    if pressed_v {
+    if pressed_select {
         state.gesture = None;
         state.tool = Tool::Select;
         return;
     }
-    if pressed_w {
+    if pressed_draw {
         if !project.class_names.is_empty() {
             state.gesture = None;
             state.selected_annotation_id = None;
@@ -2053,19 +2069,19 @@ fn handle_label_shortcuts(
         }
         return;
     }
-    if pressed_h {
+    if pressed_labels {
         state.show_box_labels = !state.show_box_labels;
         return;
     }
-    if pressed_plus {
+    if pressed_zoom_in {
         state.zoom = (state.zoom * ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
         return;
     }
-    if pressed_minus {
+    if pressed_zoom_out {
         state.zoom = (state.zoom / ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
         return;
     }
-    if pressed_zero {
+    if pressed_zoom_reset {
         state.zoom = 1.0;
         state.pan = Vec2::ZERO;
         return;
@@ -2073,8 +2089,8 @@ fn handle_label_shortcuts(
 
     // Class shortcuts (1-9 & unique first letter):
     // In Select mode with a box selected, reassign its class; otherwise switch drawing class cleanly.
-    if !typed_chars.is_empty() && !project.class_names.is_empty() {
-        let map = class_shortcuts(&project.class_names);
+    if !cmd_ctrl && !alt && !typed_chars.is_empty() && !project.class_names.is_empty() {
+        let map = class_shortcuts(&project.class_names, keymap);
         for ch in typed_chars {
             if let Some(&class_id) = map.get(&ch) {
                 state.gesture = None;
@@ -2188,6 +2204,7 @@ mod tests {
                     img,
                     Some("fp"),
                     true,
+                    &Keymap::default(),
                     &mut commands,
                 );
             }
@@ -2249,6 +2266,7 @@ mod tests {
         state: LabelWorkspaceState,
         project: ProjectState,
         textures: ImageTextureCache,
+        keymap: Keymap,
         revision: u64,
         saves: usize,
         deleted_images: usize,
@@ -2284,6 +2302,7 @@ mod tests {
                 },
                 project,
                 textures: ImageTextureCache::new(std::sync::Arc::new(|| {})),
+                keymap: Keymap::default(),
                 revision: 1,
                 saves: 0,
                 deleted_images: 0,
@@ -2313,14 +2332,16 @@ mod tests {
                 state,
                 project,
                 textures,
+                keymap,
                 revision,
                 ..
             } = self;
             let mut output = ctx.run_ui(input, |ui| {
                 textures.poll(ui.ctx(), Some(&state.active_path));
                 if !std::mem::replace(&mut ran, true) {
-                    commands =
-                        show_label_tab(ui, state, project, *revision, 1, true, textures, false);
+                    commands = show_label_tab(
+                        ui, state, project, *revision, 1, true, textures, keymap, false,
+                    );
                 }
             });
             output.textures_delta.clear();
@@ -2510,5 +2531,20 @@ mod tests {
         let mut next = previous.clone();
         keep_one_box_per_object(&mut next, &previous, &classes);
         assert_eq!(ids(&next), ["high"]);
+    }
+
+    #[test]
+    fn remapped_next_image_key_steps_image_and_frees_old_key() {
+        let mut b = Bench::new();
+        let first = b.state.active_path.clone();
+        b.keymap.set(KeyAction::NextImage, KeyBinding::key(Key::E));
+
+        // Old key D no longer steps to the next image.
+        b.key(Key::D, Some("d"));
+        assert_eq!(b.state.active_path, first);
+
+        // New key E steps to the next image.
+        b.key(Key::E, Some("e"));
+        assert_eq!(b.state.active_path, "other.png");
     }
 }

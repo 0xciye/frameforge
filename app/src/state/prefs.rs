@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::state::keymap::Keymap;
 use crate::theme::DEFAULT_UI_SCALE;
 
 const MAX_RECENT_FOLDERS: usize = 8;
@@ -28,6 +29,8 @@ pub struct UiPrefs {
     pub ai_panel_open: bool,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f32,
+    #[serde(default)]
+    pub keymap: Keymap,
 }
 
 fn default_source_width() -> f32 {
@@ -61,6 +64,7 @@ impl Default for UiPrefs {
             label_list_width: default_label_list_width(),
             ai_panel_open: true,
             ui_scale: DEFAULT_UI_SCALE,
+            keymap: Keymap::default(),
         }
     }
 }

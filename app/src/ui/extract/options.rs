@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 pub const UHD_WIDTH: u32 = 3840;
 pub const UHD_HEIGHT: u32 = 2160;
-pub const DEFAULT_SHARPNESS_THRESHOLD: u32 = 60;
+pub const DEFAULT_SHARPNESS_THRESHOLD: u32 = 80;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExtractionOptions {
@@ -23,6 +23,8 @@ pub struct ExtractionOptions {
     pub similarity_threshold: f64,
     #[serde(default = "default_true")]
     pub filter_blurry: bool,
+    #[serde(default = "default_true")]
+    pub pick_sharpest_in_window: bool,
     #[serde(default = "default_blur")]
     pub blur_threshold: f64,
     #[serde(default = "default_crop_mode")]
@@ -93,6 +95,7 @@ impl Default for ExtractionOptions {
             filter_duplicates: true,
             similarity_threshold: default_similarity(),
             filter_blurry: true,
+            pick_sharpest_in_window: true,
             blur_threshold: default_blur(),
             crop_mode: default_crop_mode(),
             output_width: default_size(),

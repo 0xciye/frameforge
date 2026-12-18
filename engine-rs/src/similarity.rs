@@ -119,6 +119,49 @@ pub fn gray_sharpness(gray: &GrayImage) -> f64 {
     ((sum_sq as f64) / nf - mean * mean).max(0.0)
 }
 
+/// Motion-blur-aware sharpness score: computes separate horizontal and vertical 1D second
+/// derivatives (`I[x-1] + I[x+1] - 2*I[x]` and `I[y-1] + I[y+1] - 2*I[y]`), clamps extreme
+/// spikes (such as a crisp 2 px crosshair or static HUD bar on a blurred frame), and returns
+/// `2.0 * min(var_x, var_y)`. Horizontal or vertical camera flicks collapse one axis and drop
+/// this score sharply even when orthogonal edges stay crisp.
+pub fn directional_sharpness(gray: &GrayImage) -> f64 {
+    let w = gray.width() as usize;
+    let h = gray.height() as usize;
+    if w < 3 || h < 3 {
+        return gray_sharpness(gray);
+    }
+    let raw = gray.as_raw();
+    let mut sum_x: i64 = 0;
+    let mut sum_sq_x: i64 = 0;
+    let mut sum_y: i64 = 0;
+    let mut sum_sq_y: i64 = 0;
+    let count = (w - 2) * (h - 2);
+
+    const CLAMP: i32 = 64;
+    for y in 1..h - 1 {
+        let row_up = &raw[(y - 1) * w..y * w];
+        let row_mid = &raw[y * w..(y + 1) * w];
+        let row_dn = &raw[(y + 1) * w..(y + 2) * w];
+        for x in 1..w - 1 {
+            let c2 = 2 * (row_mid[x] as i32);
+            let lx = ((row_mid[x - 1] as i32) + (row_mid[x + 1] as i32) - c2).clamp(-CLAMP, CLAMP)
+                as i64;
+            let ly = ((row_up[x] as i32) + (row_dn[x] as i32) - c2).clamp(-CLAMP, CLAMP) as i64;
+            sum_x += lx;
+            sum_sq_x += lx * lx;
+            sum_y += ly;
+            sum_sq_y += ly * ly;
+        }
+    }
+
+    let nf = count as f64;
+    let mean_x = (sum_x as f64) / nf;
+    let var_x = ((sum_sq_x as f64) / nf - mean_x * mean_x).max(0.0);
+    let mean_y = (sum_y as f64) / nf;
+    let var_y = ((sum_sq_y as f64) / nf - mean_y * mean_y).max(0.0);
+    2.0 * var_x.min(var_y)
+}
+
 /// OpenCV `COLOR_RGB2GRAY` for 8-bit images: fixed-point BT.601 weights with a 14-bit shift
 /// (R2Y 4899, G2Y 9617, B2Y 1868), so sharpness and signatures match `cv2.cvtColor`.
 #[inline]
@@ -321,6 +364,61 @@ mod tests {
         assert!(
             diff < 1e-5,
             "global brightness shift should have ~0 diff, got {diff}"
+        );
+    }
+
+    #[test]
+    fn directional_sharpness_catches_horizontal_flick_blur_and_ignores_crosshair() {
+        // Textured 128x128 frame with 16x16 blocks (realistic object-edge scale) in both axes.
+        let mut sharp = GrayImage::new(128, 128);
+        for y in 0u32..128 {
+            for x in 0u32..128 {
+                let v = if ((x / 16) + (y / 16)) % 2 == 0 {
+                    180u8
+                } else {
+                    60u8
+                };
+                sharp.put_pixel(x, y, Luma([v]));
+            }
+        }
+        let sharp_score = directional_sharpness(&sharp);
+
+        // Simulate horizontal mouse flick (9-px horizontal box blur).
+        let mut hblur = GrayImage::new(128, 128);
+        for y in 0u32..128 {
+            for x in 0u32..128 {
+                let x0 = x.saturating_sub(4);
+                let x1 = (x + 4).min(127);
+                let mut acc = 0u32;
+                let mut n = 0u32;
+                for sx in x0..=x1 {
+                    acc += sharp.get_pixel(sx, y)[0] as u32;
+                    n += 1;
+                }
+                hblur.put_pixel(x, y, Luma([(acc / n) as u8]));
+            }
+        }
+        let hblur_dir = directional_sharpness(&hblur);
+        let hblur_iso = gray_sharpness(&hblur);
+        assert!(
+            hblur_dir < sharp_score * 0.15,
+            "horizontal flick should collapse directional sharpness: sharp={sharp_score}, hblur={hblur_dir}"
+        );
+        assert!(
+            hblur_iso > hblur_dir * 3.0,
+            "isotropic Laplacian is fooled by surviving horizontal edges (iso={hblur_iso}, dir={hblur_dir})"
+        );
+
+        // Adding a crisp 2-px crosshair on a completely blurry frame must not fake sharpness.
+        let mut blurry_with_crosshair = GrayImage::from_pixel(128, 128, Luma([90u8]));
+        for d in 56..72 {
+            blurry_with_crosshair.put_pixel(d, 64, Luma([255u8]));
+            blurry_with_crosshair.put_pixel(64, d, Luma([255u8]));
+        }
+        assert!(
+            directional_sharpness(&blurry_with_crosshair) < 40.0,
+            "crosshair alone must not pass blur threshold, got {}",
+            directional_sharpness(&blurry_with_crosshair)
         );
     }
 }

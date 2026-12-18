@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use image::codecs::jpeg::JpegEncoder;
@@ -13,7 +14,7 @@ use serde_json::{Map, Value, json};
 use crate::ProgressFn;
 use crate::error::{EngineError, EngineResult};
 use crate::similarity::{
-    difference_percent, gray_sharpness, rgb_signature, rgb_to_gray, similarity_threshold,
+    difference_percent, directional_sharpness, rgb_signature, rgb_to_gray, similarity_threshold,
 };
 use crate::util::{norm_case, resolve_existing, resolve_path, sha256_bytes};
 use crate::video::{UHD_HEIGHT, UHD_WIDTH, VideoReader, read_video_frame, require_uhd};
@@ -751,6 +752,10 @@ pub fn extract_frames(
         .get("filter_blurry")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let pick_sharpest = options
+        .get("pick_sharpest_in_window")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let blur_threshold = options
         .get("blur_threshold")
         .and_then(Value::as_f64)
@@ -774,21 +779,32 @@ pub fn extract_frames(
     let mut written_images: Vec<Value> = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
     let mut groups: HashMap<String, CropGroup> = HashMap::new();
+    let mut claimed_paths: HashSet<String> = HashSet::new();
     let started = Instant::now();
     let (selected_paths, _) = candidate_paths(source_paths);
     let total_sources = selected_paths.len();
     let extraction_settings = Value::Object(options.clone());
 
     let ext = if image_format == "png" { "png" } else { "jpg" };
-    // Crops waiting to be encoded and written; PNG encoding runs on all cores instead of between frames.
-    let mut pending_writes: Vec<(RgbImage, PathBuf)> = Vec::new();
+    // Overlap GPU video decode with CPU PNG/JPEG encoding via a bounded producer-consumer queue.
+    const WRITE_QUEUE_CAP: usize = 64;
     const WRITE_BATCH: usize = 32;
+    let write_failures: Mutex<Vec<(String, EngineError)>> = Mutex::new(Vec::new());
 
-    macro_rules! flush_writes {
-        () => {{
-            if !pending_writes.is_empty() {
-                let batch = std::mem::take(&mut pending_writes);
-                let failures: Vec<(String, EngineError)> = batch
+    std::thread::scope(|scope| {
+        let (tx, rx) = mpsc::sync_channel::<(RgbImage, PathBuf)>(WRITE_QUEUE_CAP);
+        let failures_ref = &write_failures;
+        let writer_handle = scope.spawn(move || {
+            let mut batch: Vec<(RgbImage, PathBuf)> = Vec::with_capacity(WRITE_BATCH);
+            while let Ok(first) = rx.recv() {
+                batch.push(first);
+                while batch.len() < WRITE_BATCH {
+                    match rx.try_recv() {
+                        Ok(item) => batch.push(item),
+                        Err(_) => break,
+                    }
+                }
+                let errs: Vec<(String, EngineError)> = batch
                     .par_iter()
                     .filter_map(|(crop, target)| {
                         write_image_atomic(crop, target, image_format, quality as u8)
@@ -796,421 +812,618 @@ pub fn extract_frames(
                             .map(|error| (target.to_string_lossy().into_owned(), error))
                     })
                     .collect();
-                if !failures.is_empty() {
-                    let failed: std::collections::HashSet<&str> =
-                        failures.iter().map(|(path, _)| path.as_str()).collect();
-                    let listed = |item: &Value| {
-                        item.get("path")
-                            .and_then(Value::as_str)
-                            .is_some_and(|path| failed.contains(path))
-                    };
-                    written_images.retain(|item| !listed(item));
-                    exported_images -= failures.len();
-                    return Err(failures.into_iter().next().map(|(_, error)| error).unwrap());
-                }
-            }
-        }};
-    }
-
-    macro_rules! write_crop {
-        ($crop:expr, $sharpness:expr, $info:expr) => {{
-            let crop: &RgbImage = $crop;
-            let sharpness: f64 = $sharpness;
-            let info: &FrameInfo = $info;
-            let stem = info
-                .source
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "frame".to_string());
-            let base = format!("{stem}_frame_{:06}_{}", info.frame_index, info.suffix);
-            let mut target = output.join(format!("{base}.{ext}"));
-            if target.exists() && file_behavior == "skip" {
-                skipped_files += 1;
-            } else {
-                if target.exists() && file_behavior == "rename" {
-                    let mut version = 1u64;
-                    while target.exists() {
-                        target = output.join(format!("{base}_{version}.{ext}"));
-                        version += 1;
+                batch.clear();
+                if !errs.is_empty() {
+                    if let Ok(mut guard) = failures_ref.lock() {
+                        guard.extend(errs);
                     }
                 }
-                let overwritten = target.exists();
-                pending_writes.push((crop.clone(), target.clone()));
-                exported_images += 1;
-                let metadata = json!({
-                    "path": target.to_string_lossy(),
-                    "source_path": info.source.to_string_lossy(),
-                    "source_id": info.source_id,
-                    "frame_index": info.frame_index,
-                    "timestamp_seconds": info.timestamp,
-                    "crop_rect": info.crop_rect,
-                    "width": crop.width(),
-                    "height": crop.height(),
-                    "sharpness_score": sharpness,
-                    "overwritten": overwritten,
-                });
-                written_images.push(metadata);
-                if pending_writes.len() >= WRITE_BATCH {
-                    flush_writes!();
+            }
+        });
+
+        macro_rules! write_crop {
+            ($crop:expr, $sharpness:expr, $info:expr) => {{
+                let crop: &RgbImage = $crop;
+                let sharpness: f64 = $sharpness;
+                let info: &FrameInfo = $info;
+                let stem = info
+                    .source
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "frame".to_string());
+                let base = format!("{stem}_frame_{:06}_{}", info.frame_index, info.suffix);
+                let mut target = output.join(format!("{base}.{ext}"));
+                let target_taken = |p: &Path, claimed: &HashSet<String>| {
+                    p.exists() || claimed.contains(&norm_case(&p.to_string_lossy()))
+                };
+                if target_taken(&target, &claimed_paths) && file_behavior == "skip" {
+                    skipped_files += 1;
+                } else {
+                    if target_taken(&target, &claimed_paths) && file_behavior == "rename" {
+                        let mut version = 1u64;
+                        while target_taken(&target, &claimed_paths) {
+                            target = output.join(format!("{base}_{version}.{ext}"));
+                            version += 1;
+                        }
+                    }
+                    let overwritten = target.exists();
+                    claimed_paths.insert(norm_case(&target.to_string_lossy()));
+                    let _ = tx.send((crop.clone(), target.clone()));
+                    exported_images += 1;
+                    let metadata = json!({
+                        "path": target.to_string_lossy(),
+                        "source_path": info.source.to_string_lossy(),
+                        "source_id": info.source_id,
+                        "frame_index": info.frame_index,
+                        "timestamp_seconds": info.timestamp,
+                        "crop_rect": info.crop_rect,
+                        "width": crop.width(),
+                        "height": crop.height(),
+                        "sharpness_score": sharpness,
+                        "overwritten": overwritten,
+                    });
+                    written_images.push(metadata);
                 }
-            }
-        }};
-    }
+            }};
+        }
 
-    macro_rules! emit_progress {
-        ($src_idx:expr, $src:expr, $fi:expr, $fs:expr, $fe:expr) => {
-            if let Some(cb) = progress.as_mut() {
-                let elapsed = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-                cb(json!({
-                    "source_index": $src_idx + 1,
-                    "source_total": total_sources,
-                    "source_name": $src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                    "frame_index": $fi,
-                    "frame_start": $fs,
-                    "frame_end": $fe,
-                    "elapsed_seconds": elapsed,
-                    "candidate_frames": candidate_frames,
-                    "accepted_frames": accepted_frames,
-                    "candidate_crops": candidate_crops,
-                    "accepted_crops": accepted_crops,
-                    "duplicate_crops": duplicate_crops,
-                    "blurry_crops": blurry_crops,
-                    "exported_images": exported_images,
-                    "skipped_files": skipped_files,
-                    "failed_sources": failed_sources,
-                }));
-            }
-        };
-    }
+        macro_rules! emit_progress {
+            ($src_idx:expr, $src:expr, $fi:expr, $fs:expr, $fe:expr) => {
+                if let Some(cb) = progress.as_mut() {
+                    let elapsed = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+                    cb(json!({
+                        "source_index": $src_idx + 1,
+                        "source_total": total_sources,
+                        "source_name": $src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                        "frame_index": $fi,
+                        "frame_start": $fs,
+                        "frame_end": $fe,
+                        "elapsed_seconds": elapsed,
+                        "candidate_frames": candidate_frames,
+                        "accepted_frames": accepted_frames,
+                        "candidate_crops": candidate_crops,
+                        "accepted_crops": accepted_crops,
+                        "duplicate_crops": duplicate_crops,
+                        "blurry_crops": blurry_crops,
+                        "exported_images": exported_images,
+                        "skipped_files": skipped_files,
+                        "failed_sources": failed_sources,
+                    }));
+                }
+            };
+        }
 
-    macro_rules! flush_groups {
-        () => {
-            for (_, grp) in groups.drain() {
-                write_crop!(&grp.best_crop, grp.best_sharpness, &grp.frame_info);
-            }
-        };
-    }
+        macro_rules! flush_groups {
+            () => {
+                for (_, grp) in groups.drain() {
+                    write_crop!(&grp.best_crop, grp.best_sharpness, &grp.frame_info);
+                }
+            };
+        }
 
-    macro_rules! process_one_frame {
-        ($src_idx:expr, $src:expr, $sid:expr, $fi:expr, $ts:expr, $frame:expr, $fs:expr, $fe:expr) => {{
-            candidate_frames += 1;
-            let mut accepted_frame = false;
-            for (crop, suffix, crop_rect, filter_crop) in crop_frames(&$frame, options)? {
+        macro_rules! emit_center_crop {
+            ($src_idx:expr, $src:expr, $sid:expr, $fi:expr, $ts:expr, $crop:expr, $sharpness:expr, $crop_rect:expr, $fs:expr, $fe:expr) => {{
+                let crop: RgbImage = $crop;
+                let sharpness: f64 = $sharpness;
+                candidate_frames += 1;
                 candidate_crops += 1;
-                let sharpness = gray_sharpness(&rgb_to_gray(&filter_crop));
+                let mut accepted_frame = false;
                 if filter_blurry && sharpness < blur_threshold {
                     blurry_crops += 1;
-                    continue;
-                }
-                let accepted_before = accepted_frame;
-                let finfo = FrameInfo {
-                    source: $src.clone(),
-                    source_id: $sid.clone(),
-                    frame_index: $fi,
-                    timestamp: $ts,
-                    suffix: suffix.clone(),
-                    crop_rect,
-                };
-                accepted_crops += 1;
-                accepted_frame = true;
-                if !filter_duplicates {
-                    write_crop!(&crop, sharpness, &finfo);
-                    continue;
-                }
-                let current_sig = rgb_signature(&filter_crop);
-                if let Some(grp) = groups.get_mut(&suffix) {
-                    if difference_percent(&grp.anchor, &current_sig) < dup_threshold {
-                        duplicate_crops += 1;
-                        accepted_crops -= 1;
-                        accepted_frame = accepted_before;
-                        if sharpness > grp.best_sharpness {
-                            grp.best_crop = crop;
-                            grp.best_sharpness = sharpness;
-                            grp.frame_info = finfo;
-                        }
-                        continue;
-                    }
-                    let old = groups.remove(&suffix).unwrap();
-                    write_crop!(&old.best_crop, old.best_sharpness, &old.frame_info);
-                }
-                groups.insert(
-                    suffix,
-                    CropGroup {
-                        anchor: current_sig,
-                        best_crop: crop,
-                        best_sharpness: sharpness,
-                        frame_info: finfo,
-                    },
-                );
-            }
-            if accepted_frame {
-                accepted_frames += 1;
-            }
-            if candidate_frames % 20 == 0 {
-                emit_progress!($src_idx, $src, $fi as i64, $fs, $fe);
-            }
-        }};
-    }
-
-    for (source_index, source) in selected_paths.iter().enumerate() {
-        if max_frames > 0 && candidate_frames >= max_frames {
-            break;
-        }
-        let mut frame_start = 0u64;
-        let mut frame_end: Option<u64> = None;
-
-        let step_res: EngineResult<()> = (|| {
-            let info = probe_media(&source.to_string_lossy())?;
-            let sid = source_identity(source)?;
-            if info.get("kind").and_then(Value::as_str) == Some("image") {
-                frame_start = 0;
-                frame_end = Some(1);
-                let frame = read_rgb_image(source)
-                    .ok_or_else(|| EngineError::msg("Không đọc được ảnh nguồn."))?;
-                process_one_frame!(
-                    source_index,
-                    source,
-                    sid,
-                    0u64,
-                    0.0f64,
-                    frame,
-                    frame_start,
-                    frame_end
-                );
-            } else {
-                flush_groups!();
-                let fps = info.get("fps").and_then(Value::as_f64);
-                let frame_count = info.get("frame_count").and_then(Value::as_u64);
-                let unit = options
-                    .get("interval_unit")
-                    .and_then(Value::as_str)
-                    .unwrap_or("frames");
-                let interval = options
-                    .get("interval")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(10.0);
-                if interval <= 0.0 || !interval.is_finite() {
-                    return Err(EngineError::msg("Khoảng lấy mẫu phải lớn hơn 0."));
-                }
-                let start_seconds = options
-                    .get("start_seconds")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0)
-                    .max(0.0);
-                let end_seconds = options.get("end_seconds").and_then(Value::as_f64);
-
-                if let Some(f) = fps {
-                    frame_start = (start_seconds * f).round().max(0.0) as u64;
-                    if let Some(es) = end_seconds {
-                        let req_end = ((es * f).round().max(0.0) as u64).max(frame_start + 1);
-                        frame_end = Some(frame_count.map(|fc| fc.min(req_end)).unwrap_or(req_end));
-                    } else if let Some(fc) = frame_count {
-                        if fc > frame_start {
-                            frame_end = Some(fc);
-                        }
-                    }
-                }
-                emit_progress!(
-                    source_index,
-                    source,
-                    frame_start as i64,
-                    frame_start,
-                    frame_end
-                );
-
-                let mut reader = VideoReader::open(source)?;
-                // Jump to the key frame before the start instead of decoding everything before it
-                // (a 3 s span 150 s into a 4K video took 69 s instead of 2.4 s).
-                if fps.is_some() && start_seconds > 0.0 {
-                    reader.seek_before(start_seconds)?;
-                }
-                let mut next_ts = start_seconds;
-                let mut fidx = 0u64;
-                let mut last_index: Option<u64> = None;
-                let mut sampled = 0usize;
-                let mut last_ts = -1.0f64;
-                let remaining = if max_frames > 0 {
-                    max_frames.saturating_sub(candidate_frames)
                 } else {
-                    usize::MAX
-                };
-
-                while let Some((reported, fw, fh, sample)) = reader.read_next_sample()? {
-                    require_uhd(fw, fh)?;
-                    let fallback = fps.map(|f| fidx as f64 / f).unwrap_or(fidx as f64);
-                    let ts = if reported.is_finite() && reported > last_ts {
-                        reported
+                    let finfo = FrameInfo {
+                        source: $src.clone(),
+                        source_id: $sid.clone(),
+                        frame_index: $fi,
+                        timestamp: $ts,
+                        suffix: "center".to_string(),
+                        crop_rect: $crop_rect,
+                    };
+                    accepted_crops += 1;
+                    accepted_frame = true;
+                    if !filter_duplicates {
+                        write_crop!(&crop, sharpness, &finfo);
                     } else {
-                        fallback
-                    };
-                    last_ts = ts;
-                    // Frame numbers follow the timestamp so they stay right after seeking, and match
-                    // the frame index the preview seeks to. Kept strictly increasing for file names.
-                    let by_time = fps
-                        .map(|f| (ts * f).round().max(0.0) as u64)
-                        .unwrap_or(fidx);
-                    let cur_idx = match last_index {
-                        Some(previous) if by_time <= previous => previous + 1,
-                        _ => by_time,
-                    };
-                    last_index = Some(cur_idx);
-                    fidx += 1;
+                        let current_sig = rgb_signature(&crop);
+                        let suffix = "center".to_string();
+                        if let Some(grp) = groups.get_mut(&suffix) {
+                            if difference_percent(&grp.anchor, &current_sig) < dup_threshold {
+                                duplicate_crops += 1;
+                                accepted_crops -= 1;
+                                accepted_frame = false;
+                                if sharpness > grp.best_sharpness {
+                                    grp.best_crop = crop;
+                                    grp.best_sharpness = sharpness;
+                                    grp.frame_info = finfo;
+                                }
+                            } else {
+                                let old = groups.remove(&suffix).unwrap();
+                                write_crop!(&old.best_crop, old.best_sharpness, &old.frame_info);
+                                groups.insert(
+                                    suffix,
+                                    CropGroup {
+                                        anchor: current_sig,
+                                        best_crop: crop,
+                                        best_sharpness: sharpness,
+                                        frame_info: finfo,
+                                    },
+                                );
+                            }
+                        } else {
+                            groups.insert(
+                                suffix,
+                                CropGroup {
+                                    anchor: current_sig,
+                                    best_crop: crop,
+                                    best_sharpness: sharpness,
+                                    frame_info: finfo,
+                                },
+                            );
+                        }
+                    }
+                }
+                if accepted_frame {
+                    accepted_frames += 1;
+                }
+                if candidate_frames % 20 == 0 {
+                    emit_progress!($src_idx, $src, $fi as i64, $fs, $fe);
+                }
+            }};
+        }
 
-                    if ts < start_seconds {
+        macro_rules! process_one_frame {
+            ($src_idx:expr, $src:expr, $sid:expr, $fi:expr, $ts:expr, $frame:expr, $fs:expr, $fe:expr) => {{
+                candidate_frames += 1;
+                let mut accepted_frame = false;
+                for (crop, suffix, crop_rect, filter_crop) in crop_frames(&$frame, options)? {
+                    candidate_crops += 1;
+                    let sharpness = directional_sharpness(&rgb_to_gray(&filter_crop));
+                    if filter_blurry && sharpness < blur_threshold {
+                        blurry_crops += 1;
                         continue;
                     }
-                    if let Some(es) = end_seconds {
-                        if ts > es {
-                            break;
+                    let accepted_before = accepted_frame;
+                    let finfo = FrameInfo {
+                        source: $src.clone(),
+                        source_id: $sid.clone(),
+                        frame_index: $fi,
+                        timestamp: $ts,
+                        suffix: suffix.clone(),
+                        crop_rect,
+                    };
+                    accepted_crops += 1;
+                    accepted_frame = true;
+                    if !filter_duplicates {
+                        write_crop!(&crop, sharpness, &finfo);
+                        continue;
+                    }
+                    let current_sig = rgb_signature(&filter_crop);
+                    if let Some(grp) = groups.get_mut(&suffix) {
+                        if difference_percent(&grp.anchor, &current_sig) < dup_threshold {
+                            duplicate_crops += 1;
+                            accepted_crops -= 1;
+                            accepted_frame = accepted_before;
+                            if sharpness > grp.best_sharpness {
+                                grp.best_crop = crop;
+                                grp.best_sharpness = sharpness;
+                                grp.frame_info = finfo;
+                            }
+                            continue;
+                        }
+                        let old = groups.remove(&suffix).unwrap();
+                        write_crop!(&old.best_crop, old.best_sharpness, &old.frame_info);
+                    }
+                    groups.insert(
+                        suffix,
+                        CropGroup {
+                            anchor: current_sig,
+                            best_crop: crop,
+                            best_sharpness: sharpness,
+                            frame_info: finfo,
+                        },
+                    );
+                }
+                if accepted_frame {
+                    accepted_frames += 1;
+                }
+                if candidate_frames % 20 == 0 {
+                    emit_progress!($src_idx, $src, $fi as i64, $fs, $fe);
+                }
+            }};
+        }
+
+        struct BestWindowCenter {
+            window_id: u64,
+            crop: RgbImage,
+            sharpness: f64,
+            frame_index: u64,
+            timestamp: f64,
+            crop_rect: Value,
+        }
+
+        struct BestWindowFull {
+            window_id: u64,
+            frame: RgbImage,
+            sharpness: f64,
+            frame_index: u64,
+            timestamp: f64,
+        }
+
+        for (source_index, source) in selected_paths.iter().enumerate() {
+            if max_frames > 0 && candidate_frames >= max_frames {
+                break;
+            }
+            let mut frame_start = 0u64;
+            let mut frame_end: Option<u64> = None;
+
+            let step_res: EngineResult<()> = (|| {
+                let info = probe_media(&source.to_string_lossy())?;
+                let sid = source_identity(source)?;
+                if info.get("kind").and_then(Value::as_str) == Some("image") {
+                    frame_start = 0;
+                    frame_end = Some(1);
+                    let frame = read_rgb_image(source)
+                        .ok_or_else(|| EngineError::msg("Không đọc được ảnh nguồn."))?;
+                    process_one_frame!(
+                        source_index,
+                        source,
+                        sid,
+                        0u64,
+                        0.0f64,
+                        frame,
+                        frame_start,
+                        frame_end
+                    );
+                } else {
+                    flush_groups!();
+                    let fps = info.get("fps").and_then(Value::as_f64);
+                    let frame_count = info.get("frame_count").and_then(Value::as_u64);
+                    let unit = options
+                        .get("interval_unit")
+                        .and_then(Value::as_str)
+                        .unwrap_or("frames");
+                    let interval = options
+                        .get("interval")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(10.0);
+                    if interval <= 0.0 || !interval.is_finite() {
+                        return Err(EngineError::msg("Khoảng lấy mẫu phải lớn hơn 0."));
+                    }
+                    let start_seconds = options
+                        .get("start_seconds")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0)
+                        .max(0.0);
+                    let end_seconds = options.get("end_seconds").and_then(Value::as_f64);
+
+                    if let Some(f) = fps {
+                        frame_start = (start_seconds * f).round().max(0.0) as u64;
+                        if let Some(es) = end_seconds {
+                            let req_end = ((es * f).round().max(0.0) as u64).max(frame_start + 1);
+                            frame_end =
+                                Some(frame_count.map(|fc| fc.min(req_end)).unwrap_or(req_end));
+                        } else if let Some(fc) = frame_count {
+                            if fc > frame_start {
+                                frame_end = Some(fc);
+                            }
                         }
                     }
-                    let selected = match unit {
-                        "frames" => {
-                            let step = (interval as u64).max(1);
-                            cur_idx % step == 0
-                        }
-                        "seconds" => {
-                            if ts + 1e-6 >= next_ts {
-                                next_ts = ts + interval;
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        _ => return Err(EngineError::msg("Đơn vị lấy mẫu không hợp lệ.")),
+                    emit_progress!(
+                        source_index,
+                        source,
+                        frame_start as i64,
+                        frame_start,
+                        frame_end
+                    );
+
+                    let mut reader = VideoReader::open(source)?;
+                    // Jump to the key frame before the start instead of decoding everything before it
+                    // (a 3 s span 150 s into a 4K video took 69 s instead of 2.4 s).
+                    if fps.is_some() && start_seconds > 0.0 {
+                        reader.seek_before(start_seconds)?;
+                    }
+                    let mut next_ts = start_seconds;
+                    let mut next_sub_ts = start_seconds;
+                    let mut fidx = 0u64;
+                    let mut last_index: Option<u64> = None;
+                    let mut sampled = 0usize;
+                    let mut last_ts = -1.0f64;
+                    let mut can_mid_seek = fps.is_some() && !pick_sharpest;
+                    let remaining = if max_frames > 0 {
+                        max_frames.saturating_sub(candidate_frames)
+                    } else {
+                        usize::MAX
                     };
-                    if selected {
-                        if mode == "center" {
-                            let cw = width as u32;
-                            let ch = height as u32;
-                            if cw > fw || ch > fh {
-                                return Err(EngineError::msg(format!(
-                                    "Crop {cw}×{ch} vượt quá khung nguồn {fw}×{fh}; giảm kích thước crop hoặc chọn nguồn phù hợp."
-                                )));
+
+                    let max_window_samples: u64 = if mode == "center" { 8 } else { 4 };
+                    let mut best_center: Option<BestWindowCenter> = None;
+                    let mut best_full: Option<BestWindowFull> = None;
+
+                    while let Some((reported, fw, fh, sample)) = reader.read_next_sample()? {
+                        require_uhd(fw, fh)?;
+                        let fallback = fps.map(|f| fidx as f64 / f).unwrap_or(fidx as f64);
+                        let ts = if reported.is_finite() && reported > last_ts {
+                            reported
+                        } else {
+                            fallback
+                        };
+                        last_ts = ts;
+                        // Frame numbers follow the timestamp so they stay right after seeking, and match
+                        // the frame index the preview seeks to. Kept strictly increasing for file names.
+                        let by_time = fps
+                            .map(|f| (ts * f).round().max(0.0) as u64)
+                            .unwrap_or(fidx);
+                        let cur_idx = match last_index {
+                            Some(previous) if by_time <= previous => previous + 1,
+                            _ => by_time,
+                        };
+                        last_index = Some(cur_idx);
+                        fidx += 1;
+
+                        if ts < start_seconds {
+                            continue;
+                        }
+                        if let Some(es) = end_seconds {
+                            if ts > es {
+                                break;
                             }
-                            let x0 = (fw - cw) / 2;
-                            let y0 = (fh - ch) / 2;
-                            let crop = reader.decode_sample_roi(&sample, Some((x0, y0, cw, ch)))?;
-                            let crop_rect = json!({ "x": x0, "y": y0, "width": cw, "height": ch });
-                            candidate_frames += 1;
-                            candidate_crops += 1;
-                            let mut accepted_frame = false;
-                            let sharpness = gray_sharpness(&rgb_to_gray(&crop));
-                            if filter_blurry && sharpness < blur_threshold {
-                                blurry_crops += 1;
-                            } else {
-                                let finfo = FrameInfo {
-                                    source: source.clone(),
-                                    source_id: sid.clone(),
-                                    frame_index: cur_idx,
-                                    timestamp: ts,
-                                    suffix: "center".to_string(),
-                                    crop_rect,
-                                };
-                                accepted_crops += 1;
-                                accepted_frame = true;
-                                if !filter_duplicates {
-                                    write_crop!(&crop, sharpness, &finfo);
-                                } else {
-                                    let current_sig = rgb_signature(&crop);
-                                    let suffix = "center".to_string();
-                                    if let Some(grp) = groups.get_mut(&suffix) {
-                                        if difference_percent(&grp.anchor, &current_sig)
-                                            < dup_threshold
-                                        {
-                                            duplicate_crops += 1;
-                                            accepted_crops -= 1;
-                                            accepted_frame = false;
-                                            if sharpness > grp.best_sharpness {
-                                                grp.best_crop = crop;
-                                                grp.best_sharpness = sharpness;
-                                                grp.frame_info = finfo;
-                                            }
-                                        } else {
-                                            let old = groups.remove(&suffix).unwrap();
-                                            write_crop!(
-                                                &old.best_crop,
-                                                old.best_sharpness,
-                                                &old.frame_info
-                                            );
-                                            groups.insert(
-                                                suffix,
-                                                CropGroup {
-                                                    anchor: current_sig,
-                                                    best_crop: crop,
-                                                    best_sharpness: sharpness,
-                                                    frame_info: finfo,
-                                                },
-                                            );
-                                        }
-                                    } else {
-                                        groups.insert(
-                                            suffix,
-                                            CropGroup {
-                                                anchor: current_sig,
-                                                best_crop: crop,
-                                                best_sharpness: sharpness,
-                                                frame_info: finfo,
-                                            },
-                                        );
-                                    }
+                        }
+
+                        if pick_sharpest {
+                            let (window_id, is_sub_sample) = match unit {
+                                "frames" => {
+                                    let step = (interval as u64).max(1);
+                                    let sub_step = (step / max_window_samples).max(1);
+                                    (cur_idx / step, (cur_idx % step) % sub_step == 0)
                                 }
-                            }
-                            if accepted_frame {
-                                accepted_frames += 1;
-                            }
-                            if candidate_frames % 20 == 0 {
-                                emit_progress!(
+                                "seconds" => {
+                                    let wid =
+                                        ((ts - start_seconds).max(0.0) / interval).floor() as u64;
+                                    let sub_interval = interval / (max_window_samples as f64);
+                                    let take = ts + 1e-6 >= next_sub_ts;
+                                    if take {
+                                        next_sub_ts = ts + sub_interval;
+                                    }
+                                    (wid, take)
+                                }
+                                _ => return Err(EngineError::msg("Đơn vị lấy mẫu không hợp lệ.")),
+                            };
+
+                            // Flush previous window's sharpest winner when entering a new window.
+                            if let Some(prev) = best_center.as_ref()
+                                && prev.window_id != window_id
+                            {
+                                let prev = best_center.take().unwrap();
+                                emit_center_crop!(
                                     source_index,
                                     source,
-                                    cur_idx as i64,
+                                    sid,
+                                    prev.frame_index,
+                                    prev.timestamp,
+                                    prev.crop,
+                                    prev.sharpness,
+                                    prev.crop_rect,
+                                    frame_start,
+                                    frame_end
+                                );
+                                sampled += 1;
+                                if sampled >= remaining {
+                                    break;
+                                }
+                            }
+                            if let Some(prev) = best_full.as_ref()
+                                && prev.window_id != window_id
+                            {
+                                let prev = best_full.take().unwrap();
+                                process_one_frame!(
+                                    source_index,
+                                    source,
+                                    sid,
+                                    prev.frame_index,
+                                    prev.timestamp,
+                                    prev.frame,
+                                    frame_start,
+                                    frame_end
+                                );
+                                sampled += 1;
+                                if sampled >= remaining {
+                                    break;
+                                }
+                            }
+
+                            if !is_sub_sample {
+                                continue;
+                            }
+
+                            if mode == "center" {
+                                let cw = width as u32;
+                                let ch = height as u32;
+                                if cw > fw || ch > fh {
+                                    return Err(EngineError::msg(format!(
+                                        "Crop {cw}×{ch} vượt quá khung nguồn {fw}×{fh}; giảm kích thước crop hoặc chọn nguồn phù hợp."
+                                    )));
+                                }
+                                let x0 = (fw - cw) / 2;
+                                let y0 = (fh - ch) / 2;
+                                let crop =
+                                    reader.decode_sample_roi(&sample, Some((x0, y0, cw, ch)))?;
+                                let sharpness = directional_sharpness(&rgb_to_gray(&crop));
+                                let replace =
+                                    best_center.as_ref().is_none_or(|b| sharpness > b.sharpness);
+                                if replace {
+                                    best_center = Some(BestWindowCenter {
+                                        window_id,
+                                        crop,
+                                        sharpness,
+                                        frame_index: cur_idx,
+                                        timestamp: ts,
+                                        crop_rect: json!({ "x": x0, "y": y0, "width": cw, "height": ch }),
+                                    });
+                                }
+                            } else {
+                                let frame = reader.decode_sample_roi(&sample, None)?;
+                                let sharpness = directional_sharpness(&rgb_to_gray(&frame));
+                                let replace =
+                                    best_full.as_ref().is_none_or(|b| sharpness > b.sharpness);
+                                if replace {
+                                    best_full = Some(BestWindowFull {
+                                        window_id,
+                                        frame,
+                                        sharpness,
+                                        frame_index: cur_idx,
+                                        timestamp: ts,
+                                    });
+                                }
+                            }
+                            continue;
+                        }
+
+                        let selected = match unit {
+                            "frames" => {
+                                let step = (interval as u64).max(1);
+                                cur_idx % step == 0
+                            }
+                            "seconds" => {
+                                if ts + 1e-6 >= next_ts {
+                                    next_ts = ts + interval;
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            _ => return Err(EngineError::msg("Đơn vị lấy mẫu không hợp lệ.")),
+                        };
+                        if selected {
+                            if mode == "center" {
+                                let cw = width as u32;
+                                let ch = height as u32;
+                                if cw > fw || ch > fh {
+                                    return Err(EngineError::msg(format!(
+                                        "Crop {cw}×{ch} vượt quá khung nguồn {fw}×{fh}; giảm kích thước crop hoặc chọn nguồn phù hợp."
+                                    )));
+                                }
+                                let x0 = (fw - cw) / 2;
+                                let y0 = (fh - ch) / 2;
+                                let crop =
+                                    reader.decode_sample_roi(&sample, Some((x0, y0, cw, ch)))?;
+                                let crop_rect =
+                                    json!({ "x": x0, "y": y0, "width": cw, "height": ch });
+                                let sharpness = directional_sharpness(&rgb_to_gray(&crop));
+                                emit_center_crop!(
+                                    source_index,
+                                    source,
+                                    sid,
+                                    cur_idx,
+                                    ts,
+                                    crop,
+                                    sharpness,
+                                    crop_rect,
+                                    frame_start,
+                                    frame_end
+                                );
+                            } else {
+                                let frame = reader.decode_sample_roi(&sample, None)?;
+                                process_one_frame!(
+                                    source_index,
+                                    source,
+                                    sid,
+                                    cur_idx,
+                                    ts,
+                                    frame,
                                     frame_start,
                                     frame_end
                                 );
                             }
-                        } else {
-                            let frame = reader.decode_sample_roi(&sample, None)?;
+                            sampled += 1;
+                            if sampled >= remaining {
+                                break;
+                            }
+
+                            // When sampling sparsely (>= 4 s apart), skip ahead via keyframe seek.
+                            if can_mid_seek {
+                                let next_target = match unit {
+                                    "seconds" => Some(next_ts),
+                                    "frames" => fps.map(|f| {
+                                        let step = (interval as u64).max(1);
+                                        ((cur_idx / step + 1) * step) as f64 / f
+                                    }),
+                                    _ => None,
+                                };
+                                if let Some(target_ts) = next_target
+                                    && target_ts - ts >= 4.0
+                                    && end_seconds.is_none_or(|es| target_ts <= es)
+                                {
+                                    if !reader.try_seek_forward(ts, target_ts)? {
+                                        can_mid_seek = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Flush the final window if sharpest-in-window mode has a pending winner.
+                    if sampled < remaining {
+                        if let Some(prev) = best_center.take() {
+                            emit_center_crop!(
+                                source_index,
+                                source,
+                                sid,
+                                prev.frame_index,
+                                prev.timestamp,
+                                prev.crop,
+                                prev.sharpness,
+                                prev.crop_rect,
+                                frame_start,
+                                frame_end
+                            );
+                        } else if let Some(prev) = best_full.take() {
                             process_one_frame!(
                                 source_index,
                                 source,
                                 sid,
-                                cur_idx,
-                                ts,
-                                frame,
+                                prev.frame_index,
+                                prev.timestamp,
+                                prev.frame,
                                 frame_start,
                                 frame_end
                             );
                         }
-                        sampled += 1;
-                        if sampled >= remaining {
-                            break;
-                        }
                     }
+                    flush_groups!();
                 }
-                flush_groups!();
+                Ok(())
+            })();
+
+            if let Err(err) = step_res {
+                failed_sources += 1;
+                errors.push(json!({
+                    "path": source.to_string_lossy(),
+                    "message": err.to_string(),
+                }));
             }
-            flush_writes!();
-            Ok(())
-        })();
-
-        if let Err(err) = step_res {
-            failed_sources += 1;
-            errors.push(json!({
-                "path": source.to_string_lossy(),
-                "message": err.to_string(),
-            }));
+            emit_progress!(source_index, source, -1i64, frame_start, frame_end);
         }
-        emit_progress!(source_index, source, -1i64, frame_start, frame_end);
-    }
 
-    if let Err(err) = (|| -> EngineResult<()> {
         flush_groups!();
-        flush_writes!();
-        Ok(())
-    })() {
+        drop(tx);
+        let _ = writer_handle.join();
+    });
+
+    if let Ok(mut failures) = write_failures.into_inner()
+        && !failures.is_empty()
+    {
+        let failed: HashSet<String> = failures.iter().map(|(path, _)| path.clone()).collect();
+        let listed = |item: &Value| {
+            item.get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|path| failed.contains(path))
+        };
+        written_images.retain(|item| !listed(item));
+        exported_images = exported_images.saturating_sub(failures.len());
         failed_sources += 1;
+        let (path, err) = failures.remove(0);
         errors.push(json!({
-            "path": output.to_string_lossy(),
+            "path": path,
             "message": err.to_string(),
         }));
     }

@@ -783,25 +783,46 @@ impl OnnxDetector {
         let h = self.info.input_height;
         let w = self.info.input_width;
         let is_fp16 = self.info.input_float16;
-        // Decode, letterbox and build CHW tensors in parallel on CPU threads, preserving order.
-        let prepared_batch: Vec<EngineResult<PreparedInput>> = paths
-            .par_iter()
-            .map(|p| {
-                let img = read_rgb_image(p).ok_or_else(|| {
-                    let name = p
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    EngineError::msg(format!("Không đọc được ảnh inference: {name}"))
-                })?;
-                prepare_rgb_input(&img, h, w, is_fp16)
-            })
-            .collect();
 
-        let mut out = Vec::with_capacity(paths.len());
-        for item in prepared_batch {
-            out.push(self.detect_prepared(item?, conf, iou, classes, max_det)?);
+        let load_one = |p: &std::path::PathBuf| -> EngineResult<PreparedInput> {
+            let img = read_rgb_image(p).ok_or_else(|| {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                EngineError::msg(format!("Không đọc được ảnh inference: {name}"))
+            })?;
+            prepare_rgb_input(&img, h, w, is_fp16)
+        };
+
+        if paths.len() <= 1 {
+            let mut out = Vec::with_capacity(paths.len());
+            for p in paths {
+                out.push(self.detect_prepared(load_one(p)?, conf, iou, classes, max_det)?);
+            }
+            return Ok(out);
         }
+
+        // Overlap CPU decode + letterbox preprocessing (parallel sub-batches) with GPU DirectML execution.
+        let mut out = Vec::with_capacity(paths.len());
+        std::thread::scope(|scope| -> EngineResult<()> {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<EngineResult<PreparedInput>>(8);
+            scope.spawn(move || {
+                for sub in paths.chunks(4) {
+                    let prepared: Vec<EngineResult<PreparedInput>> =
+                        sub.par_iter().map(load_one).collect();
+                    for item in prepared {
+                        if tx.send(item).is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+            for item in rx {
+                out.push(self.detect_prepared(item?, conf, iou, classes, max_det)?);
+            }
+            Ok(())
+        })?;
         Ok(out)
     }
 }

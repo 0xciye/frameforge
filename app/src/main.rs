@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align, Align2, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Stroke, StrokeKind, Vec2,
+    Align, Align2, Color32, CornerRadius, Frame, Id, Layout, Margin, Stroke, StrokeKind, Vec2,
     ViewportBuilder, ViewportCommand,
 };
 use egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, wgpu};
@@ -28,6 +28,7 @@ use crate::backend::types::{
     BackendEvent, EngineStatus, HealthResponse, InferenceCapabilities, JobId,
 };
 use crate::backend::worker::WORKER_CANCELLED;
+use crate::state::keymap::KeyAction;
 use crate::state::prefs::UiPrefs;
 use crate::state::project::{
     Annotation, MediaSource, NegativeCandidate, ProjectImage, ProjectState, folder_name,
@@ -43,6 +44,7 @@ use crate::ui::dataset::{
 };
 use crate::ui::extract::options::{ExtractionOptions, ExtractionProgress};
 use crate::ui::extract::{ExtractCommand, ExtractWorkspaceState, show_extract_tab};
+use crate::ui::keymap_modal::{KeymapModalState, show_keymap_modal};
 use crate::ui::label::canvas::SaveStatus;
 use crate::ui::label::model_panel::{InferenceProgressState, RegisteredModel};
 use crate::ui::label::{LabelCommand, LabelWorkspaceState, show_label_tab};
@@ -337,6 +339,7 @@ struct FrameForgeApp {
     saved_notice_until: Option<Instant>,
 
     active_modal: Option<ActiveModal>,
+    keymap_modal: KeymapModalState,
     allow_close: bool,
     closing: bool,
 
@@ -418,6 +421,7 @@ impl FrameForgeApp {
             restore_checked: false,
             saved_notice_until: None,
             active_modal: None,
+            keymap_modal: KeymapModalState::default(),
             allow_close: false,
             closing: false,
             active_tab: launch.initial_tab,
@@ -1043,6 +1047,7 @@ impl FrameForgeApp {
                     }
                 }
                 LabelCommand::OpenFolder => self.request_open_folder(None),
+                LabelCommand::OpenKeymap => self.keymap_modal.toggle(),
                 LabelCommand::ActiveImageChanged(path) => {
                     if let Some(folder) = self.folder().map(str::to_owned) {
                         self.prefs.set_last_image(&folder, &path);
@@ -2836,27 +2841,27 @@ impl FrameForgeApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.active_modal.is_some() {
+        if self.active_modal.is_some() || self.keymap_modal.open || ctx.egui_wants_keyboard_input()
+        {
             return;
         }
         let mut scale_delta = 0.0_f32;
         let mut reset_scale = false;
         let mut cmd_open = false;
 
+        let keymap = &self.prefs.keymap;
         ctx.input(|i| {
-            if i.modifiers.command {
-                if i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals) {
-                    scale_delta += 0.06;
-                }
-                if i.key_pressed(Key::Minus) {
-                    scale_delta -= 0.06;
-                }
-                if i.key_pressed(Key::Num0) {
-                    reset_scale = true;
-                }
-                if i.key_pressed(Key::O) {
-                    cmd_open = true;
-                }
+            if keymap.get(KeyAction::UiScaleUp).pressed(i) {
+                scale_delta += 0.06;
+            }
+            if keymap.get(KeyAction::UiScaleDown).pressed(i) {
+                scale_delta -= 0.06;
+            }
+            if keymap.get(KeyAction::UiScaleReset).pressed(i) {
+                reset_scale = true;
+            }
+            if keymap.get(KeyAction::OpenFolder).pressed(i) {
+                cmd_open = true;
             }
         });
 
@@ -2919,6 +2924,9 @@ impl eframe::App for FrameForgeApp {
                         }
                         ToolbarAction::ExportDataset => {
                             self.active_tab = ActiveTab::Dataset;
+                        }
+                        ToolbarAction::OpenKeymap => {
+                            self.keymap_modal.toggle();
                         }
                     }
                 }
@@ -2993,7 +3001,7 @@ impl eframe::App for FrameForgeApp {
         let mut dataset_commands = Vec::new();
         let workspace = self.workspace.clone();
         let engine_ready = matches!(self.engine_status, EngineStatus::Ready { .. });
-        let modal_open = self.active_modal.is_some();
+        let modal_open = self.active_modal.is_some() || self.keymap_modal.open;
         egui::CentralPanel::default()
             .frame(Frame::new().fill(APP_BG))
             .show(ui, |ui| match self.active_tab {
@@ -3018,6 +3026,7 @@ impl eframe::App for FrameForgeApp {
                         self.image_set_revision,
                         workspace.is_some(),
                         &mut self.textures,
+                        &self.prefs.keymap,
                         modal_open,
                     );
                 }
@@ -3045,6 +3054,9 @@ impl eframe::App for FrameForgeApp {
 
         self.handle_dropped_files(&ctx);
         self.show_active_modal(&ctx);
+        if show_keymap_modal(&ctx, &mut self.keymap_modal, &mut self.prefs.keymap) {
+            self.save_prefs();
+        }
         self.tick_bench_after_ui(ui_start);
     }
 }

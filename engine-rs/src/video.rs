@@ -523,6 +523,33 @@ mod win_mf {
             Ok(())
         }
 
+        /// Opportunistically jumps forward toward `target_seconds` when sampling with a large interval.
+        /// Returns `Ok(true)` if the reader moved forward without overshooting `target_seconds`,
+        /// or `Ok(false)` if the stream's keyframe spacing makes mid-video seeking unhelpful.
+        pub fn try_seek_forward(
+            &mut self,
+            current_seconds: f64,
+            target_seconds: f64,
+        ) -> EngineResult<bool> {
+            let half = self.half_frame();
+            let probe = (target_seconds - 0.5).max(current_seconds);
+            self.seek_seconds(probe)?;
+            let Some(first) = self.read_next_sample()? else {
+                return Ok(false);
+            };
+            if first.0 > current_seconds + 0.5 && first.0 <= target_seconds + half {
+                self.pending = Some(first);
+                return Ok(true);
+            }
+            if first.0 > target_seconds + half {
+                // Overshot target; seek back to current_seconds so no frames are missed.
+                self.seek_before(current_seconds)?;
+            } else {
+                self.pending = Some(first);
+            }
+            Ok(false)
+        }
+
         /// The frame shown at `seconds`: seek to the preceding key frame, then decode forward.
         pub fn read_frame_at(&mut self, seconds: f64) -> EngineResult<Option<RgbImage>> {
             self.seek_before(seconds)?;

@@ -1,15 +1,13 @@
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, PointerButton,
-    Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, Layout, PointerButton, Pos2, Rect, Sense,
+    Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
 use crate::icons;
+use crate::state::keymap::{KeyAction, Keymap};
 use crate::state::project::{Annotation, ProjectImage, format_vi_count};
 use crate::textures::TextureLookup;
-use crate::theme::{
-    self, BLUE, BLUE_BORDER, BLUE_SOFT, DANGER, LINE_SOFT, OK, PANEL_BG, PANEL_INSET, TEXT,
-    TEXT_MUTED, TEXT_SECONDARY,
-};
+use crate::theme::{self, BLUE, DANGER, LINE_SOFT, OK, PANEL_INSET, TEXT_MUTED, TEXT_SECONDARY};
 use crate::ui::label::geometry::{
     Point, ResizeHandle, boxes_at, clamp_f64, class_color, class_name_for, move_box, resize_box,
 };
@@ -228,28 +226,9 @@ pub enum CanvasAction {
     RefreshPreview,
     RetrySave,
     OpenFolder,
+    OpenKeymap,
     CommitAnnotations(Vec<Annotation>, Option<String>),
 }
-
-const SHORTCUT_ROWS: &[(&str, &str)] = &[
-    ("A / D", "Ảnh trước / sau"),
-    ("N", "Ảnh chưa xong kế tiếp"),
-    ("Enter", "Duyệt ảnh và sang kế tiếp"),
-    ("V", "Chọn / sửa"),
-    ("Kéo box đang chọn", "Di chuyển box"),
-    ("W", "Vẽ lớp gần nhất"),
-    ("1-9 / chữ đầu", "Chọn hoặc đổi lớp"),
-    ("H", "Ẩn / hiện nhãn box"),
-    ("Mũi tên / Shift", "Dịch box 1 / 10 px"),
-    ("Alt + Mũi tên", "Chỉnh cỡ box"),
-    ("Delete / Backspace", "Xóa box đang chọn"),
-    ("Delete", "Xóa ảnh khi không chọn box"),
-    ("Ctrl + Z / Y", "Hoàn tác / Làm lại"),
-    ("+ / - / 0", "Phóng to / Thu nhỏ / Vừa khung"),
-    ("Space / Chuột phải", "Kéo ảnh"),
-    ("Ctrl + O", "Mở thư mục"),
-    ("?", "Bảng phím tắt"),
-];
 
 pub fn handle_positions(box_item: &Annotation) -> [(ResizeHandle, Point); 8] {
     let x = box_item.x_min;
@@ -302,7 +281,7 @@ pub fn show_canvas_panel(
     zoom_locked: &mut bool,
     show_box_labels: &mut bool,
     show_crosshair: &mut bool,
-    show_shortcuts: &mut bool,
+    keymap: &Keymap,
     space_held: bool,
     save_status: &SaveStatus,
 ) -> Option<CanvasAction> {
@@ -353,7 +332,14 @@ pub fn show_canvas_panel(
         );
         tb_ui.spacing_mut().item_spacing.x = 5.0;
 
-        if icon_button(&mut tb_ui, icons::ARROW_LEFT, "Ảnh trước (A)", can_step).clicked() {
+        if icon_button(
+            &mut tb_ui,
+            icons::ARROW_LEFT,
+            &keymap.tooltip(KeyAction::PrevImage, "Ảnh trước"),
+            can_step,
+        )
+        .clicked()
+        {
             action = Some(CanvasAction::StepImage(-1));
         }
         let pos_text = match visible_index {
@@ -369,7 +355,13 @@ pub fn show_canvas_panel(
                 .size(11.5)
                 .color(TEXT_SECONDARY),
         );
-        if icon_button(&mut tb_ui, icons::ARROW_RIGHT, "Ảnh kế tiếp (D)", can_step).clicked()
+        if icon_button(
+            &mut tb_ui,
+            icons::ARROW_RIGHT,
+            &keymap.tooltip(KeyAction::NextImage, "Ảnh kế tiếp"),
+            can_step,
+        )
+        .clicked()
         {
             action = Some(CanvasAction::StepImage(1));
         }
@@ -422,7 +414,7 @@ pub fn show_canvas_panel(
             can_mark_reviewed,
             false,
         )
-        .on_hover_text("Đánh dấu đã review (Enter)")
+        .on_hover_text(keymap.tooltip(KeyAction::MarkReviewed, "Đánh dấu đã review"))
         .clicked()
         {
             action = Some(CanvasAction::MarkReviewed);
@@ -431,7 +423,7 @@ pub fn show_canvas_panel(
         if icon_button(
             &mut tb_ui,
             icons::TRASH_2,
-            "Xóa ảnh vào Thùng rác (Delete)",
+            &keymap.tooltip(KeyAction::DeleteSelected, "Xóa ảnh vào Thùng rác"),
             !inference_busy,
         )
         .clicked()
@@ -442,7 +434,7 @@ pub fn show_canvas_panel(
         tb_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             if icon_button(ui, icons::CIRCLE_HELP, "Phím tắt (?)", true).clicked() {
-                *show_shortcuts = !*show_shortcuts;
+                action = Some(CanvasAction::OpenKeymap);
             }
             if icon_button(
                 ui,
@@ -462,11 +454,25 @@ pub fn show_canvas_panel(
             {
                 *zoom_locked = !*zoom_locked;
             }
-            if icon_button(ui, icons::MAXIMIZE_2, "Vừa khung (0)", true).clicked() {
+            if icon_button(
+                ui,
+                icons::MAXIMIZE_2,
+                &keymap.tooltip(KeyAction::ZoomReset, "Vừa khung"),
+                true,
+            )
+            .clicked()
+            {
                 *zoom = 1.0;
                 *pan = Vec2::ZERO;
             }
-            if icon_button(ui, icons::ZOOM_IN, "Phóng to (+)", *zoom < MAX_ZOOM).clicked() {
+            if icon_button(
+                ui,
+                icons::ZOOM_IN,
+                &keymap.tooltip(KeyAction::ZoomIn, "Phóng to"),
+                *zoom < MAX_ZOOM,
+            )
+            .clicked()
+            {
                 *zoom = (*zoom * ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
             }
             ui.label(
@@ -474,7 +480,14 @@ pub fn show_canvas_panel(
                     .size(11.5)
                     .color(TEXT_SECONDARY),
             );
-            if icon_button(ui, icons::ZOOM_OUT, "Thu nhỏ (-)", *zoom > MIN_ZOOM).clicked() {
+            if icon_button(
+                ui,
+                icons::ZOOM_OUT,
+                &keymap.tooltip(KeyAction::ZoomOut, "Thu nhỏ"),
+                *zoom > MIN_ZOOM,
+            )
+            .clicked()
+            {
                 *zoom = (*zoom / ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
             }
             if icon_button(ui, icons::CROSSHAIR, "Đường gióng khi vẽ", true).clicked() {
@@ -487,7 +500,7 @@ pub fn show_canvas_panel(
                 } else {
                     icons::EYE_OFF
                 },
-                "Ẩn/hiện nhãn box (H)",
+                &keymap.tooltip(KeyAction::ToggleBoxLabels, "Ẩn/hiện nhãn box"),
                 true,
             )
             .clicked()
@@ -959,73 +972,7 @@ pub fn show_canvas_panel(
         );
     });
 
-    if *show_shortcuts {
-        show_shortcuts_modal(ui.ctx(), show_shortcuts);
-    }
-
     action
-}
-
-fn show_shortcuts_modal(ctx: &egui::Context, open: &mut bool) {
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        *open = false;
-        return;
-    }
-    let screen = ctx.content_rect();
-    egui::Area::new(Id::unique("shortcuts_backdrop"))
-        .fixed_pos(screen.min)
-        .order(egui::Order::Middle)
-        .show(ctx, |ui| {
-            let resp = ui.allocate_response(screen.size(), Sense::click());
-            ui.painter()
-                .rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(140));
-            if resp.clicked() {
-                *open = false;
-            }
-        });
-
-    egui::Window::new("Phím tắt")
-        .collapsible(false)
-        .resizable(false)
-        .title_bar(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .fixed_size(vec2(390.0, 0.0))
-        .order(egui::Order::Foreground)
-        .frame(
-            Frame::new()
-                .fill(PANEL_BG)
-                .stroke(Stroke::new(1.0, Color32::from_rgb(0x3c, 0x42, 0x4d)))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(16)),
-        )
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(theme::semibold_text("Phím tắt gán nhãn", 14.0, TEXT));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon_button(ui, icons::X, "Đóng", true).clicked() {
-                        *open = false;
-                    }
-                });
-            });
-            ui.add_space(10.0);
-            egui::Grid::new("label_shortcuts_grid")
-                .num_columns(2)
-                .spacing(vec2(16.0, 6.0))
-                .show(ui, |ui| {
-                    for (key, desc) in SHORTCUT_ROWS {
-                        Frame::new()
-                            .fill(BLUE_SOFT)
-                            .stroke(Stroke::new(1.0, BLUE_BORDER))
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(Margin::symmetric(7, 2))
-                            .show(ui, |ui| {
-                                ui.label(theme::medium_text(*key, 11.0, TEXT));
-                            });
-                        ui.label(egui::RichText::new(*desc).size(11.5).color(TEXT_SECONDARY));
-                        ui.end_row();
-                    }
-                });
-        });
 }
 
 #[cfg(test)]
