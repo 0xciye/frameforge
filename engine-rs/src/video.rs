@@ -1,8 +1,9 @@
 use std::path::Path;
 
-use image::RgbImage;
+use image::{GrayImage, RgbImage, imageops};
 
 use crate::error::{EngineError, EngineResult};
+use crate::similarity::rgb_to_gray;
 
 pub const UHD_WIDTH: u32 = 3840;
 pub const UHD_HEIGHT: u32 = 2160;
@@ -113,6 +114,117 @@ pub fn nv12_to_rgb(
     rgb
 }
 
+/// `(x, y, width, height)` in source-frame pixels.
+pub type Rect = (u32, u32, u32, u32);
+
+/// CPU copy of (a region of) a decoded frame. Frames are compared on the luma plane alone and only
+/// the chosen one is converted to RGB, which keeps scoring every frame of a video affordable.
+pub struct RawFrame {
+    /// Source position of the first stored pixel.
+    origin: (u32, u32),
+    pixels: RawPixels,
+}
+
+enum RawPixels {
+    Nv12 {
+        y: Vec<u8>,
+        uv: Vec<u8>,
+        width: usize,
+        height: usize,
+        bt709: bool,
+    },
+    Rgb(RgbImage),
+}
+
+impl RawFrame {
+    pub fn from_rgb(image: RgbImage, origin: (u32, u32)) -> Self {
+        Self {
+            origin,
+            pixels: RawPixels::Rgb(image),
+        }
+    }
+
+    /// `rect` grown by the 2 px chroma interpolation needs, on the even coordinates NV12 requires.
+    fn nv12_region(rect: Rect, frame: (u32, u32)) -> Rect {
+        let (x, y, w, h) = rect;
+        let left = x.saturating_sub(2) & !1;
+        let top = y.saturating_sub(2) & !1;
+        let right = ((x + w + 2).min(frame.0) + 1) & !1;
+        let bottom = ((y + h + 2).min(frame.1) + 1) & !1;
+        (left, top, right - left, bottom - top)
+    }
+
+    /// Copies `width x height` pixels out of NV12 planes whose first byte is the region's corner.
+    fn copy_nv12(
+        origin: (u32, u32),
+        (width, height): (usize, usize),
+        (y_plane, uv_plane, stride): (&[u8], &[u8], usize),
+        bt709: bool,
+    ) -> Self {
+        let copy = |plane: &[u8], row_len: usize, rows: usize, fill: u8| {
+            let mut out = vec![fill; row_len * rows];
+            for (dst, src) in out
+                .chunks_exact_mut(row_len)
+                .zip(plane.chunks(stride).filter(|row| row.len() >= row_len))
+            {
+                dst.copy_from_slice(&src[..row_len]);
+            }
+            out
+        };
+        Self {
+            origin,
+            pixels: RawPixels::Nv12 {
+                y: copy(y_plane, width, height, 16),
+                uv: copy(uv_plane, width.div_ceil(2) * 2, height.div_ceil(2), 128),
+                width,
+                height,
+                bt709,
+            },
+        }
+    }
+
+    /// Brightness of `rect`, as stored in the video (no range expansion).
+    pub fn luma(&self, rect: Rect) -> GrayImage {
+        let (x, y) = (rect.0 - self.origin.0, rect.1 - self.origin.1);
+        match &self.pixels {
+            RawPixels::Nv12 {
+                y: plane, width, ..
+            } => {
+                let mut out = Vec::with_capacity((rect.2 * rect.3) as usize);
+                for row in y as usize..(y + rect.3) as usize {
+                    let start = row * width + x as usize;
+                    out.extend_from_slice(&plane[start..start + rect.2 as usize]);
+                }
+                GrayImage::from_raw(rect.2, rect.3, out).expect("rows cover the rect")
+            }
+            RawPixels::Rgb(image) => {
+                rgb_to_gray(&imageops::crop_imm(image, x, y, rect.2, rect.3).to_image())
+            }
+        }
+    }
+
+    pub fn rgb(&self, rect: Rect) -> RgbImage {
+        let (x, y) = (rect.0 - self.origin.0, rect.1 - self.origin.1);
+        match &self.pixels {
+            RawPixels::Nv12 {
+                y: y_plane,
+                uv,
+                width,
+                height,
+                bt709,
+            } => {
+                let local = (x as usize, y as usize, rect.2 as usize, rect.3 as usize);
+                let uv_stride = width.div_ceil(2) * 2;
+                let rgb = nv12_to_rgb(
+                    y_plane, *width, uv, uv_stride, *width, *height, local, *bt709,
+                );
+                RgbImage::from_raw(rect.2, rect.3, rgb).expect("one RGB pixel per rect pixel")
+            }
+            RawPixels::Rgb(image) => imageops::crop_imm(image, x, y, rect.2, rect.3).to_image(),
+        }
+    }
+}
+
 #[cfg(windows)]
 mod win_mf {
     use std::cell::RefCell;
@@ -133,18 +245,19 @@ mod win_mf {
     use windows::Win32::Media::MediaFoundation::{
         IMF2DBuffer, IMFAttributes, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaType, IMFSample,
         IMFSourceReader, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-        MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
-        MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
-        MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
-        MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION, MFCreateAttributes, MFCreateDXGIDeviceManager,
-        MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Video, MFSTARTUP_NOSOCKET,
-        MFStartup, MFVideoFormat_NV12, MFVideoFormat_RGB32,
+        MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE, MF_PD_DURATION,
+        MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READER_D3D_MANAGER,
+        MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+        MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
+        MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateMediaType,
+        MFCreateSourceReaderFromURL, MFMediaType_Video, MFSTARTUP_NOSOCKET, MFStartup, MFVideoArea,
+        MFVideoFormat_NV12, MFVideoFormat_RGB32,
     };
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
     use windows::core::{GUID, Interface, PCWSTR};
 
-    use super::{VideoMetadata, nv12_to_rgb, require_uhd};
+    use super::{RawFrame, Rect, VideoMetadata, require_uhd};
     use crate::error::{EngineError, EngineResult};
 
     const MF_SOURCE_READER_MEDIASOURCE: u32 = 0xFFFFFFFF;
@@ -167,6 +280,26 @@ mod win_mf {
         match res {
             Ok(()) => Ok(()),
             Err(e) => Err(EngineError::msg(e.clone())),
+        }
+    }
+
+    /// Visible frame size. Decoders report the coded size, which H.264 pads to whole 16 px blocks: a
+    /// 1080p video arrives as 1088 rows whose last 8 are not part of the picture.
+    fn visible_size(media_type: &IMFMediaType, coded: (u32, u32)) -> (u32, u32) {
+        let mut area = MFVideoArea::default();
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(
+                (&raw mut area).cast::<u8>(),
+                std::mem::size_of::<MFVideoArea>(),
+            )
+        };
+        let read = unsafe { media_type.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, bytes, None) };
+        let (width, height) = (area.Area.cx.max(0) as u32, area.Area.cy.max(0) as u32);
+        let at_origin = area.OffsetX.value == 0 && area.OffsetY.value == 0;
+        if read.is_ok() && at_origin && width > 0 && height > 0 {
+            (width.min(coded.0), height.min(coded.1))
+        } else {
+            coded
         }
     }
 
@@ -260,22 +393,16 @@ mod win_mf {
             Ok(texture)
         }
 
-        /// Copies `roi` (plus a 2 px margin for chroma interpolation) from the decoded NV12 texture.
+        /// Copies `roi` (plus the chroma margin) from the decoded NV12 texture.
         fn read_roi(
             &self,
             buffer: &IMFDXGIBuffer,
             frame: (u32, u32),
-            roi: (u32, u32, u32, u32),
+            roi: Rect,
             bt709: bool,
-        ) -> EngineResult<Vec<u8>> {
-            let (fw, fh) = frame;
-            let (rx, ry, rw, rh) = roi;
-            // NV12 copies need even coordinates.
-            let left = rx.saturating_sub(2) & !1;
-            let top = ry.saturating_sub(2) & !1;
-            let right = ((rx + rw + 2).min(fw) + 1) & !1;
-            let bottom = ((ry + rh + 2).min(fh) + 1) & !1;
-            let (width, height) = (right - left, bottom - top);
+        ) -> EngineResult<RawFrame> {
+            let (left, top, width, height) = RawFrame::nv12_region(roi, frame);
+            let (right, bottom) = (left + width, top + height);
             unsafe {
                 let mut raw = std::ptr::null_mut();
                 buffer
@@ -312,23 +439,14 @@ mod win_mf {
                 let luma_len = pitch * height as usize;
                 let data =
                     std::slice::from_raw_parts(mapped.pData as *const u8, luma_len + luma_len / 2);
-                let rgb = nv12_to_rgb(
-                    &data[..luma_len],
-                    pitch,
-                    &data[luma_len..],
-                    pitch,
-                    width as usize,
-                    height as usize,
-                    (
-                        (rx - left) as usize,
-                        (ry - top) as usize,
-                        rw as usize,
-                        rh as usize,
-                    ),
+                let copy = RawFrame::copy_nv12(
+                    (left, top),
+                    (width as usize, height as usize),
+                    (&data[..luma_len], &data[luma_len..], pitch),
                     bt709,
                 );
                 self.context.Unmap(&staging, 0);
-                Ok(rgb)
+                Ok(copy)
             }
         }
     }
@@ -421,17 +539,19 @@ mod win_mf {
                 let frame_size = current_type
                     .GetUINT64(&MF_MT_FRAME_SIZE)
                     .map_err(|_| EngineError::msg("Không đọc được kích thước video."))?;
-                let width = (frame_size >> 32) as u32;
-                let height = (frame_size & 0xFFFF_FFFF) as u32;
+                let mut width = (frame_size >> 32) as u32;
+                let mut height = (frame_size & 0xFFFF_FFFF) as u32;
                 if width == 0 || height == 0 {
                     return Err(EngineError::msg("Video không có kích thước hợp lệ."));
                 }
-                require_uhd(width, height)?;
-
                 let default_stride = match pixel_format {
                     PixelFormat::Nv12 => width as i32,
                     PixelFormat::Rgb32 => (width * 4) as i32,
                 };
+                if pixel_format == PixelFormat::Nv12 {
+                    (width, height) = visible_size(&current_type, (width, height));
+                }
+                require_uhd(width, height)?;
                 let stride = current_type
                     .GetUINT32(&MF_MT_DEFAULT_STRIDE)
                     .map(|v| v as i32)
@@ -598,8 +718,11 @@ mod win_mf {
                             .GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)
                     {
                         if let Ok(fs) = ct.GetUINT64(&MF_MT_FRAME_SIZE) {
-                            self.width = (fs >> 32) as u32;
-                            self.height = (fs & 0xFFFF_FFFF) as u32;
+                            let coded = ((fs >> 32) as u32, (fs & 0xFFFF_FFFF) as u32);
+                            (self.width, self.height) = match self.pixel_format {
+                                PixelFormat::Nv12 => visible_size(&ct, coded),
+                                PixelFormat::Rgb32 => coded,
+                            };
                         }
                         if let Ok(st) = ct.GetUINT32(&MF_MT_DEFAULT_STRIDE) {
                             self.stride = st as i32;
@@ -619,14 +742,19 @@ mod win_mf {
         pub fn decode_sample_roi(
             &self,
             sample: &IMFSample,
-            roi: Option<(u32, u32, u32, u32)>,
+            roi: Option<Rect>,
         ) -> EngineResult<RgbImage> {
             let roi = roi.unwrap_or((0, 0, self.width, self.height));
+            Ok(self.copy_sample(sample, roi)?.rgb(roi))
+        }
+
+        /// Copies `roi` of a decoded sample to CPU memory, so the decoder can reuse its buffer.
+        pub fn copy_sample(&self, sample: &IMFSample, roi: Rect) -> EngineResult<RawFrame> {
             if roi.0 + roi.2 > self.width || roi.1 + roi.3 > self.height || roi.2 == 0 || roi.3 == 0
             {
                 return Err(EngineError::msg("Vùng cắt nằm ngoài frame video."));
             }
-            let rgb = match self.pixel_format {
+            match self.pixel_format {
                 PixelFormat::Nv12 => {
                     let dxgi = match &self.gpu {
                         Some(_) => unsafe { sample.GetBufferByIndex(0) }
@@ -636,27 +764,26 @@ mod win_mf {
                     };
                     match (&self.gpu, dxgi) {
                         (Some(gpu), Some(buffer)) => {
-                            gpu.read_roi(&buffer, (self.width, self.height), roi, self.bt709())?
+                            gpu.read_roi(&buffer, (self.width, self.height), roi, self.bt709())
                         }
                         // A software decoder hands back system-memory buffers even with a D3D manager.
-                        _ => self.decode_nv12_system(sample, roi)?,
+                        _ => self.copy_nv12_system(sample, roi),
                     }
                 }
-                PixelFormat::Rgb32 => self.decode_rgb32_system(sample, roi)?,
-            };
-            RgbImage::from_raw(roi.2, roi.3, rgb)
-                .ok_or_else(|| EngineError::msg("Dữ liệu frame không khớp kích thước."))
+                PixelFormat::Rgb32 => {
+                    let rgb = self.decode_rgb32_system(sample, roi)?;
+                    let image = RgbImage::from_raw(roi.2, roi.3, rgb)
+                        .ok_or_else(|| EngineError::msg("Dữ liệu frame không khớp kích thước."))?;
+                    Ok(RawFrame::from_rgb(image, (roi.0, roi.1)))
+                }
+            }
         }
 
         fn bt709(&self) -> bool {
             self.width >= 1280 || self.height >= 720
         }
 
-        fn decode_nv12_system(
-            &self,
-            sample: &IMFSample,
-            roi: (u32, u32, u32, u32),
-        ) -> EngineResult<Vec<u8>> {
+        fn copy_nv12_system(&self, sample: &IMFSample, roi: Rect) -> EngineResult<RawFrame> {
             unsafe {
                 let buffer = sample.ConvertToContiguousBuffer().map_err(|e| {
                     EngineError::msg(format!("Không truy cập được dữ liệu frame: {e}"))
@@ -677,23 +804,24 @@ mod win_mf {
                 } else {
                     stride * (((slice.len() * 2) / 3) / stride).max(fh)
                 };
-                let rgb = nv12_to_rgb(
-                    &slice[..uv_base.min(slice.len())],
-                    stride,
-                    &slice[uv_base.min(slice.len())..],
-                    stride,
-                    fw,
-                    fh,
+                let (left, top, width, height) =
+                    RawFrame::nv12_region(roi, (self.width, self.height));
+                let (left_px, top_px) = (left as usize, top as usize);
+                let tail = |start: usize| slice.get(start..).unwrap_or_default();
+                let luma_end = uv_base.min(slice.len());
+                let luma_start = (top_px * stride + left_px).min(luma_end);
+                let copy = RawFrame::copy_nv12(
+                    (left, top),
+                    (width as usize, height as usize),
                     (
-                        roi.0 as usize,
-                        roi.1 as usize,
-                        roi.2 as usize,
-                        roi.3 as usize,
+                        &slice[luma_start..luma_end],
+                        tail(uv_base + top_px / 2 * stride + left_px),
+                        stride,
                     ),
                     self.bt709(),
                 );
                 let _ = buffer.Unlock();
-                Ok(rgb)
+                Ok(copy)
             }
         }
 

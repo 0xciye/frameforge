@@ -2,6 +2,16 @@
 
 ## Chưa phát hành
 
+- Video 1080p được đọc đúng 1920×1080 thay vì 1920×1088: ảnh Letterbox không còn bị co và mềm đi, khung cắt tâm đúng tâm, ô lưới cuối không còn hàng rác.
+- Trích xuất video bỏ frame nhòe do kéo chuột: so mọi frame trong mỗi khoảng, camera quay càng nhanh thì ảnh càng phải nét mới được giữ. Frame ngay sau cú kéo mà còn nhòe cũng bị bỏ.
+- Bộ lọc ảnh mờ không còn bỏ nhầm ảnh nét của CS2, video 4K và cảnh có bề mặt trơn; ảnh nhòe thật vẫn bị bỏ.
+- "Độ nét tối thiểu" tự giảm theo độ phân giải với video lớn hơn 1080p.
+- Ảnh trích ra đa dạng hơn: menu, bảng điểm và góc giữ lâu chỉ lấy một lần trong cả video; cùng góc nhưng có địch xuất hiện vẫn là ảnh mới.
+- "Độ nét tối thiểu" mặc định 20 thay vì 80, không còn bỏ ảnh nét có nền ít chi tiết.
+- Chế độ Lưới chọn frame nét nhất riêng cho từng ô.
+- "Tối đa N ảnh" đếm ảnh được ghi; trước đó đếm cả ảnh bị lọc.
+- Dừng trích xuất giữ ảnh đã ghi cùng video và frame nguồn.
+- Lấy mẫu theo giây không còn trôi dần với video có tốc độ khung hình không đều.
 - Chỉ cần mở thư mục ảnh: bỏ tạo/lưu/mở dự án `.ffproj`; dự án cũ trong thư mục được chuyển sang tự động.
 - Ảnh và video dán thêm, chuyển hoặc xóa trong thư mục đang mở tự cập nhật; nhãn JSON do công cụ khác sửa tự đọc lại.
 - Box vừa vẽ được chọn sẵn: kéo để di chuyển hoặc chỉnh cỡ mà không vẽ thêm box khác.

@@ -620,6 +620,8 @@ impl FrameForgeApp {
     fn begin_open_workspace(&mut self, path: String, then_sources: Vec<String>) {
         self.flush_settings();
         self.restore_checked = true;
+        // A stopping extraction must not add its images to the folder being opened.
+        self.active_extract_job = None;
         self.opening_project = true;
         self.status_text = format!("Đang mở {}", folder_name(&path));
         let job_id = self
@@ -2154,10 +2156,12 @@ impl FrameForgeApp {
                 }
             },
             PendingJob::ExtractFrames => {
-                if self.active_extract_job == Some(job_id) {
-                    self.active_extract_job = None;
-                }
                 self.extract.extracting = false;
+                // Switching folders drops the job; its images belong to the folder that was open.
+                if self.active_extract_job != Some(job_id) {
+                    return;
+                }
+                self.active_extract_job = None;
                 match result {
                     Ok(data) => {
                         if let Ok(prog) = serde_json::from_value::<ExtractionProgress>(data.clone())
@@ -2233,8 +2237,12 @@ impl FrameForgeApp {
                             .get("exported_images")
                             .and_then(Value::as_u64)
                             .unwrap_or(0) as usize;
-                        self.status_text =
-                            format!("Đã trích xuất {} ảnh", format_vi_count(exported));
+                        let stopped = data.get("cancelled").and_then(Value::as_bool) == Some(true);
+                        self.status_text = if stopped {
+                            format!("Đã dừng trích xuất, giữ {} ảnh", format_vi_count(exported))
+                        } else {
+                            format!("Đã trích xuất {} ảnh", format_vi_count(exported))
+                        };
                         if overwritten_labeled > 0 {
                             self.error_message = Some(format!(
                                 "{overwritten_labeled} ảnh bị ghi đè đã được xóa nhãn và gợi ý AI cũ."

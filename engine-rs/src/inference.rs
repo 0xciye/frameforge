@@ -58,15 +58,13 @@ fn names_in_order(val: Option<&Value>) -> Vec<String> {
     }
 }
 
-fn cancel_path(value: Option<&Value>) -> EngineResult<Option<PathBuf>> {
+pub(crate) fn cancel_path(value: Option<&Value>) -> EngineResult<Option<PathBuf>> {
     let Some(v) = value else { return Ok(None) };
     if v.is_null() {
         return Ok(None);
     }
     let Some(s) = v.as_str().filter(|s| !s.is_empty()) else {
-        return Err(EngineError::msg(
-            "Cancel marker của inference không hợp lệ.",
-        ));
+        return Err(EngineError::msg("Cancel marker không hợp lệ."));
     };
     let allowed_parent = app_data_dir().join("inference").join("cancel");
     fs::create_dir_all(&allowed_parent)?;
@@ -74,7 +72,7 @@ fn cancel_path(value: Option<&Value>) -> EngineResult<Option<PathBuf>> {
     let candidate = resolve_path(s)?;
     if candidate.parent() != Some(allowed_canon.as_path()) {
         return Err(EngineError::msg(
-            "Cancel marker nằm ngoài thư mục điều khiển inference của FrameForge.",
+            "Cancel marker nằm ngoài thư mục điều khiển của FrameForge.",
         ));
     }
     Ok(Some(candidate))

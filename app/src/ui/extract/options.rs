@@ -3,7 +3,8 @@ use serde_json::{Value, json};
 
 pub const UHD_WIDTH: u32 = 3840;
 pub const UHD_HEIGHT: u32 = 2160;
-pub const DEFAULT_SHARPNESS_THRESHOLD: u32 = 80;
+/// Only drops nearly empty crops; smears from mouse drags are found by the engine itself.
+pub const DEFAULT_SHARPNESS_THRESHOLD: u32 = 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExtractionOptions {

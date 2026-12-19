@@ -298,7 +298,10 @@ impl WorkerManager {
         let keep_warm = command == "predict_crops";
 
         let mut cancel_marker = None;
-        if matches!(command, "predict_crops" | "auto_label_project") {
+        if matches!(
+            command,
+            "extract_frames" | "predict_crops" | "auto_label_project"
+        ) {
             let cancel_dir = app_data_dir.join("inference").join("cancel");
             fs::create_dir_all(&cancel_dir)
                 .map_err(|err| format!("Không tạo được thư mục điều khiển tác vụ: {err}"))?;

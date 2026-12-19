@@ -91,6 +91,28 @@ i3-12100F, RAM 15,9 GB, RX 6600, Windows 11, dự án `valorant` 4.215 ảnh:
 
 ## Nhật ký
 
+### 2026-12-19 — Bộ lọc mờ hợp với nhiều game và 4K
+
+- Chạy thử trên VALORANT và Delta Force 4K60 cùng sáu clip CS2 cho thấy bộ lọc của mục dưới bỏ phần lớn ảnh nét: 70% khoảng lấy mẫu của VALORANT 4K bị bỏ, và gần như mọi ảnh CS2 bị bỏ đều nét, nhiều ảnh có địch.
+- Nguyên nhân: `motion_clarity` so năng lượng gradient của cả bề mặt, nên bê tông và bóng đổ bị coi là nhòe khi camera quay. CS2 tụt từ 0,29 xuống 0,12 chỉ vì quay. `edge_crispness` chỉ đo các cạnh gắt nhất: CS2 cho 1,00 ở mọi tốc độ.
+- Thêm 276 nhãn mắt thường (4K và CS2). Nhãn "nhòe" cũ được xem lại ở kích thước thật: 33 trong 47 ảnh chỉ mềm một phần, chuyển sang nhóm lưng chừng và không tính. Nhãn dùng để so: 25 nhòe, 488 nét.
+- Nhóm chỉnh ngưỡng: bắt 19/19 → 17/19 ảnh nhòe, mất 49% → 15% ảnh nét. Nhóm giữ riêng (hai đoạn 4K, hai clip CS2, một clip VALORANT): 6/6 → 6/6, mất 62% → 10%. Nhóm giữ riêng có góp phần chọn giữa vài luật gần ngang nhau, và chỉ có 6 ảnh nhòe.
+- "Độ nét tối thiểu" tính theo 1080p, giảm còn 1/4 ở 4K: trước đó ngưỡng 20 một mình đã loại 39–52% khoảng lấy mẫu của VALORANT 4K.
+- Ảnh ghi ra với cài đặt mặc định: VALORANT 4K 384 → 1.026, Delta Force 4K 1.062 → 2.395, sáu clip CS2 198 → 371. Xem ngẫu nhiên 48 ảnh mỗi video 4K: không ảnh nào nhòe cả cảnh, hai ảnh Delta Force hơi mềm.
+- Giới hạn: khi quay nhanh ở 4K vẫn bỏ nhầm khoảng 30% ảnh nét; còn lọt vài ảnh tường trơn. Letterbox từ nguồn 4K chậm hơn khoảng 24% (19 → 24 s cho 8 s video), cắt tâm không chậm hơn.
+
+### 2026-12-19 — Trích xuất: ảnh nét và đa dạng trên nhiều video
+
+- Bản cũ chấm 8 frame mỗi khoảng (4 với Lưới/Letterbox) bằng phương sai toàn ảnh: súng, ống ngắm đứng yên kéo điểm frame nhòe lên (một frame nhòe được 371 điểm, tường bê tông nét 83). Nay chấm mọi frame bằng `motion_clarity`, và camera quay càng nhanh thì ảnh càng phải nét (`BlurGate`).
+- Nhãn bằng mắt: 480 frame của 9 video YouTube 1080p60 (6 VALORANT, 3 Delta Force), 388 nhãn rõ ràng và có số đo. Ngưỡng tuyến tính chỉnh trên ba video đầu bắt 45/47 ảnh nhòe nhưng bỏ 45% ảnh nét và chỉ giữ 42% số cảnh khác nhau. Ngưỡng theo lũy thừa bắt 38/47 và bỏ 19% ảnh nét.
+- Nhiều ảnh nhòe còn lọt được chọn ngay khung thứ 9 sau cú kéo, khi bộ nhớ chuyển động vừa hết mà hình vẫn nhòe. Tốc độ nay giảm một nửa sau mỗi 6 frame, hệ số ngưỡng tăng từ 0,42 lên 0,46: bắt 45/47, bỏ 39% ảnh nét (người dùng ưu tiên không có ảnh mờ). Xem bằng mắt 432 ảnh ngẫu nhiên từ 9 video: khoảng 4 ảnh hơi mềm, kể cả bảng điểm đang chuyển cảnh.
+- Chống trùng so cả với ảnh cũ của video: ảnh lặp ở đoạn nhiều menu túi đồ giảm từ 24% xuống 15%, trong khi ảnh có địch vừa xuất hiện được giữ. Cùng cảnh lệch tối đa 60 px (trên crop 320) cũng được gộp. Trước đây ảnh mới chỉ so với ảnh đầu nhóm, nên ảnh ghi ra có thể giống hệt ảnh kế tiếp.
+- Video tổng hợp biết trước frame nét: chọn đúng 9/20 → 20/20 khoảng, từng ô lưới 2/20 → 20/20. Tốc độ khoảng 10 lần thời gian thực ở 1080p60, crop 320.
+- Mọi video H.264 1080p từng bị đọc thành 1088 hàng (kích thước mã hóa). Letterbox 1920×1080 vì vậy bị co, chỉ còn 68% năng lượng chi tiết; cắt tâm lệch 4 px; hàng ô lưới cuối và đường CPU dính 8 hàng rác. Nay đọc `MF_MT_MINIMUM_DISPLAY_APERTURE`: chênh trung bình so với FFmpeg 12,75 → 0,18 mức màu (Letterbox), đường GPU và CPU cho kết quả như nhau.
+- Siết ngưỡng nét thêm không giảm tỉ lệ ảnh nhòe (1,7% → 1,8% ảnh có nhãn khi số ảnh giảm 41%), nên giữ mức hiện tại.
+- Giới hạn: còn khoảng vài phần trăm ảnh mềm, chủ yếu ở Delta Force (có nhòe chuyển động, ống ngắm, video nén mềm). Media Foundation không đọc được MP4 phân mảnh (DASH tải thẳng từ YouTube, "Video không có frame đọc được"); ghép lại bằng `ffmpeg -c copy` thì đọc được.
+- **Kiểm chứng:** `cargo xtask check` (app 45 test, engine 32), `build`, `smoke` pass. Dừng giữa chừng qua worker thật: ảnh đã ghi giữ đủ nguồn, không còn tệp dở. Chạy lớp `FrameForgeApp` thật không cửa sổ bằng sự kiện chuột egui và engine thật (bài thử tạm, không giữ trong repo): trích 2 video, dừng giữa chừng, đồng bộ thư mục. Cửa sổ thật chỉ mới chụp ảnh, chưa bấm tay.
+
 ### 2026-12-01 — Di chuyển box vừa vẽ, không mất box đang vẽ
 
 - Lưu một box vốn mất khoảng 11 ms (đo trên bản sao 7.950 ảnh); box mất là do phím class, `D`, `Enter`… hoặc chuột phải trước khi nhả chuột làm app bỏ thao tác dở. Nay `finish_gesture` lưu nó trước rồi mới chạy phím.

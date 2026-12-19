@@ -1,23 +1,26 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, mpsc};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
-use image::{ColorType, ImageEncoder, Rgb, RgbImage, imageops};
+use image::{ColorType, GrayImage, ImageEncoder, Rgb, RgbImage, imageops};
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 
 use crate::ProgressFn;
 use crate::error::{EngineError, EngineResult};
 use crate::similarity::{
-    difference_percent, directional_sharpness, rgb_signature, rgb_to_gray, similarity_threshold,
+    MotionThumb, directional_sharpness, edge_crispness, gray_signature, rgb_to_gray, same_picture,
+    similarity_threshold,
 };
 use crate::util::{norm_case, resolve_existing, resolve_path, sha256_bytes};
-use crate::video::{UHD_HEIGHT, UHD_WIDTH, VideoReader, read_video_frame, require_uhd};
+use crate::video::{
+    RawFrame, Rect, UHD_HEIGHT, UHD_WIDTH, VideoReader, read_video_frame, require_uhd,
+};
 
 pub const IMAGE_EXTENSIONS: &[&str] = &[".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"];
 pub const VIDEO_EXTENSIONS: &[&str] = &[".avi", ".mkv", ".mov", ".mp4", ".webm"];
@@ -410,27 +413,6 @@ fn cached_thumbnail(path: &Path, cache_dir: &Path, max_edge: u32) -> Option<(Rgb
     Some((thumb, stored))
 }
 
-fn center_crop(frame: &RgbImage, width: u32, height: u32) -> EngineResult<(RgbImage, Value)> {
-    let (sw, sh) = frame.dimensions();
-    if width == 0 || height == 0 {
-        return Err(EngineError::msg(
-            "Chiều rộng và chiều cao crop phải lớn hơn 0 px.",
-        ));
-    }
-    if width > sw || height > sh {
-        return Err(EngineError::msg(format!(
-            "Crop {width}×{height} vượt quá khung nguồn {sw}×{sh}; giảm kích thước crop hoặc chọn nguồn phù hợp."
-        )));
-    }
-    let x0 = (sw - width) / 2;
-    let y0 = (sh - height) / 2;
-    let cropped = imageops::crop_imm(frame, x0, y0, width, height).to_image();
-    Ok((
-        cropped,
-        json!({ "x": x0, "y": y0, "width": width, "height": height }),
-    ))
-}
-
 pub fn dhash(frame: &RgbImage) -> u64 {
     let gray = rgb_to_gray(frame);
     let small = imageops::resize(&gray, 9, 8, imageops::FilterType::Triangle);
@@ -547,81 +529,6 @@ fn axis_starts(source: u32, window: u32, overlap: f64) -> Vec<u32> {
     starts
 }
 
-fn crop_frames(
-    frame: &RgbImage,
-    options: &Map<String, Value>,
-) -> EngineResult<Vec<(RgbImage, String, Value, RgbImage)>> {
-    let width = options
-        .get("output_width")
-        .and_then(Value::as_u64)
-        .unwrap_or(416) as u32;
-    let height = options
-        .get("output_height")
-        .and_then(Value::as_u64)
-        .unwrap_or(416) as u32;
-    let mode = options
-        .get("crop_mode")
-        .and_then(Value::as_str)
-        .unwrap_or("letterbox");
-    let padding = padding_rgb(options)?;
-    let (sw, sh) = frame.dimensions();
-    let full_frame = json!({ "x": 0, "y": 0, "width": sw, "height": sh });
-
-    match mode {
-        "center" => {
-            let (crop, rect) = center_crop(frame, width, height)?;
-            Ok(vec![(crop.clone(), "center".to_string(), rect, crop)])
-        }
-        "letterbox" => {
-            let lb = letterbox(frame, width, height, padding, true);
-            Ok(vec![(lb, "full".to_string(), full_frame, frame.clone())])
-        }
-        "grid" => {
-            let overlap_x = options
-                .get("overlap_x")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.2);
-            let overlap_y = options
-                .get("overlap_y")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.2);
-            if !(0.0..1.0).contains(&overlap_x) || !(0.0..1.0).contains(&overlap_y) {
-                return Err(EngineError::msg(
-                    "Overlap phải nằm trong khoảng từ 0 đến dưới 1.",
-                ));
-            }
-            let xs = axis_starts(sw, width, overlap_x);
-            let ys = axis_starts(sh, height, overlap_y);
-            let mut out = Vec::with_capacity(xs.len() * ys.len());
-            for (row, &top) in ys.iter().enumerate() {
-                for (col, &left) in xs.iter().enumerate() {
-                    let right = sw.min(left + width);
-                    let bottom = sh.min(top + height);
-                    let cw = right - left;
-                    let ch = bottom - top;
-                    let rect = json!({ "x": left, "y": top, "width": cw, "height": ch });
-                    let src_crop = imageops::crop_imm(frame, left, top, cw, ch).to_image();
-                    let lb = letterbox(&src_crop, width, height, padding, false);
-                    out.push((
-                        lb,
-                        format!("r{:02}_c{:02}", row + 1, col + 1),
-                        rect,
-                        src_crop,
-                    ));
-                }
-            }
-            Ok(out)
-        }
-        "object_centered" => Err(EngineError::msg(
-            "Crop quanh object cần model ONNX đã nạp; thao tác chưa khả dụng trong phiên này.",
-        )),
-        "manual" => Err(EngineError::msg(
-            "Crop thủ công cần vùng crop đã được người dùng chọn trên preview.",
-        )),
-        _ => Err(EngineError::msg("Chế độ crop không hợp lệ.")),
-    }
-}
-
 fn source_identity(source: &Path) -> EngineResult<String> {
     let meta = fs::metadata(source)?;
     let mtime_ns = meta
@@ -669,54 +576,756 @@ fn write_image_atomic(
     res
 }
 
+struct Tile {
+    suffix: String,
+    rect: Rect,
+}
+
+impl Tile {
+    fn rect_json(&self) -> Value {
+        let (x, y, width, height) = self.rect;
+        json!({ "x": x, "y": y, "width": width, "height": height })
+    }
+}
+
+/// How one source frame turns into output images.
+struct CropPlan {
+    mode: String,
+    width: u32,
+    height: u32,
+    overlap: (f64, f64),
+    padding: Rgb<u8>,
+}
+
+impl CropPlan {
+    fn new(options: &Map<String, Value>) -> EngineResult<Self> {
+        let size = |key: &str| options.get(key).and_then(Value::as_i64).unwrap_or(416);
+        let (width, height) = (size("output_width"), size("output_height"));
+        let mode = options
+            .get("crop_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("letterbox");
+        if !matches!(mode, "center" | "letterbox" | "grid") {
+            return Err(EngineError::msg("Chế độ crop chưa khả dụng."));
+        }
+        let min_size = if mode == "center" { 1 } else { 16 };
+        if !(min_size..=UHD_WIDTH as i64).contains(&width)
+            || !(min_size..=UHD_HEIGHT as i64).contains(&height)
+        {
+            return Err(EngineError::msg(
+                "Kích thước ảnh đầu ra tối đa là 3840 × 2160 px (4K UHD).",
+            ));
+        }
+        let overlap = |key: &str| options.get(key).and_then(Value::as_f64).unwrap_or(0.2);
+        let overlap = (overlap("overlap_x"), overlap("overlap_y"));
+        if mode == "grid" && !((0.0..1.0).contains(&overlap.0) && (0.0..1.0).contains(&overlap.1)) {
+            return Err(EngineError::msg(
+                "Overlap phải nằm trong khoảng từ 0 đến dưới 1.",
+            ));
+        }
+        Ok(Self {
+            mode: mode.to_owned(),
+            width: width as u32,
+            height: height as u32,
+            overlap,
+            padding: padding_rgb(options)?,
+        })
+    }
+
+    fn tiles(&self, source_w: u32, source_h: u32) -> EngineResult<Vec<Tile>> {
+        let (width, height) = (self.width, self.height);
+        match self.mode.as_str() {
+            "center" => {
+                if width > source_w || height > source_h {
+                    return Err(EngineError::msg(format!(
+                        "Crop {width}×{height} vượt quá khung nguồn {source_w}×{source_h}; giảm kích thước crop hoặc chọn nguồn phù hợp."
+                    )));
+                }
+                let (left, top) = ((source_w - width) / 2, (source_h - height) / 2);
+                Ok(vec![Tile {
+                    suffix: "center".to_owned(),
+                    rect: (left, top, width, height),
+                }])
+            }
+            "grid" => {
+                let lefts = axis_starts(source_w, width, self.overlap.0);
+                let tops = axis_starts(source_h, height, self.overlap.1);
+                let (tile_w, tile_h) = (width.min(source_w), height.min(source_h));
+                let mut tiles = Vec::with_capacity(lefts.len() * tops.len());
+                for (row, &top) in tops.iter().enumerate() {
+                    for (col, &left) in lefts.iter().enumerate() {
+                        tiles.push(Tile {
+                            suffix: format!("r{:02}_c{:02}", row + 1, col + 1),
+                            rect: (left, top, tile_w, tile_h),
+                        });
+                    }
+                }
+                Ok(tiles)
+            }
+            _ => Ok(vec![Tile {
+                suffix: "full".to_owned(),
+                rect: (0, 0, source_w, source_h),
+            }]),
+        }
+    }
+
+    /// Source pixels to output image: untouched for center crops, padded (and for letterbox, scaled)
+    /// to the output size otherwise.
+    fn finish(&self, crop: RgbImage) -> RgbImage {
+        if crop.dimensions() == (self.width, self.height) {
+            return crop;
+        }
+        let upscale = self.mode == "letterbox";
+        letterbox(&crop, self.width, self.height, self.padding, upscale)
+    }
+}
+
+/// Where in a video images are taken: one per window of `interval` frames or seconds.
+#[derive(Clone, Copy)]
+enum Sampling {
+    Frames(u64),
+    Seconds { interval: f64, start: f64 },
+}
+
+impl Sampling {
+    fn new(options: &Map<String, Value>, start: f64) -> EngineResult<Self> {
+        let interval = options
+            .get("interval")
+            .and_then(Value::as_f64)
+            .unwrap_or(10.0);
+        if interval <= 0.0 || !interval.is_finite() {
+            return Err(EngineError::msg("Khoảng lấy mẫu phải lớn hơn 0."));
+        }
+        match options
+            .get("interval_unit")
+            .and_then(Value::as_str)
+            .unwrap_or("frames")
+        {
+            "frames" => Ok(Self::Frames((interval as u64).max(1))),
+            "seconds" => Ok(Self::Seconds { interval, start }),
+            _ => Err(EngineError::msg("Đơn vị lấy mẫu không hợp lệ.")),
+        }
+    }
+
+    /// Windows sit on a fixed grid, so uneven frame times do not push later samples back.
+    fn window(self, frame_index: u64, timestamp: f64) -> u64 {
+        match self {
+            Self::Frames(step) => frame_index / step,
+            // Container timestamps are rounded; 0.1 ms keeps a frame on the boundary in its window.
+            Self::Seconds { interval, start } => {
+                ((timestamp - start + 1e-4).max(0.0) / interval).floor() as u64
+            }
+        }
+    }
+
+    fn window_start(self, window: u64, fps: f64) -> f64 {
+        match self {
+            Self::Frames(step) => (window * step) as f64 / fps,
+            Self::Seconds { interval, start } => start + window as f64 * interval,
+        }
+    }
+}
+
+/// Seconds of video that can tell how the camera moves at a frame; frames further apart are unrelated.
+const MOTION_GAP: f64 = 0.25;
+/// Seconds before the start that still tell whether its first frames are smeared.
+const MOTION_LEAD: f64 = 0.75;
+
+/// Recent movement of one crop position.
+#[derive(Default)]
+struct Track {
+    thumb: Option<MotionThumb>,
+    /// Source pixels moved between each of the last frames.
+    moves: VecDeque<f64>,
+    /// Speed the picture may still be smeared from.
+    speed: f64,
+}
+
+impl Track {
+    /// A smear outlives the drag: recordings repeat frames, so a smeared frame can be identical to
+    /// the one before it, and the encoder restores detail only gradually, over up to half a second.
+    const MEMORY: usize = 8;
+    /// Frames in which the suspicion halves after that. Forgetting a drag at once let frames through
+    /// that were as smeared as the ones just rejected.
+    const HALF_LIFE: f64 = 6.0;
+
+    /// Adds the next frame and returns the speed it may be smeared from, in source pixels per frame.
+    fn follow(&mut self, luma: &GrayImage) -> f64 {
+        let thumb = MotionThumb::new(luma);
+        if let Some(before) = self.thumb.as_ref() {
+            if self.moves.len() == Self::MEMORY {
+                self.moves.pop_front();
+            }
+            self.moves
+                .push_back(thumb.moved_since(before).unwrap_or(0.0));
+        }
+        self.thumb = Some(thumb);
+        let faded = self.speed * 0.5f64.powf(1.0 / Self::HALF_LIFE);
+        self.speed = self.moves.iter().copied().fold(faded, f64::max);
+        self.speed
+    }
+}
+
+/// How crisp a crop must be for how fast the scene moved, as a share of what is normal for the video.
+/// Still scenes always pass. The faster the drag, the stronger the evidence needed.
+///
+/// Fitted on 446 hand-labelled frames of VALORANT, Delta Force and CS2 at 1080p and 4K, and checked
+/// on 67 frames of footage kept apart: drops 23 of 25 blurred frames and 14% of the crisp ones.
+fn required_crispness(motion: f64) -> f64 {
+    0.223 * (1.0 + motion).powf(0.4)
+}
+
+/// What decides whether a crop is worth an image.
+#[derive(Clone, Copy)]
+struct Look {
+    /// `edge_crispness`, unknown for crops too plain to judge.
+    crispness: Option<f64>,
+    /// `directional_sharpness`; picks between frames of the same scene that are equally crisp.
+    detail: f64,
+    /// Speed the crop may be smeared from, in source pixels per frame.
+    motion: f64,
+}
+
+impl Look {
+    fn new(luma: &GrayImage, motion: f64) -> Self {
+        Self {
+            crispness: edge_crispness(luma),
+            detail: directional_sharpness(luma),
+            motion,
+        }
+    }
+
+    /// Orders the frames of a window: crisp for its speed first.
+    fn rank(&self) -> f64 {
+        self.crispness.unwrap_or(BlurGate::TYPICAL) / required_crispness(self.motion)
+            * self.detail.powf(0.1)
+    }
+}
+
+/// Drops frames smeared by dragging the mouse. Streams and upscaled recordings are softer overall, so
+/// crispness is judged against the video's own frames.
+#[derive(Default)]
+struct BlurGate {
+    /// Crispness of every window's best crop so far, sorted.
+    seen: Vec<f64>,
+}
+
+impl BlurGate {
+    /// Crispness of ordinary streamed gameplay, used until enough windows were seen.
+    const TYPICAL: f64 = 0.65;
+    /// In clean recordings every edge is perfect; a frame need not be.
+    const MAX_NORMAL: f64 = 0.7;
+    const MIN_SEEN: usize = 12;
+    /// Source pixels per frame from which a drag can smear the picture.
+    const MIN_MOTION: f64 = 4.0;
+
+    /// Median crispness so far, capped because menus and scoreboards are crisper than any scene.
+    fn normal(&self) -> f64 {
+        if self.seen.len() < Self::MIN_SEEN {
+            return Self::TYPICAL;
+        }
+        self.seen[self.seen.len() / 2].min(Self::MAX_NORMAL)
+    }
+
+    fn is_smeared(&mut self, crispness: Option<f64>, motion: f64) -> bool {
+        if let Some(crispness) = crispness {
+            let at = self.seen.partition_point(|&seen| seen < crispness);
+            self.seen.insert(at, crispness);
+        }
+        motion >= Self::MIN_MOTION
+            && crispness
+                .is_none_or(|crispness| crispness < self.normal() * required_crispness(motion))
+    }
+}
+
+#[derive(Clone)]
 struct FrameInfo {
     source: PathBuf,
     source_id: String,
     frame_index: u64,
     timestamp: f64,
-    suffix: String,
+    /// Width or height of the whole source frame, whichever is smaller.
+    source_side: u32,
+}
+
+impl FrameInfo {
+    /// The same scene spread over more pixels has weaker steps between them: 4K gameplay scores about
+    /// a quarter of 1080p. Without this the minimum sharpness dropped half of a crisp 4K video.
+    fn min_sharpness(&self, threshold: f64) -> f64 {
+        threshold * (1080.0 / self.source_side as f64).min(1.0).powi(2)
+    }
+}
+
+/// A crop that may become an image; its pixels are converted to RGB only once it is chosen.
+struct Candidate {
+    frame: Arc<RawFrame>,
+    info: FrameInfo,
+    look: Look,
+}
+
+/// How many pictures per crop position later ones are compared with.
+const SEEN_PICTURES: usize = 512;
+
+/// Consecutive crops that barely differ; only the crispest is written.
+struct CropGroup {
+    /// The first crop, which limits how far the group can drift.
+    anchor: Vec<f32>,
+    /// The crop that will be written, once it is not the first one.
+    chosen: Option<Vec<f32>>,
+    image: RgbImage,
+    sharpness: f64,
+    rank: f64,
+    info: FrameInfo,
     crop_rect: Value,
 }
 
-struct CropGroup {
-    anchor: Vec<f32>,
-    best_crop: RgbImage,
-    best_sharpness: f64,
-    frame_info: FrameInfo,
+#[derive(Default)]
+struct Counts {
+    candidate_frames: usize,
+    accepted_frames: usize,
+    candidate_crops: usize,
+    accepted_crops: usize,
+    duplicate_crops: usize,
+    blurry_crops: usize,
+    exported_images: usize,
+    skipped_files: usize,
+    failed_sources: usize,
+}
+
+impl Counts {
+    fn to_json(&self) -> Map<String, Value> {
+        [
+            ("candidate_frames", self.candidate_frames),
+            ("accepted_frames", self.accepted_frames),
+            ("candidate_crops", self.candidate_crops),
+            ("accepted_crops", self.accepted_crops),
+            ("duplicate_crops", self.duplicate_crops),
+            ("blurry_crops", self.blurry_crops),
+            ("exported_images", self.exported_images),
+            ("skipped_files", self.skipped_files),
+            ("failed_sources", self.failed_sources),
+        ]
+        .into_iter()
+        .map(|(key, count)| (key.to_owned(), json!(count)))
+        .collect()
+    }
+}
+
+struct SourceProgress {
+    index: usize,
+    total: usize,
+    name: String,
+    frame_start: u64,
+    frame_end: Option<u64>,
+}
+
+struct Extraction<'a> {
+    output: PathBuf,
+    ext: &'static str,
+    file_behavior: String,
+    plan: CropPlan,
+    dup_threshold: f64,
+    filter_duplicates: bool,
+    filter_blurry: bool,
+    pick_sharpest: bool,
+    blur_threshold: f64,
+    max_images: usize,
+    cancel_file: Option<PathBuf>,
+
+    counts: Counts,
+    images: Vec<Value>,
+    /// Keyed by crop position, ordered so runs write images in the same order.
+    groups: BTreeMap<String, CropGroup>,
+    /// Pictures already taken from this video at each crop position.
+    seen_pictures: BTreeMap<String, VecDeque<Vec<f32>>>,
+    claimed_paths: HashSet<String>,
+    cancelled: bool,
+    started: Instant,
+    last_tick: Instant,
+    writer: mpsc::SyncSender<(RgbImage, PathBuf)>,
+    progress: Option<ProgressFn<'a>>,
+}
+
+impl Extraction<'_> {
+    /// Existing files count too, so running the same extraction again adds nothing new.
+    fn limit_reached(&self) -> bool {
+        self.max_images > 0
+            && self.counts.exported_images + self.counts.skipped_files >= self.max_images
+    }
+
+    fn should_stop(&self) -> bool {
+        self.cancelled || self.limit_reached()
+    }
+
+    fn check_cancelled(&mut self) {
+        self.cancelled |= self.cancel_file.as_ref().is_some_and(|file| file.exists());
+    }
+
+    fn emit_progress(&mut self, source: &SourceProgress, frame_index: i64) {
+        self.last_tick = Instant::now();
+        let Some(callback) = self.progress.as_mut() else {
+            return;
+        };
+        let mut event = self.counts.to_json();
+        let elapsed = (self.started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+        for (key, value) in [
+            ("source_index", json!(source.index + 1)),
+            ("source_total", json!(source.total)),
+            ("source_name", json!(source.name)),
+            ("frame_index", json!(frame_index)),
+            ("frame_start", json!(source.frame_start)),
+            ("frame_end", json!(source.frame_end)),
+            ("elapsed_seconds", json!(elapsed)),
+        ] {
+            event.insert(key.to_owned(), value);
+        }
+        callback(Value::Object(event));
+    }
+
+    /// Reports progress and checks for a stop request a few times a second, however far apart the
+    /// sampled frames are.
+    fn tick(&mut self, source: &SourceProgress, frame_index: u64) {
+        if self.last_tick.elapsed() >= Duration::from_millis(200) {
+            self.emit_progress(source, frame_index as i64);
+            self.check_cancelled();
+        }
+    }
+
+    fn write(&mut self, group: CropGroup, suffix: &str) {
+        if self.limit_reached() {
+            return;
+        }
+        let info = &group.info;
+        let stem = info
+            .source
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "frame".to_string());
+        let base = format!("{stem}_frame_{:06}_{suffix}", info.frame_index);
+        let mut target = self.output.join(format!("{base}.{}", self.ext));
+        let claimed = &self.claimed_paths;
+        let taken =
+            |path: &Path| path.exists() || claimed.contains(&norm_case(&path.to_string_lossy()));
+        if self.file_behavior == "skip" && taken(&target) {
+            self.counts.skipped_files += 1;
+            return;
+        }
+        if self.file_behavior == "rename" {
+            let mut version = 1u64;
+            while taken(&target) {
+                target = self.output.join(format!("{base}_{version}.{}", self.ext));
+                version += 1;
+            }
+        }
+        self.images.push(json!({
+            "path": target.to_string_lossy(),
+            "source_path": info.source.to_string_lossy(),
+            "source_id": info.source_id,
+            "frame_index": info.frame_index,
+            "timestamp_seconds": info.timestamp,
+            "crop_rect": group.crop_rect,
+            "width": group.image.width(),
+            "height": group.image.height(),
+            "sharpness_score": group.sharpness,
+            "overwritten": target.exists(),
+        }));
+        self.claimed_paths
+            .insert(norm_case(&target.to_string_lossy()));
+        self.counts.exported_images += 1;
+        let _ = self.writer.send((group.image, target));
+    }
+
+    fn flush_groups(&mut self) {
+        for (suffix, group) in std::mem::take(&mut self.groups) {
+            self.write(group, &suffix);
+        }
+    }
+
+    /// Filters one chosen crop and writes it, or merges it into the group of crops it resembles.
+    /// Returns whether it stands for a new image.
+    fn submit(
+        &mut self,
+        tile: &Tile,
+        candidate: Candidate,
+        mut gate: Option<&mut BlurGate>,
+    ) -> bool {
+        self.counts.candidate_crops += 1;
+        let crop = candidate.frame.rgb(tile.rect);
+        let gray = rgb_to_gray(&crop);
+        let sharpness = directional_sharpness(&gray);
+        let look = candidate.look;
+        let smeared = gate
+            .as_deref_mut()
+            .is_some_and(|gate| gate.is_smeared(look.crispness, look.motion));
+        let too_plain = sharpness < candidate.info.min_sharpness(self.blur_threshold);
+        if self.filter_blurry && (smeared || too_plain) {
+            self.counts.blurry_crops += 1;
+            return false;
+        }
+        let group = CropGroup {
+            anchor: gray_signature(&gray),
+            chosen: None,
+            image: self.plan.finish(crop),
+            sharpness,
+            rank: look.rank(),
+            info: candidate.info,
+            crop_rect: tile.rect_json(),
+        };
+        if !self.filter_duplicates {
+            self.counts.accepted_crops += 1;
+            self.write(group, &tile.suffix);
+            return true;
+        }
+        let from_video = gate.is_some();
+        if let Some(open) = self.groups.get_mut(&tile.suffix) {
+            let repeats = |old: &Vec<f32>| same_picture(old, &group.anchor, self.dup_threshold);
+            let in_group = repeats(&open.anchor);
+            if in_group || open.chosen.as_ref().is_some_and(repeats) {
+                self.counts.duplicate_crops += 1;
+                if in_group && group.rank > open.rank {
+                    *open = CropGroup {
+                        anchor: std::mem::take(&mut open.anchor),
+                        chosen: Some(group.anchor),
+                        ..group
+                    };
+                }
+                return false;
+            }
+        }
+        // Menus, scoreboards and held angles come back many times in one video.
+        let seen = self.seen_pictures.entry(tile.suffix.clone()).or_default();
+        if from_video
+            && seen
+                .par_iter()
+                .any(|old| same_picture(old, &group.anchor, self.dup_threshold))
+        {
+            self.counts.duplicate_crops += 1;
+            return false;
+        }
+        seen.push_back(group.anchor.clone());
+        self.counts.accepted_crops += 1;
+        if let Some(mut closed) = self.groups.insert(tile.suffix.clone(), group) {
+            seen.extend(closed.chosen.take());
+            while seen.len() > SEEN_PICTURES {
+                seen.pop_front();
+            }
+            self.write(closed, &tile.suffix);
+        }
+        true
+    }
+
+    /// Submits the chosen crop of every tile of one window.
+    fn submit_window(
+        &mut self,
+        tiles: &[Tile],
+        best: &mut [Option<Candidate>],
+        mut gate: Option<&mut BlurGate>,
+    ) {
+        if best.iter().all(Option::is_none) {
+            return;
+        }
+        self.counts.candidate_frames += 1;
+        let mut accepted = false;
+        for (tile, slot) in tiles.iter().zip(best) {
+            if let Some(candidate) = slot.take() {
+                accepted |= self.submit(tile, candidate, gate.as_deref_mut());
+            }
+        }
+        self.counts.accepted_frames += usize::from(accepted);
+    }
+
+    fn extract_image(&mut self, source: &Path) -> EngineResult<()> {
+        let image =
+            read_rgb_image(source).ok_or_else(|| EngineError::msg("Không đọc được ảnh nguồn."))?;
+        let tiles = self.plan.tiles(image.width(), image.height())?;
+        let info = FrameInfo {
+            source: source.to_path_buf(),
+            source_id: source_identity(source)?,
+            frame_index: 0,
+            timestamp: 0.0,
+            source_side: image.width().min(image.height()),
+        };
+        let frame = Arc::new(RawFrame::from_rgb(image, (0, 0)));
+        let mut crops: Vec<Option<Candidate>> = tiles
+            .iter()
+            .map(|tile| {
+                Some(Candidate {
+                    look: Look::new(&frame.luma(tile.rect), 0.0),
+                    frame: Arc::clone(&frame),
+                    info: info.clone(),
+                })
+            })
+            .collect();
+        self.submit_window(&tiles, &mut crops, None);
+        Ok(())
+    }
+
+    fn extract_video(
+        &mut self,
+        source: &Path,
+        span: &mut SourceProgress,
+        options: &Map<String, Value>,
+    ) -> EngineResult<()> {
+        let mut reader = VideoReader::open(source)?;
+        let meta = reader.metadata();
+        let fps = meta.fps;
+        let start_seconds = options
+            .get("start_seconds")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .max(0.0);
+        let end_seconds = options.get("end_seconds").and_then(Value::as_f64);
+        let sampling = Sampling::new(options, start_seconds)?;
+        if let Some(fps) = fps {
+            let frame_at = |seconds: f64| (seconds * fps).round().max(0.0) as u64;
+            span.frame_start = frame_at(start_seconds);
+            span.frame_end = match (end_seconds, meta.frame_count) {
+                (Some(end), count) => {
+                    let end = frame_at(end).max(span.frame_start + 1);
+                    Some(count.map_or(end, |count| count.min(end)))
+                }
+                (None, count) => count.filter(|&count| count > span.frame_start),
+            };
+        }
+        self.emit_progress(span, span.frame_start as i64);
+
+        // Jump to the key frame before the start instead of decoding everything before it
+        // (a 3 s span 150 s into a 4K video took 69 s instead of 2.4 s).
+        if fps.is_some() && start_seconds > 0.0 {
+            reader.seek_before(start_seconds)?;
+        }
+        let source_id = source_identity(source)?;
+        let mut gate = BlurGate::default();
+        let mut size = (0, 0);
+        let mut tiles: Vec<Tile> = Vec::new();
+        let mut best: Vec<Option<Candidate>> = Vec::new();
+
+        let mut sample_windows = || -> EngineResult<()> {
+            let mut current_window: Option<u64> = None;
+            let mut can_mid_seek = !self.pick_sharpest;
+            let mut decoded = 0u64;
+            let mut last_index: Option<u64> = None;
+            let mut last_ts = -1.0f64;
+            let mut tracks: Vec<Track> = Vec::new();
+            let mut tracked_ts = -1.0f64;
+            while let Some((reported, width, height, sample)) = reader.read_next_sample()? {
+                let fallback = fps.map_or(decoded as f64, |f| decoded as f64 / f);
+                let ts = if reported.is_finite() && reported > last_ts {
+                    reported
+                } else {
+                    fallback
+                };
+                last_ts = ts;
+                // Frame numbers follow the timestamp so they stay right after seeking, and match
+                // the frame index the preview seeks to. Kept strictly increasing for file names.
+                let by_time = fps.map_or(decoded, |f| (ts * f).round().max(0.0) as u64);
+                let frame_index = last_index.map_or(by_time, |last| by_time.max(last + 1));
+                last_index = Some(frame_index);
+                decoded += 1;
+
+                self.tick(span, frame_index);
+                if self.cancelled || end_seconds.is_some_and(|end| ts > end) {
+                    break;
+                }
+                // Frames just before the start only show whether the camera is already moving.
+                let before_start = ts < start_seconds;
+                if before_start && (!self.filter_blurry || ts < start_seconds - MOTION_LEAD) {
+                    continue;
+                }
+
+                let window = sampling.window(frame_index, ts);
+                let entered = !before_start && current_window != Some(window);
+                let wanted = entered || (self.pick_sharpest && !before_start);
+                // Blur is judged by comparing with the frames before, which must then be copied too.
+                if !wanted && !self.filter_blurry {
+                    continue;
+                }
+                if !before_start {
+                    current_window = Some(window);
+                }
+                if entered || size != (width, height) {
+                    self.submit_window(&tiles, &mut best, Some(&mut gate));
+                    if self.should_stop() {
+                        break;
+                    }
+                }
+                if size != (width, height) {
+                    size = (width, height);
+                    tiles = self.plan.tiles(width, height)?;
+                    best = tiles.iter().map(|_| None).collect();
+                }
+                // After a jump the frame before is unrelated.
+                if tracks.len() != tiles.len() || ts - tracked_ts > MOTION_GAP {
+                    tracks = tiles.iter().map(|_| Track::default()).collect();
+                }
+                tracked_ts = ts;
+
+                // A single tile needs only its own pixels copied from the GPU.
+                let region = match tiles.as_slice() {
+                    [tile] => tile.rect,
+                    _ => (0, 0, width, height),
+                };
+                let frame = Arc::new(reader.copy_sample(&sample, region)?);
+                let looks: Vec<Option<Look>> = tiles
+                    .par_iter()
+                    .zip(&mut tracks)
+                    .map(|(tile, track)| {
+                        let luma = frame.luma(tile.rect);
+                        let motion = track.follow(&luma);
+                        wanted.then(|| Look::new(&luma, motion))
+                    })
+                    .collect();
+                for (slot, look) in best.iter_mut().zip(looks) {
+                    let Some(look) = look else { continue };
+                    if slot
+                        .as_ref()
+                        .is_none_or(|best| look.rank() > best.look.rank())
+                    {
+                        *slot = Some(Candidate {
+                            frame: Arc::clone(&frame),
+                            info: FrameInfo {
+                                source: source.to_path_buf(),
+                                source_id: source_id.clone(),
+                                frame_index,
+                                timestamp: ts,
+                                source_side: width.min(height),
+                            },
+                            look,
+                        });
+                    }
+                }
+                if !wanted {
+                    continue;
+                }
+
+                // When sampling sparsely (>= 4 s apart), skip ahead via keyframe seek.
+                if can_mid_seek && let Some(fps) = fps {
+                    let target = sampling.window_start(window + 1, fps);
+                    if target - ts >= 4.0 && end_seconds.is_none_or(|end| target <= end) {
+                        can_mid_seek = reader.try_seek_forward(ts, target)?;
+                    }
+                }
+            }
+            Ok(())
+        };
+        let result = sample_windows();
+        // Also after a decode error: what was already chosen is good.
+        self.submit_window(&tiles, &mut best, Some(&mut gate));
+        result
+    }
 }
 
 pub fn extract_frames(
     source_paths: &[String],
     output_dir: &str,
     options: &Map<String, Value>,
-    mut progress: Option<ProgressFn<'_>>,
+    cancel_file: Option<PathBuf>,
+    progress: Option<ProgressFn<'_>>,
 ) -> EngineResult<Value> {
     let output = resolve_path(output_dir)?;
     fs::create_dir_all(&output)?;
 
-    let width = options
-        .get("output_width")
-        .and_then(Value::as_i64)
-        .unwrap_or(416);
-    let height = options
-        .get("output_height")
-        .and_then(Value::as_i64)
-        .unwrap_or(416);
-    let mode = options
-        .get("crop_mode")
-        .and_then(Value::as_str)
-        .unwrap_or("letterbox");
-    if !matches!(mode, "center" | "letterbox" | "grid") {
-        return Err(EngineError::msg("Chế độ crop chưa khả dụng."));
-    }
-    let min_size = if mode == "center" { 1 } else { 16 };
-    if !(min_size..=UHD_WIDTH as i64).contains(&width)
-        || !(min_size..=UHD_HEIGHT as i64).contains(&height)
-    {
-        return Err(EngineError::msg(
-            "Kích thước ảnh đầu ra tối đa là 3840 × 2160 px (4K UHD).",
-        ));
-    }
+    let plan = CropPlan::new(options)?;
     let image_format = options
         .get("image_format")
         .and_then(Value::as_str)
@@ -742,685 +1351,125 @@ pub fn extract_frames(
     if !matches!(file_behavior, "skip" | "overwrite" | "rename") {
         return Err(EngineError::msg("Chính sách xử lý tệp trùng không hợp lệ."));
     }
-
     let dup_threshold = similarity_threshold(options.get("similarity_threshold"))?;
-    let filter_duplicates = options
-        .get("filter_duplicates")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let filter_blurry = options
-        .get("filter_blurry")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let pick_sharpest = options
-        .get("pick_sharpest_in_window")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let blur_threshold = options
-        .get("blur_threshold")
-        .and_then(Value::as_f64)
-        .unwrap_or(60.0);
-    let max_frames = options
-        .get("max_frames")
-        .and_then(Value::as_i64)
-        .unwrap_or(0)
-        .max(0) as usize;
+    let flag = |key: &str| options.get(key).and_then(Value::as_bool).unwrap_or(false);
 
-    let mut candidate_frames = 0usize;
-    let mut accepted_frames = 0usize;
-    let mut candidate_crops = 0usize;
-    let mut accepted_crops = 0usize;
-    let mut duplicate_crops = 0usize;
-    let mut blurry_crops = 0usize;
-    let mut exported_images = 0usize;
-    let mut skipped_files = 0usize;
-    let mut failed_sources = 0usize;
-
-    let mut written_images: Vec<Value> = Vec::new();
-    let mut errors: Vec<Value> = Vec::new();
-    let mut groups: HashMap<String, CropGroup> = HashMap::new();
-    let mut claimed_paths: HashSet<String> = HashSet::new();
-    let started = Instant::now();
     let (selected_paths, _) = candidate_paths(source_paths);
-    let total_sources = selected_paths.len();
-    let extraction_settings = Value::Object(options.clone());
-
-    let ext = if image_format == "png" { "png" } else { "jpg" };
-    // Overlap GPU video decode with CPU PNG/JPEG encoding via a bounded producer-consumer queue.
-    const WRITE_QUEUE_CAP: usize = 64;
+    // Overlap GPU video decode with CPU PNG/JPEG encoding via a bounded producer-consumer queue,
+    // sized by memory: 64 waiting 4K images would take 1.6 GB.
+    const WRITE_QUEUE_BYTES: usize = 256 * 1024 * 1024;
     const WRITE_BATCH: usize = 32;
+    let image_bytes = plan.width as usize * plan.height as usize * 3;
+    let queue_cap = (WRITE_QUEUE_BYTES / image_bytes).clamp(2, 64);
     let write_failures: Mutex<Vec<(String, EngineError)>> = Mutex::new(Vec::new());
+    let mut errors: Vec<Value> = Vec::new();
+    let started = Instant::now();
 
-    std::thread::scope(|scope| {
-        let (tx, rx) = mpsc::sync_channel::<(RgbImage, PathBuf)>(WRITE_QUEUE_CAP);
-        let failures_ref = &write_failures;
-        let writer_handle = scope.spawn(move || {
-            let mut batch: Vec<(RgbImage, PathBuf)> = Vec::with_capacity(WRITE_BATCH);
+    let (mut counts, mut images, cancelled) = std::thread::scope(|scope| {
+        let (tx, rx) = mpsc::sync_channel::<(RgbImage, PathBuf)>(queue_cap);
+        let failures = &write_failures;
+        scope.spawn(move || {
             while let Ok(first) = rx.recv() {
-                batch.push(first);
-                while batch.len() < WRITE_BATCH {
-                    match rx.try_recv() {
-                        Ok(item) => batch.push(item),
-                        Err(_) => break,
-                    }
-                }
-                let errs: Vec<(String, EngineError)> = batch
+                let batch: Vec<(RgbImage, PathBuf)> = std::iter::once(first)
+                    .chain(rx.try_iter())
+                    .take(WRITE_BATCH.min(queue_cap))
+                    .collect();
+                let failed: Vec<(String, EngineError)> = batch
                     .par_iter()
-                    .filter_map(|(crop, target)| {
-                        write_image_atomic(crop, target, image_format, quality as u8)
+                    .filter_map(|(image, target)| {
+                        write_image_atomic(image, target, image_format, quality as u8)
                             .err()
                             .map(|error| (target.to_string_lossy().into_owned(), error))
                     })
                     .collect();
-                batch.clear();
-                if !errs.is_empty() {
-                    if let Ok(mut guard) = failures_ref.lock() {
-                        guard.extend(errs);
-                    }
+                if let Ok(mut guard) = failures.lock() {
+                    guard.extend(failed);
                 }
             }
         });
 
-        macro_rules! write_crop {
-            ($crop:expr, $sharpness:expr, $info:expr) => {{
-                let crop: &RgbImage = $crop;
-                let sharpness: f64 = $sharpness;
-                let info: &FrameInfo = $info;
-                let stem = info
-                    .source
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "frame".to_string());
-                let base = format!("{stem}_frame_{:06}_{}", info.frame_index, info.suffix);
-                let mut target = output.join(format!("{base}.{ext}"));
-                let target_taken = |p: &Path, claimed: &HashSet<String>| {
-                    p.exists() || claimed.contains(&norm_case(&p.to_string_lossy()))
-                };
-                if target_taken(&target, &claimed_paths) && file_behavior == "skip" {
-                    skipped_files += 1;
-                } else {
-                    if target_taken(&target, &claimed_paths) && file_behavior == "rename" {
-                        let mut version = 1u64;
-                        while target_taken(&target, &claimed_paths) {
-                            target = output.join(format!("{base}_{version}.{ext}"));
-                            version += 1;
-                        }
-                    }
-                    let overwritten = target.exists();
-                    claimed_paths.insert(norm_case(&target.to_string_lossy()));
-                    let _ = tx.send((crop.clone(), target.clone()));
-                    exported_images += 1;
-                    let metadata = json!({
-                        "path": target.to_string_lossy(),
-                        "source_path": info.source.to_string_lossy(),
-                        "source_id": info.source_id,
-                        "frame_index": info.frame_index,
-                        "timestamp_seconds": info.timestamp,
-                        "crop_rect": info.crop_rect,
-                        "width": crop.width(),
-                        "height": crop.height(),
-                        "sharpness_score": sharpness,
-                        "overwritten": overwritten,
-                    });
-                    written_images.push(metadata);
-                }
-            }};
-        }
-
-        macro_rules! emit_progress {
-            ($src_idx:expr, $src:expr, $fi:expr, $fs:expr, $fe:expr) => {
-                if let Some(cb) = progress.as_mut() {
-                    let elapsed = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-                    cb(json!({
-                        "source_index": $src_idx + 1,
-                        "source_total": total_sources,
-                        "source_name": $src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                        "frame_index": $fi,
-                        "frame_start": $fs,
-                        "frame_end": $fe,
-                        "elapsed_seconds": elapsed,
-                        "candidate_frames": candidate_frames,
-                        "accepted_frames": accepted_frames,
-                        "candidate_crops": candidate_crops,
-                        "accepted_crops": accepted_crops,
-                        "duplicate_crops": duplicate_crops,
-                        "blurry_crops": blurry_crops,
-                        "exported_images": exported_images,
-                        "skipped_files": skipped_files,
-                        "failed_sources": failed_sources,
-                    }));
-                }
-            };
-        }
-
-        macro_rules! flush_groups {
-            () => {
-                for (_, grp) in groups.drain() {
-                    write_crop!(&grp.best_crop, grp.best_sharpness, &grp.frame_info);
-                }
-            };
-        }
-
-        macro_rules! emit_center_crop {
-            ($src_idx:expr, $src:expr, $sid:expr, $fi:expr, $ts:expr, $crop:expr, $sharpness:expr, $crop_rect:expr, $fs:expr, $fe:expr) => {{
-                let crop: RgbImage = $crop;
-                let sharpness: f64 = $sharpness;
-                candidate_frames += 1;
-                candidate_crops += 1;
-                let mut accepted_frame = false;
-                if filter_blurry && sharpness < blur_threshold {
-                    blurry_crops += 1;
-                } else {
-                    let finfo = FrameInfo {
-                        source: $src.clone(),
-                        source_id: $sid.clone(),
-                        frame_index: $fi,
-                        timestamp: $ts,
-                        suffix: "center".to_string(),
-                        crop_rect: $crop_rect,
-                    };
-                    accepted_crops += 1;
-                    accepted_frame = true;
-                    if !filter_duplicates {
-                        write_crop!(&crop, sharpness, &finfo);
-                    } else {
-                        let current_sig = rgb_signature(&crop);
-                        let suffix = "center".to_string();
-                        if let Some(grp) = groups.get_mut(&suffix) {
-                            if difference_percent(&grp.anchor, &current_sig) < dup_threshold {
-                                duplicate_crops += 1;
-                                accepted_crops -= 1;
-                                accepted_frame = false;
-                                if sharpness > grp.best_sharpness {
-                                    grp.best_crop = crop;
-                                    grp.best_sharpness = sharpness;
-                                    grp.frame_info = finfo;
-                                }
-                            } else {
-                                let old = groups.remove(&suffix).unwrap();
-                                write_crop!(&old.best_crop, old.best_sharpness, &old.frame_info);
-                                groups.insert(
-                                    suffix,
-                                    CropGroup {
-                                        anchor: current_sig,
-                                        best_crop: crop,
-                                        best_sharpness: sharpness,
-                                        frame_info: finfo,
-                                    },
-                                );
-                            }
-                        } else {
-                            groups.insert(
-                                suffix,
-                                CropGroup {
-                                    anchor: current_sig,
-                                    best_crop: crop,
-                                    best_sharpness: sharpness,
-                                    frame_info: finfo,
-                                },
-                            );
-                        }
-                    }
-                }
-                if accepted_frame {
-                    accepted_frames += 1;
-                }
-                if candidate_frames % 20 == 0 {
-                    emit_progress!($src_idx, $src, $fi as i64, $fs, $fe);
-                }
-            }};
-        }
-
-        macro_rules! process_one_frame {
-            ($src_idx:expr, $src:expr, $sid:expr, $fi:expr, $ts:expr, $frame:expr, $fs:expr, $fe:expr) => {{
-                candidate_frames += 1;
-                let mut accepted_frame = false;
-                for (crop, suffix, crop_rect, filter_crop) in crop_frames(&$frame, options)? {
-                    candidate_crops += 1;
-                    let sharpness = directional_sharpness(&rgb_to_gray(&filter_crop));
-                    if filter_blurry && sharpness < blur_threshold {
-                        blurry_crops += 1;
-                        continue;
-                    }
-                    let accepted_before = accepted_frame;
-                    let finfo = FrameInfo {
-                        source: $src.clone(),
-                        source_id: $sid.clone(),
-                        frame_index: $fi,
-                        timestamp: $ts,
-                        suffix: suffix.clone(),
-                        crop_rect,
-                    };
-                    accepted_crops += 1;
-                    accepted_frame = true;
-                    if !filter_duplicates {
-                        write_crop!(&crop, sharpness, &finfo);
-                        continue;
-                    }
-                    let current_sig = rgb_signature(&filter_crop);
-                    if let Some(grp) = groups.get_mut(&suffix) {
-                        if difference_percent(&grp.anchor, &current_sig) < dup_threshold {
-                            duplicate_crops += 1;
-                            accepted_crops -= 1;
-                            accepted_frame = accepted_before;
-                            if sharpness > grp.best_sharpness {
-                                grp.best_crop = crop;
-                                grp.best_sharpness = sharpness;
-                                grp.frame_info = finfo;
-                            }
-                            continue;
-                        }
-                        let old = groups.remove(&suffix).unwrap();
-                        write_crop!(&old.best_crop, old.best_sharpness, &old.frame_info);
-                    }
-                    groups.insert(
-                        suffix,
-                        CropGroup {
-                            anchor: current_sig,
-                            best_crop: crop,
-                            best_sharpness: sharpness,
-                            frame_info: finfo,
-                        },
-                    );
-                }
-                if accepted_frame {
-                    accepted_frames += 1;
-                }
-                if candidate_frames % 20 == 0 {
-                    emit_progress!($src_idx, $src, $fi as i64, $fs, $fe);
-                }
-            }};
-        }
-
-        struct BestWindowCenter {
-            window_id: u64,
-            crop: RgbImage,
-            sharpness: f64,
-            frame_index: u64,
-            timestamp: f64,
-            crop_rect: Value,
-        }
-
-        struct BestWindowFull {
-            window_id: u64,
-            frame: RgbImage,
-            sharpness: f64,
-            frame_index: u64,
-            timestamp: f64,
-        }
-
-        for (source_index, source) in selected_paths.iter().enumerate() {
-            if max_frames > 0 && candidate_frames >= max_frames {
+        let mut job = Extraction {
+            output,
+            ext: if image_format == "png" { "png" } else { "jpg" },
+            file_behavior: file_behavior.to_owned(),
+            plan,
+            dup_threshold,
+            filter_duplicates: flag("filter_duplicates"),
+            filter_blurry: flag("filter_blurry"),
+            pick_sharpest: flag("pick_sharpest_in_window"),
+            blur_threshold: options
+                .get("blur_threshold")
+                .and_then(Value::as_f64)
+                .unwrap_or(60.0),
+            max_images: options
+                .get("max_frames")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .max(0) as usize,
+            cancel_file,
+            counts: Counts::default(),
+            images: Vec::new(),
+            groups: BTreeMap::new(),
+            seen_pictures: BTreeMap::new(),
+            claimed_paths: HashSet::new(),
+            cancelled: false,
+            started,
+            last_tick: started,
+            writer: tx,
+            progress,
+        };
+        for (index, source) in selected_paths.iter().enumerate() {
+            job.check_cancelled();
+            if job.should_stop() {
                 break;
             }
-            let mut frame_start = 0u64;
-            let mut frame_end: Option<u64> = None;
-
-            let step_res: EngineResult<()> = (|| {
-                let info = probe_media(&source.to_string_lossy())?;
-                let sid = source_identity(source)?;
-                if info.get("kind").and_then(Value::as_str) == Some("image") {
-                    frame_start = 0;
-                    frame_end = Some(1);
-                    let frame = read_rgb_image(source)
-                        .ok_or_else(|| EngineError::msg("Không đọc được ảnh nguồn."))?;
-                    process_one_frame!(
-                        source_index,
-                        source,
-                        sid,
-                        0u64,
-                        0.0f64,
-                        frame,
-                        frame_start,
-                        frame_end
-                    );
-                } else {
-                    flush_groups!();
-                    let fps = info.get("fps").and_then(Value::as_f64);
-                    let frame_count = info.get("frame_count").and_then(Value::as_u64);
-                    let unit = options
-                        .get("interval_unit")
-                        .and_then(Value::as_str)
-                        .unwrap_or("frames");
-                    let interval = options
-                        .get("interval")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(10.0);
-                    if interval <= 0.0 || !interval.is_finite() {
-                        return Err(EngineError::msg("Khoảng lấy mẫu phải lớn hơn 0."));
-                    }
-                    let start_seconds = options
-                        .get("start_seconds")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0)
-                        .max(0.0);
-                    let end_seconds = options.get("end_seconds").and_then(Value::as_f64);
-
-                    if let Some(f) = fps {
-                        frame_start = (start_seconds * f).round().max(0.0) as u64;
-                        if let Some(es) = end_seconds {
-                            let req_end = ((es * f).round().max(0.0) as u64).max(frame_start + 1);
-                            frame_end =
-                                Some(frame_count.map(|fc| fc.min(req_end)).unwrap_or(req_end));
-                        } else if let Some(fc) = frame_count {
-                            if fc > frame_start {
-                                frame_end = Some(fc);
-                            }
-                        }
-                    }
-                    emit_progress!(
-                        source_index,
-                        source,
-                        frame_start as i64,
-                        frame_start,
-                        frame_end
-                    );
-
-                    let mut reader = VideoReader::open(source)?;
-                    // Jump to the key frame before the start instead of decoding everything before it
-                    // (a 3 s span 150 s into a 4K video took 69 s instead of 2.4 s).
-                    if fps.is_some() && start_seconds > 0.0 {
-                        reader.seek_before(start_seconds)?;
-                    }
-                    let mut next_ts = start_seconds;
-                    let mut next_sub_ts = start_seconds;
-                    let mut fidx = 0u64;
-                    let mut last_index: Option<u64> = None;
-                    let mut sampled = 0usize;
-                    let mut last_ts = -1.0f64;
-                    let mut can_mid_seek = fps.is_some() && !pick_sharpest;
-                    let remaining = if max_frames > 0 {
-                        max_frames.saturating_sub(candidate_frames)
-                    } else {
-                        usize::MAX
-                    };
-
-                    let max_window_samples: u64 = if mode == "center" { 8 } else { 4 };
-                    let mut best_center: Option<BestWindowCenter> = None;
-                    let mut best_full: Option<BestWindowFull> = None;
-
-                    while let Some((reported, fw, fh, sample)) = reader.read_next_sample()? {
-                        require_uhd(fw, fh)?;
-                        let fallback = fps.map(|f| fidx as f64 / f).unwrap_or(fidx as f64);
-                        let ts = if reported.is_finite() && reported > last_ts {
-                            reported
-                        } else {
-                            fallback
-                        };
-                        last_ts = ts;
-                        // Frame numbers follow the timestamp so they stay right after seeking, and match
-                        // the frame index the preview seeks to. Kept strictly increasing for file names.
-                        let by_time = fps
-                            .map(|f| (ts * f).round().max(0.0) as u64)
-                            .unwrap_or(fidx);
-                        let cur_idx = match last_index {
-                            Some(previous) if by_time <= previous => previous + 1,
-                            _ => by_time,
-                        };
-                        last_index = Some(cur_idx);
-                        fidx += 1;
-
-                        if ts < start_seconds {
-                            continue;
-                        }
-                        if let Some(es) = end_seconds {
-                            if ts > es {
-                                break;
-                            }
-                        }
-
-                        if pick_sharpest {
-                            let (window_id, is_sub_sample) = match unit {
-                                "frames" => {
-                                    let step = (interval as u64).max(1);
-                                    let sub_step = (step / max_window_samples).max(1);
-                                    (cur_idx / step, (cur_idx % step) % sub_step == 0)
-                                }
-                                "seconds" => {
-                                    let wid =
-                                        ((ts - start_seconds).max(0.0) / interval).floor() as u64;
-                                    let sub_interval = interval / (max_window_samples as f64);
-                                    let take = ts + 1e-6 >= next_sub_ts;
-                                    if take {
-                                        next_sub_ts = ts + sub_interval;
-                                    }
-                                    (wid, take)
-                                }
-                                _ => return Err(EngineError::msg("Đơn vị lấy mẫu không hợp lệ.")),
-                            };
-
-                            // Flush previous window's sharpest winner when entering a new window.
-                            if let Some(prev) = best_center.as_ref()
-                                && prev.window_id != window_id
-                            {
-                                let prev = best_center.take().unwrap();
-                                emit_center_crop!(
-                                    source_index,
-                                    source,
-                                    sid,
-                                    prev.frame_index,
-                                    prev.timestamp,
-                                    prev.crop,
-                                    prev.sharpness,
-                                    prev.crop_rect,
-                                    frame_start,
-                                    frame_end
-                                );
-                                sampled += 1;
-                                if sampled >= remaining {
-                                    break;
-                                }
-                            }
-                            if let Some(prev) = best_full.as_ref()
-                                && prev.window_id != window_id
-                            {
-                                let prev = best_full.take().unwrap();
-                                process_one_frame!(
-                                    source_index,
-                                    source,
-                                    sid,
-                                    prev.frame_index,
-                                    prev.timestamp,
-                                    prev.frame,
-                                    frame_start,
-                                    frame_end
-                                );
-                                sampled += 1;
-                                if sampled >= remaining {
-                                    break;
-                                }
-                            }
-
-                            if !is_sub_sample {
-                                continue;
-                            }
-
-                            if mode == "center" {
-                                let cw = width as u32;
-                                let ch = height as u32;
-                                if cw > fw || ch > fh {
-                                    return Err(EngineError::msg(format!(
-                                        "Crop {cw}×{ch} vượt quá khung nguồn {fw}×{fh}; giảm kích thước crop hoặc chọn nguồn phù hợp."
-                                    )));
-                                }
-                                let x0 = (fw - cw) / 2;
-                                let y0 = (fh - ch) / 2;
-                                let crop =
-                                    reader.decode_sample_roi(&sample, Some((x0, y0, cw, ch)))?;
-                                let sharpness = directional_sharpness(&rgb_to_gray(&crop));
-                                let replace =
-                                    best_center.as_ref().is_none_or(|b| sharpness > b.sharpness);
-                                if replace {
-                                    best_center = Some(BestWindowCenter {
-                                        window_id,
-                                        crop,
-                                        sharpness,
-                                        frame_index: cur_idx,
-                                        timestamp: ts,
-                                        crop_rect: json!({ "x": x0, "y": y0, "width": cw, "height": ch }),
-                                    });
-                                }
-                            } else {
-                                let frame = reader.decode_sample_roi(&sample, None)?;
-                                let sharpness = directional_sharpness(&rgb_to_gray(&frame));
-                                let replace =
-                                    best_full.as_ref().is_none_or(|b| sharpness > b.sharpness);
-                                if replace {
-                                    best_full = Some(BestWindowFull {
-                                        window_id,
-                                        frame,
-                                        sharpness,
-                                        frame_index: cur_idx,
-                                        timestamp: ts,
-                                    });
-                                }
-                            }
-                            continue;
-                        }
-
-                        let selected = match unit {
-                            "frames" => {
-                                let step = (interval as u64).max(1);
-                                cur_idx % step == 0
-                            }
-                            "seconds" => {
-                                if ts + 1e-6 >= next_ts {
-                                    next_ts = ts + interval;
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                            _ => return Err(EngineError::msg("Đơn vị lấy mẫu không hợp lệ.")),
-                        };
-                        if selected {
-                            if mode == "center" {
-                                let cw = width as u32;
-                                let ch = height as u32;
-                                if cw > fw || ch > fh {
-                                    return Err(EngineError::msg(format!(
-                                        "Crop {cw}×{ch} vượt quá khung nguồn {fw}×{fh}; giảm kích thước crop hoặc chọn nguồn phù hợp."
-                                    )));
-                                }
-                                let x0 = (fw - cw) / 2;
-                                let y0 = (fh - ch) / 2;
-                                let crop =
-                                    reader.decode_sample_roi(&sample, Some((x0, y0, cw, ch)))?;
-                                let crop_rect =
-                                    json!({ "x": x0, "y": y0, "width": cw, "height": ch });
-                                let sharpness = directional_sharpness(&rgb_to_gray(&crop));
-                                emit_center_crop!(
-                                    source_index,
-                                    source,
-                                    sid,
-                                    cur_idx,
-                                    ts,
-                                    crop,
-                                    sharpness,
-                                    crop_rect,
-                                    frame_start,
-                                    frame_end
-                                );
-                            } else {
-                                let frame = reader.decode_sample_roi(&sample, None)?;
-                                process_one_frame!(
-                                    source_index,
-                                    source,
-                                    sid,
-                                    cur_idx,
-                                    ts,
-                                    frame,
-                                    frame_start,
-                                    frame_end
-                                );
-                            }
-                            sampled += 1;
-                            if sampled >= remaining {
-                                break;
-                            }
-
-                            // When sampling sparsely (>= 4 s apart), skip ahead via keyframe seek.
-                            if can_mid_seek {
-                                let next_target = match unit {
-                                    "seconds" => Some(next_ts),
-                                    "frames" => fps.map(|f| {
-                                        let step = (interval as u64).max(1);
-                                        ((cur_idx / step + 1) * step) as f64 / f
-                                    }),
-                                    _ => None,
-                                };
-                                if let Some(target_ts) = next_target
-                                    && target_ts - ts >= 4.0
-                                    && end_seconds.is_none_or(|es| target_ts <= es)
-                                {
-                                    if !reader.try_seek_forward(ts, target_ts)? {
-                                        can_mid_seek = false;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Flush the final window if sharpest-in-window mode has a pending winner.
-                    if sampled < remaining {
-                        if let Some(prev) = best_center.take() {
-                            emit_center_crop!(
-                                source_index,
-                                source,
-                                sid,
-                                prev.frame_index,
-                                prev.timestamp,
-                                prev.crop,
-                                prev.sharpness,
-                                prev.crop_rect,
-                                frame_start,
-                                frame_end
-                            );
-                        } else if let Some(prev) = best_full.take() {
-                            process_one_frame!(
-                                source_index,
-                                source,
-                                sid,
-                                prev.frame_index,
-                                prev.timestamp,
-                                prev.frame,
-                                frame_start,
-                                frame_end
-                            );
-                        }
-                    }
-                    flush_groups!();
-                }
-                Ok(())
-            })();
-
-            if let Err(err) = step_res {
-                failed_sources += 1;
+            let is_image = is_image_ext(source);
+            let mut span = SourceProgress {
+                index,
+                total: selected_paths.len(),
+                name: source
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                frame_start: 0,
+                frame_end: is_image.then_some(1),
+            };
+            let result = if is_image {
+                job.extract_image(source)
+            } else {
+                // Similar shots from different videos are different images.
+                job.flush_groups();
+                job.seen_pictures.clear();
+                let result = job.extract_video(source, &mut span, options);
+                job.flush_groups();
+                result
+            };
+            if let Err(err) = result {
+                job.counts.failed_sources += 1;
                 errors.push(json!({
                     "path": source.to_string_lossy(),
                     "message": err.to_string(),
                 }));
             }
-            emit_progress!(source_index, source, -1i64, frame_start, frame_end);
+            job.emit_progress(&span, -1);
         }
-
-        flush_groups!();
-        drop(tx);
-        let _ = writer_handle.join();
+        job.flush_groups();
+        // Dropping the job closes the queue; the scope then waits for the writer to finish.
+        (job.counts, job.images, job.cancelled)
     });
 
     if let Ok(mut failures) = write_failures.into_inner()
         && !failures.is_empty()
     {
         let failed: HashSet<String> = failures.iter().map(|(path, _)| path.clone()).collect();
-        let listed = |item: &Value| {
-            item.get("path")
+        images.retain(|item| {
+            !item
+                .get("path")
                 .and_then(Value::as_str)
                 .is_some_and(|path| failed.contains(path))
-        };
-        written_images.retain(|item| !listed(item));
-        exported_images = exported_images.saturating_sub(failures.len());
-        failed_sources += 1;
+        });
+        counts.exported_images = counts.exported_images.saturating_sub(failures.len());
+        counts.failed_sources += 1;
         let (path, err) = failures.remove(0);
         errors.push(json!({
             "path": path,
@@ -1428,22 +1477,18 @@ pub fn extract_frames(
         }));
     }
 
+    let mut report = counts.to_json();
     let elapsed = (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
-    Ok(json!({
-        "candidate_frames": candidate_frames,
-        "accepted_frames": accepted_frames,
-        "candidate_crops": candidate_crops,
-        "accepted_crops": accepted_crops,
-        "duplicate_crops": duplicate_crops,
-        "blurry_crops": blurry_crops,
-        "exported_images": exported_images,
-        "skipped_files": skipped_files,
-        "failed_sources": failed_sources,
-        "elapsed_seconds": elapsed,
-        "images": written_images,
-        "extraction_settings": extraction_settings,
-        "errors": errors,
-    }))
+    for (key, value) in [
+        ("elapsed_seconds", json!(elapsed)),
+        ("cancelled", json!(cancelled)),
+        ("images", Value::Array(images)),
+        ("extraction_settings", Value::Object(options.clone())),
+        ("errors", Value::Array(errors)),
+    ] {
+        report.insert(key.to_owned(), value);
+    }
+    Ok(Value::Object(report))
 }
 
 #[cfg(test)]
@@ -1496,5 +1541,130 @@ mod tests {
             }
         }
         assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn sampling_windows_do_not_drift_with_uneven_frame_times() {
+        let options = json!({ "interval": 0.1, "interval_unit": "seconds" });
+        let sampling = Sampling::new(options.as_object().unwrap(), 2.0).unwrap();
+        // Every frame arrives 30 ms late: still one window per 0.1 s.
+        let windows: Vec<u64> = (0..50)
+            .map(|k| sampling.window(0, 2.0 + k as f64 * 0.1 + 0.03))
+            .collect();
+        assert_eq!(windows, (0..50).collect::<Vec<u64>>());
+        // 2.2999999 is the container's rounding of 2.3.
+        assert_eq!(sampling.window(0, 2.299_999_9), 3);
+
+        let options = json!({ "interval": 10, "interval_unit": "frames" });
+        let sampling = Sampling::new(options.as_object().unwrap(), 0.0).unwrap();
+        // A dropped frame 20 must not lose the window it would have started.
+        assert_eq!((sampling.window(19, 0.0), sampling.window(21, 0.0)), (1, 2));
+    }
+
+    #[test]
+    fn a_smear_needs_motion_and_a_faster_drag_needs_a_crisper_frame() {
+        let mut gate = BlurGate::default();
+        assert!(!gate.is_smeared(Some(0.2), 0.0), "soft but still");
+        assert!(gate.is_smeared(Some(0.2), 8.0), "soft while dragging");
+        assert!(!gate.is_smeared(Some(0.5), 8.0), "crisp in a slow pan");
+        assert!(gate.is_smeared(Some(0.5), 50.0), "same look in a flick");
+        assert!(!gate.is_smeared(Some(1.0), 68.0), "crisp in a flick");
+        assert!(gate.is_smeared(None, 50.0), "nothing proves it is crisp");
+
+        // In footage that is soft throughout, ordinary frames must survive a pan.
+        let mut gate = BlurGate::default();
+        for _ in 0..BlurGate::MIN_SEEN {
+            gate.is_smeared(Some(0.4), 0.0);
+        }
+        assert!(!gate.is_smeared(Some(0.3), 8.0));
+        assert!(gate.is_smeared(Some(0.15), 8.0));
+
+        // In footage without motion blur every frame is perfect, and a slightly softer one is fine.
+        let mut gate = BlurGate::default();
+        for _ in 0..BlurGate::MIN_SEEN {
+            gate.is_smeared(Some(1.0), 0.0);
+        }
+        assert!(!gate.is_smeared(Some(0.75), 30.0));
+    }
+
+    #[test]
+    fn the_minimum_sharpness_follows_the_resolution() {
+        let info = |source_side| FrameInfo {
+            source: PathBuf::new(),
+            source_id: String::new(),
+            frame_index: 0,
+            timestamp: 0.0,
+            source_side,
+        };
+        assert_eq!(info(2160).min_sharpness(20.0), 5.0);
+        assert_eq!(info(1080).min_sharpness(20.0), 20.0);
+        assert_eq!(info(64).min_sharpness(20.0), 20.0);
+    }
+
+    #[test]
+    fn a_track_remembers_a_drag_that_just_ended() {
+        let frame = |shift: u32| {
+            GrayImage::from_fn(320, 320, |x, y| {
+                image::Luma([60 + (((x + shift) / 20 * 7919 + y / 20 * 104_729) % 97) as u8])
+            })
+        };
+        let mut track = Track::default();
+        assert_eq!(track.follow(&frame(0)), 0.0);
+        let drag = track.follow(&frame(16));
+        assert!(drag >= 16.0);
+        // Repeated frames right after the drag still count as moving, later ones do not.
+        for _ in 0..Track::MEMORY - 1 {
+            assert_eq!(track.follow(&frame(16)), drag);
+        }
+        // Detail comes back gradually, so the suspicion fades instead of ending at once.
+        let fading = track.follow(&frame(16));
+        assert!((drag / 2.0..drag).contains(&fading), "{fading}");
+        for _ in 0..30 {
+            track.follow(&frame(16));
+        }
+        assert!(track.follow(&frame(16)) < BlurGate::MIN_MOTION);
+    }
+
+    #[test]
+    fn image_limit_counts_written_images_and_a_stop_request_ends_the_run() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let sources: Vec<String> = (0..6u8)
+            .map(|k| {
+                let path = dir.path().join(format!("{k}.png"));
+                // The first three are blank and get filtered; they must not use up the limit.
+                RgbImage::from_fn(64, 64, |x, y| {
+                    let v = if k < 3 {
+                        90
+                    } else {
+                        ((x * y * (k as u32 + 3)) % 251) as u8
+                    };
+                    Rgb([v, v, v])
+                })
+                .save(&path)
+                .unwrap();
+                path.to_string_lossy().into_owned()
+            })
+            .collect();
+        let out = dir.path().join("out").to_string_lossy().into_owned();
+        let options = json!({
+            "crop_mode": "center", "output_width": 64, "output_height": 64,
+            "filter_blurry": true, "blur_threshold": 20, "max_frames": 2,
+        });
+        let options = options.as_object().unwrap();
+        let first = extract_frames(&sources, &out, options, None, None).unwrap();
+        assert_eq!(first["blurry_crops"], 3);
+        assert_eq!(first["exported_images"], 2);
+        assert_eq!(first["cancelled"], false);
+        // The same run again finds its files and adds nothing.
+        let again = extract_frames(&sources, &out, options, None, None).unwrap();
+        assert_eq!(again["exported_images"], 0);
+        assert_eq!(again["skipped_files"], 2);
+
+        let marker = dir.path().join("stop.cancel");
+        fs::write(&marker, b"cancel").unwrap();
+        let out = dir.path().join("stopped").to_string_lossy().into_owned();
+        let stopped = extract_frames(&sources, &out, options, Some(marker), None).unwrap();
+        assert_eq!(stopped["cancelled"], true);
+        assert_eq!(stopped["exported_images"], 0);
     }
 }

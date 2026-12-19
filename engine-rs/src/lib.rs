@@ -176,7 +176,8 @@ fn dispatch(
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
-            media::extract_frames(&paths, output_dir, &options, progress)
+            let cancel_file = inference::cancel_path(args.get("cancel_file"))?;
+            media::extract_frames(&paths, output_dir, &options, cancel_file, progress)
         }
         "open_workspace" => workspace::open_workspace(req_str(args, "path")?),
         "sync_workspace" => {
