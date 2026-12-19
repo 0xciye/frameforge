@@ -318,13 +318,7 @@ impl LabelWorkspaceState {
     }
 
     pub fn sync_selected_model(&mut self, project_classes: &[String]) {
-        let usable: Vec<&RegisteredModel> = self
-            .models
-            .iter()
-            .filter(|m| {
-                m.checkpoint_usable && m.checkpoint_path.is_some() && !m.class_names.is_empty()
-            })
-            .collect();
+        let usable: Vec<&RegisteredModel> = self.models.iter().filter(|m| m.is_usable()).collect();
         if usable.iter().any(|m| m.run_id == self.selected_model_id) {
             return;
         }
@@ -1407,11 +1401,7 @@ fn show_tools_panel(
                         let available_models: Vec<RegisteredModel> = state
                             .models
                             .iter()
-                            .filter(|m| {
-                                m.checkpoint_usable
-                                    && m.checkpoint_path.is_some()
-                                    && !m.class_names.is_empty()
-                            })
+                            .filter(|m| m.is_usable())
                             .cloned()
                             .collect();
                         let selected_usable = available_models

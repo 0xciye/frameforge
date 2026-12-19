@@ -265,7 +265,7 @@ fn handle_delete_project_class(args: &Value) -> Value {
     }
 }
 
-fn parse_engine_response(raw: Value) -> Result<Value, String> {
+pub fn parse_engine_response(raw: Value) -> Result<Value, String> {
     if raw.get("ok").and_then(Value::as_bool) == Some(true) {
         let Value::Object(mut raw) = raw else {
             return Ok(Value::Null);

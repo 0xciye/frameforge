@@ -52,8 +52,10 @@ fn stage_portable(root: &Path) -> Result<PathBuf, String> {
     fs::create_dir_all(&portable_dir)
         .map_err(|e| format!("Failed to create {}: {e}", portable_dir.display()))?;
 
-    fs::copy(&app_exe, portable_dir.join("frameforge.exe"))
-        .map_err(|e| format!("Failed to copy frameforge.exe: {e}"))?;
+    for exe in ["frameforge.exe", "frameforge-cli.exe"] {
+        fs::copy(release.join(exe), portable_dir.join(exe))
+            .map_err(|e| format!("Failed to copy {exe}: {e}"))?;
+    }
 
     for dll in [
         "DirectML.dll",
@@ -164,7 +166,17 @@ fn run_smoke_check(root: &Path) -> Result<(), String> {
 
     drop(stdin);
     let _ = child.wait();
+
+    let cli = Command::new(exe.with_file_name("frameforge-cli.exe"))
+        .args(["call", "health"])
+        .env("FRAMEFORGE_APP_DATA", &app_data)
+        .output();
     let _ = fs::remove_dir_all(&tmp);
+    let cli = cli.map_err(|e| format!("Failed to run frameforge-cli.exe: {e}"))?;
+    let answer = String::from_utf8_lossy(&cli.stdout);
+    if !cli.status.success() || !answer.contains("\"ok\":true") {
+        return Err(format!("Unexpected frameforge-cli answer: {answer}"));
+    }
     println!(
         "Smoke check passed on portable {} (health=ok, caps verified)",
         exe.display()
@@ -178,14 +190,8 @@ fn main() -> ExitCode {
     let res = match task.as_str() {
         "build" => {
             let mut cmd = Command::new("cargo");
-            cmd.current_dir(&root).args([
-                "build",
-                "--release",
-                "-p",
-                "frameforge",
-                "--bin",
-                "frameforge",
-            ]);
+            cmd.current_dir(&root)
+                .args(["build", "--release", "-p", "frameforge", "--bins"]);
             run(&mut cmd).and_then(|()| stage_portable(&root).map(|_| ()))
         }
         "smoke" => run_smoke_check(&root),

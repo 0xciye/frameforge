@@ -58,6 +58,10 @@ impl RegisteredModel {
         }
     }
 
+    pub fn is_usable(&self) -> bool {
+        self.checkpoint_usable && self.checkpoint_path.is_some() && !self.class_names.is_empty()
+    }
+
     pub fn matches_classes(&self, project_classes: &[String]) -> bool {
         !self.class_names.is_empty() && self.class_names == project_classes
     }

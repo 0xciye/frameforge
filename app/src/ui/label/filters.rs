@@ -14,6 +14,18 @@ pub enum ImageFilter {
 }
 
 impl ImageFilter {
+    /// Filter names of the command line; any other word is a class.
+    pub fn parse(name: &str, class_names: &[String]) -> Option<Self> {
+        Some(match name {
+            "all" => Self::All,
+            "todo" => Self::Todo,
+            "reviewed" => Self::Reviewed,
+            "pending" => Self::PendingAi,
+            "empty" => Self::EmptyPending,
+            class => Self::Class(class_names.iter().position(|known| known == class)?),
+        })
+    }
+
     pub fn label(self, class_names: &[String]) -> String {
         match self {
             Self::All => "Tất cả ảnh".to_owned(),

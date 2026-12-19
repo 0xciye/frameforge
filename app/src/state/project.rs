@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -223,6 +224,71 @@ impl ProjectState {
             .iter()
             .any(|img| !img.annotations.is_empty() || !img.negative_candidates.is_empty())
     }
+}
+
+#[derive(Debug, Default)]
+pub struct MergedExtraction {
+    /// Images whose file was replaced, so anything cached for them is stale.
+    pub overwritten: Vec<String>,
+    /// How many of those lost labels or a review.
+    pub overwritten_labeled: usize,
+}
+
+impl ProjectState {
+    /// Adds the images an extraction wrote. A replaced file loses the labels of its old picture.
+    pub fn merge_extracted(&mut self, report: &Value) -> MergedExtraction {
+        let settings = report.get("extraction_settings");
+        let mut known: HashMap<String, usize> = self
+            .images
+            .iter()
+            .enumerate()
+            .map(|(i, img)| (img.path.clone(), i))
+            .collect();
+        let mut merged = MergedExtraction::default();
+        let written = report.get("images").and_then(Value::as_array);
+        for item in written.into_iter().flatten() {
+            let Ok(mut image) = serde_json::from_value::<ProjectImage>(item.clone()) else {
+                continue;
+            };
+            image.extraction_settings = settings.cloned();
+            let overwritten = item.get("overwritten").and_then(Value::as_bool) == Some(true);
+            let previous = known.get(&image.path).map(|&idx| &mut self.images[idx]);
+            if overwritten {
+                merged.overwritten.push(image.path.clone());
+            }
+            match previous {
+                Some(slot) if overwritten => {
+                    if !slot.annotations.is_empty()
+                        || !slot.negative_candidates.is_empty()
+                        || slot.status == "reviewed"
+                    {
+                        merged.overwritten_labeled += 1;
+                    }
+                    *slot = image;
+                }
+                Some(slot) => {
+                    image.status = std::mem::take(&mut slot.status);
+                    image.annotations = std::mem::take(&mut slot.annotations);
+                    image.negative_candidates = std::mem::take(&mut slot.negative_candidates);
+                    image.inference_attempts = std::mem::take(&mut slot.inference_attempts);
+                    *slot = image;
+                }
+                None => {
+                    known.insert(image.path.clone(), self.images.len());
+                    self.images.push(image);
+                }
+            }
+        }
+        merged
+    }
+}
+
+/// Where frames of the open folder's videos go unless another directory is chosen.
+pub fn default_frames_dir(folder: &str) -> String {
+    Path::new(folder)
+        .join(format!("{}_frames", folder_name(folder)))
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Whether `path` lies inside `folder`; Windows paths compare without case.

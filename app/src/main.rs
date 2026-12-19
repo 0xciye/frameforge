@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backend;
+mod cli;
 #[path = "../assets/icons/lucide.rs"]
 mod icons;
 mod state;
@@ -43,7 +44,7 @@ use crate::ui::dataset::{
     DatasetCommand, DatasetExportResult, DatasetReport, DatasetWorkspaceState, show_dataset_tab,
 };
 use crate::ui::extract::options::{ExtractionOptions, ExtractionProgress};
-use crate::ui::extract::{ExtractCommand, ExtractWorkspaceState, show_extract_tab};
+use crate::ui::extract::{ExtractCommand, ExtractWorkspaceState, FilterModels, show_extract_tab};
 use crate::ui::keymap_modal::{KeymapModalState, show_keymap_modal};
 use crate::ui::label::canvas::SaveStatus;
 use crate::ui::label::model_panel::{InferenceProgressState, RegisteredModel};
@@ -252,7 +253,7 @@ enum ActiveModal {
     OverwriteExtract {
         source_paths: Vec<String>,
         output_dir: String,
-        options: ExtractionOptions,
+        options: Box<ExtractionOptions>,
     },
 }
 
@@ -326,6 +327,8 @@ struct FrameForgeApp {
     watcher: Option<FolderWatcher>,
     sync_retry_due: Option<Instant>,
     sync_retries: u32,
+    /// The command line changed this folder: load it again even when its files are in line.
+    database_changed: bool,
     last_own_write: Instant,
     settings_save_due: Option<Instant>,
     prefs: UiPrefs,
@@ -410,6 +413,7 @@ impl FrameForgeApp {
             watcher: None,
             sync_retry_due: None,
             sync_retries: 0,
+            database_changed: false,
             last_own_write: Instant::now(),
             settings_save_due: None,
             prefs,
@@ -701,8 +705,9 @@ impl FrameForgeApp {
             }
         }
         match self.watcher.as_ref().map(FolderWatcher::poll) {
-            Some(Ok(Some(FolderChange::Media))) => {
+            Some(Ok(Some(change @ (FolderChange::Database | FolderChange::Media)))) => {
                 self.sync_retries = 0;
+                self.database_changed |= change == FolderChange::Database;
                 self.dispatch_sync(workspace, true, false, Vec::new());
             }
             Some(Ok(Some(FolderChange::LabelsOnly)))
@@ -1212,6 +1217,9 @@ impl FrameForgeApp {
     fn handle_extract_commands(&mut self, commands: Vec<ExtractCommand>) {
         for cmd in commands {
             match cmd {
+                ExtractCommand::ImportModel => {
+                    self.handle_label_commands(vec![LabelCommand::ImportModel]);
+                }
                 ExtractCommand::AddMediaFiles => {
                     if let Some(files) = rfd::FileDialog::new()
                         .set_title("Thêm video và ảnh")
@@ -1291,7 +1299,7 @@ impl FrameForgeApp {
                         self.active_modal = Some(ActiveModal::OverwriteExtract {
                             source_paths,
                             output_dir: destination,
-                            options,
+                            options: Box::new(options),
                         });
                     } else {
                         self.dispatch_extract_frames(source_paths, destination, options);
@@ -1627,7 +1635,8 @@ impl FrameForgeApp {
             self.dispatch_load(workspace, then_sources, false);
             return;
         }
-        if data.get("changed").and_then(Value::as_bool) != Some(true) {
+        let database_changed = std::mem::take(&mut self.database_changed);
+        if data.get("changed").and_then(Value::as_bool) != Some(true) && !database_changed {
             return;
         }
         let parts: Vec<String> = [
@@ -2168,64 +2177,13 @@ impl FrameForgeApp {
                         {
                             self.extract.progress = Some(prog);
                         }
-                        let ext_settings = data.get("extraction_settings").cloned();
-                        let written_arr = data
-                            .get("images")
-                            .and_then(Value::as_array)
-                            .cloned()
-                            .unwrap_or_default();
-                        let mut existing_by_path: HashMap<String, usize> = self
-                            .project
-                            .images
-                            .iter()
-                            .enumerate()
-                            .map(|(i, img)| (img.path.clone(), i))
-                            .collect();
-                        let mut overwritten_labeled = 0usize;
-
-                        for item in written_arr {
-                            let overwritten = item
-                                .get("overwritten")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
-                            let Ok(mut parsed) = serde_json::from_value::<ProjectImage>(item)
-                            else {
-                                continue;
-                            };
-                            parsed.extraction_settings = ext_settings.clone();
-                            let img_path = parsed.path.clone();
-                            if overwritten {
-                                self.textures.invalidate(&img_path);
-                                self.thumbs.invalidate(&img_path);
-                                self.label.history.delete_for_path(&img_path);
-                            }
-                            if let Some(&idx) = existing_by_path.get(&img_path) {
-                                if overwritten {
-                                    let prev = &self.project.images[idx];
-                                    if !prev.annotations.is_empty()
-                                        || !prev.negative_candidates.is_empty()
-                                        || prev.status == "reviewed"
-                                    {
-                                        overwritten_labeled += 1;
-                                    }
-                                    parsed.status = "ready".to_owned();
-                                    parsed.annotations.clear();
-                                    parsed.negative_candidates.clear();
-                                    parsed.inference_attempts.clear();
-                                    self.project.images[idx] = parsed;
-                                } else {
-                                    let prev = &self.project.images[idx];
-                                    parsed.status = prev.status.clone();
-                                    parsed.annotations = prev.annotations.clone();
-                                    parsed.negative_candidates = prev.negative_candidates.clone();
-                                    parsed.inference_attempts = prev.inference_attempts.clone();
-                                    self.project.images[idx] = parsed;
-                                }
-                            } else {
-                                existing_by_path.insert(img_path, self.project.images.len());
-                                self.project.images.push(parsed);
-                            }
+                        let merged = self.project.merge_extracted(&data);
+                        for path in &merged.overwritten {
+                            self.textures.invalidate(path);
+                            self.thumbs.invalidate(path);
+                            self.label.history.delete_for_path(path);
                         }
+                        let overwritten_labeled = merged.overwritten_labeled;
 
                         self.bump_project_revision();
                         if let Some(path) = self.project_path().map(str::to_owned) {
@@ -2627,7 +2585,7 @@ impl FrameForgeApp {
                     true,
                 ) {
                     Some(true) => {
-                        self.dispatch_extract_frames(source_paths, output_dir, options);
+                        self.dispatch_extract_frames(source_paths, output_dir, *options);
                     }
                     Some(false) => {}
                     None => {
@@ -3020,6 +2978,11 @@ impl eframe::App for FrameForgeApp {
                         &self.project,
                         workspace.as_ref().map(|w| w.folder.as_str()),
                         engine_ready,
+                        &FilterModels {
+                            models: &self.label.models,
+                            importing: self.label.model_import_busy,
+                            error: self.label.model_error.as_deref(),
+                        },
                         &mut self.preview_loader,
                         &mut self.thumbs,
                         modal_open,
@@ -3152,6 +3115,9 @@ fn main() {
     if env::args().nth(1).as_deref() == Some("--engine-worker") {
         run_engine_worker_loop();
         return;
+    }
+    if env::args().nth(1).as_deref() == Some(cli::CLI_FLAG) {
+        std::process::exit(cli::run(env::args().skip(2).collect()));
     }
     let launch = parse_launch_args();
     let mut viewport = ViewportBuilder::default()

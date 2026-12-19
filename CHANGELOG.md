@@ -2,6 +2,8 @@
 
 ## Chưa phát hành
 
+- Trích xuất có “Lọc bằng AI”: chỉ giữ ảnh mà model thấy đối tượng, chọn được model, ngưỡng tin cậy và lớp cần tìm.
+- `frameforge-cli.exe`: trích ảnh, gợi ý AI, duyệt, sửa box, xem ảnh và xuất dataset bằng lệnh, kết quả là JSON. App đang mở cùng thư mục tự cập nhật theo.
 - Video 1080p được đọc đúng 1920×1080 thay vì 1920×1088: ảnh Letterbox không còn bị co và mềm đi, khung cắt tâm đúng tâm, ô lưới cuối không còn hàng rác.
 - Trích xuất video bỏ frame nhòe do kéo chuột: so mọi frame trong mỗi khoảng, camera quay càng nhanh thì ảnh càng phải nét mới được giữ. Frame ngay sau cú kéo mà còn nhòe cũng bị bỏ.
 - Bộ lọc ảnh mờ không còn bỏ nhầm ảnh nét của CS2, video 4K và cảnh có bề mặt trơn; ảnh nhòe thật vẫn bị bỏ.

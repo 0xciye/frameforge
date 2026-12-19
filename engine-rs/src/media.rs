@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::ProgressFn;
 use crate::error::{EngineError, EngineResult};
+use crate::inference::ObjectFilter;
 use crate::similarity::{
     MotionThumb, directional_sharpness, edge_crispness, gray_signature, rgb_to_gray, same_picture,
     similarity_threshold,
@@ -887,6 +888,7 @@ struct Counts {
     accepted_crops: usize,
     duplicate_crops: usize,
     blurry_crops: usize,
+    empty_crops: usize,
     exported_images: usize,
     skipped_files: usize,
     failed_sources: usize,
@@ -901,6 +903,7 @@ impl Counts {
             ("accepted_crops", self.accepted_crops),
             ("duplicate_crops", self.duplicate_crops),
             ("blurry_crops", self.blurry_crops),
+            ("empty_crops", self.empty_crops),
             ("exported_images", self.exported_images),
             ("skipped_files", self.skipped_files),
             ("failed_sources", self.failed_sources),
@@ -919,6 +922,9 @@ struct SourceProgress {
     frame_end: Option<u64>,
 }
 
+/// Tells whether a picture shows an object.
+type ObjectCheck<'a> = Box<dyn FnMut(&RgbImage) -> EngineResult<bool> + 'a>;
+
 struct Extraction<'a> {
     output: PathBuf,
     ext: &'static str,
@@ -931,6 +937,8 @@ struct Extraction<'a> {
     blur_threshold: f64,
     max_images: usize,
     cancel_file: Option<PathBuf>,
+    /// Only pictures that pass are written.
+    shows_object: Option<ObjectCheck<'a>>,
 
     counts: Counts,
     images: Vec<Value>,
@@ -940,6 +948,8 @@ struct Extraction<'a> {
     seen_pictures: BTreeMap<String, VecDeque<Vec<f32>>>,
     claimed_paths: HashSet<String>,
     cancelled: bool,
+    /// Why the object check stopped the run.
+    failure: Option<EngineError>,
     started: Instant,
     last_tick: Instant,
     writer: mpsc::SyncSender<(RgbImage, PathBuf)>,
@@ -954,7 +964,7 @@ impl Extraction<'_> {
     }
 
     fn should_stop(&self) -> bool {
-        self.cancelled || self.limit_reached()
+        self.cancelled || self.failure.is_some() || self.limit_reached()
     }
 
     fn check_cancelled(&mut self) {
@@ -1062,10 +1072,23 @@ impl Extraction<'_> {
             self.counts.blurry_crops += 1;
             return false;
         }
+        let image = self.plan.finish(crop);
+        // Before merging, or a picture with an object could vanish into a similar empty one.
+        match self.shows_object.as_mut().map(|check| check(&image)) {
+            None | Some(Ok(true)) => {}
+            Some(Ok(false)) => {
+                self.counts.empty_crops += 1;
+                return false;
+            }
+            Some(Err(error)) => {
+                self.failure = Some(error);
+                return false;
+            }
+        }
         let group = CropGroup {
             anchor: gray_signature(&gray),
             chosen: None,
-            image: self.plan.finish(crop),
+            image,
             sharpness,
             rank: look.rank(),
             info: candidate.info,
@@ -1322,6 +1345,27 @@ pub fn extract_frames(
     cancel_file: Option<PathBuf>,
     progress: Option<ProgressFn<'_>>,
 ) -> EngineResult<Value> {
+    let shows_object = ObjectFilter::from_options(options)?.map(|mut filter| {
+        Box::new(move |image: &RgbImage| filter.shows_object(image)) as ObjectCheck<'_>
+    });
+    run_extraction(
+        source_paths,
+        output_dir,
+        options,
+        cancel_file,
+        shows_object,
+        progress,
+    )
+}
+
+fn run_extraction<'a>(
+    source_paths: &[String],
+    output_dir: &str,
+    options: &Map<String, Value>,
+    cancel_file: Option<PathBuf>,
+    shows_object: Option<ObjectCheck<'a>>,
+    progress: Option<ProgressFn<'a>>,
+) -> EngineResult<Value> {
     let output = resolve_path(output_dir)?;
     fs::create_dir_all(&output)?;
 
@@ -1407,12 +1451,14 @@ pub fn extract_frames(
                 .unwrap_or(0)
                 .max(0) as usize,
             cancel_file,
+            shows_object,
             counts: Counts::default(),
             images: Vec::new(),
             groups: BTreeMap::new(),
             seen_pictures: BTreeMap::new(),
             claimed_paths: HashSet::new(),
             cancelled: false,
+            failure: None,
             started,
             last_tick: started,
             writer: tx,
@@ -1454,6 +1500,12 @@ pub fn extract_frames(
             job.emit_progress(&span, -1);
         }
         job.flush_groups();
+        if let Some(error) = job.failure.take() {
+            errors.push(json!({
+                "path": "",
+                "message": format!("Lọc AI dừng giữa chừng: {error}"),
+            }));
+        }
         // Dropping the job closes the queue; the scope then waits for the writer to finish.
         (job.counts, job.images, job.cancelled)
     });
@@ -1659,6 +1711,25 @@ mod tests {
         let again = extract_frames(&sources, &out, options, None, None).unwrap();
         assert_eq!(again["exported_images"], 0);
         assert_eq!(again["skipped_files"], 2);
+
+        // Pictures without an object are left out and do not use up the limit either.
+        let run = |check: ObjectCheck<'_>, name: &str| {
+            let out = dir.path().join(name).to_string_lossy().into_owned();
+            run_extraction(&sources, &out, options, None, Some(check), None).unwrap()
+        };
+        let mut looked = 0;
+        let second_only = Box::new(|_: &RgbImage| {
+            looked += 1;
+            Ok(looked == 2)
+        });
+        let filtered = run(second_only, "filtered");
+        assert_eq!(looked, 3, "blurry pictures never reach the model");
+        assert_eq!(filtered["empty_crops"], 2);
+        assert_eq!(filtered["exported_images"], 1);
+        assert_eq!(filtered["images"][0]["source_path"], json!(sources[4]));
+        let failed = run(Box::new(|_| Err(EngineError::msg("mất GPU"))), "failed");
+        assert_eq!(failed["exported_images"], 0);
+        assert_eq!(failed["errors"].as_array().unwrap().len(), 1);
 
         let marker = dir.path().join("stop.cancel");
         fs::write(&marker, b"cancel").unwrap();

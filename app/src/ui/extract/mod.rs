@@ -11,7 +11,9 @@ use egui::{
 };
 
 use crate::icons;
-use crate::state::project::{MediaSource, ProjectState, folder_name, format_vi_count, is_inside};
+use crate::state::project::{
+    MediaSource, ProjectState, default_frames_dir, format_vi_count, is_inside,
+};
 use crate::textures::{PreviewTextureLoader, ThumbnailTextureCache};
 use crate::theme::{
     self, BLUE_BORDER, BLUE_ICON, BLUE_SOFT, CROP_ORANGE, DANGER_TEXT, LINE_SOFT, OK, PANEL_INSET,
@@ -21,13 +23,22 @@ use crate::ui::extract::grid::{
     format_bytes, format_time, grid_crop_rects, shorten_middle_path, shorten_middle_text,
 };
 use crate::ui::extract::options::{ExtractionOptions, ExtractionProgress, UHD_HEIGHT, UHD_WIDTH};
+use crate::ui::label::model_panel::RegisteredModel;
 use crate::ui::widgets::{
     ButtonTone, apply_cursor, chip, crop_preview_box, empty_state, horizontal_splitter,
     icon_button, panel_frame, panel_heading, progress_bar, styled_button, styled_slider,
     toggle_switch, vertical_splitter,
 };
 
+/// Imported models the object filter can use.
+pub struct FilterModels<'a> {
+    pub models: &'a [RegisteredModel],
+    pub importing: bool,
+    pub error: Option<&'a str>,
+}
+
 pub enum ExtractCommand {
+    ImportModel,
     AddMediaFiles,
     AddMediaFolder,
     RemoveSource(String),
@@ -104,9 +115,7 @@ impl ExtractWorkspaceState {
         if !self.output_directory.trim().is_empty() {
             return Some(self.output_directory.clone());
         }
-        let folder = folder?;
-        let frames = Path::new(folder).join(format!("{}_frames", folder_name(folder)));
-        Some(frames.to_string_lossy().into_owned())
+        folder.map(default_frames_dir)
     }
 }
 
@@ -117,6 +126,7 @@ pub fn show_extract_tab(
     project: &ProjectState,
     folder: Option<&str>,
     engine_ready: bool,
+    filter_models: &FilterModels<'_>,
     preview_loader: &mut PreviewTextureLoader,
     thumbs: &mut ThumbnailTextureCache,
     modal_open: bool,
@@ -309,6 +319,7 @@ pub fn show_extract_tab(
         project,
         folder,
         engine_ready,
+        filter_models,
         preview_loader,
         &mut commands,
     );
@@ -815,6 +826,7 @@ fn show_settings_panel(
     project: &ProjectState,
     folder: Option<&str>,
     engine_ready: bool,
+    filter_models: &FilterModels<'_>,
     preview_loader: &PreviewTextureLoader,
     commands: &mut Vec<ExtractCommand>,
 ) {
@@ -1101,6 +1113,11 @@ fn show_settings_panel(
 
                         ui.separator();
 
+                        let ai_ready =
+                            show_ai_filter(ui, state, filter_models, &mut changed, commands);
+
+                        ui.separator();
+
                         // Output format & directory
                         ui.label(theme::semibold_text("Đầu ra", 12.0, TEXT));
                         ui.horizontal(|ui| {
@@ -1231,7 +1248,8 @@ fn show_settings_panel(
                             && !state.extracting
                             && !selected_sources.is_empty()
                             && crop_valid
-                            && crop_fits;
+                            && crop_fits
+                            && ai_ready;
 
                         if state.extracting {
                             if styled_button(
@@ -1254,12 +1272,13 @@ fn show_settings_panel(
                                     format!(" ({})", shorten_middle_text(&prog.source_name, 20))
                                 };
                                 let txt = format!(
-                                    "Nguồn {}/{}{name_part} · {} ảnh · trùng {} · mờ {}",
+                                    "Nguồn {}/{}{name_part} · {} ảnh · trùng {} · mờ {}{}",
                                     prog.source_index,
                                     prog.source_total,
                                     format_vi_count(prog.exported_images),
                                     format_vi_count(prog.duplicate_crops),
                                     format_vi_count(prog.blurry_crops),
+                                    empty_part(prog),
                                 );
                                 ui.add(
                                     egui::Label::new(
@@ -1292,10 +1311,11 @@ fn show_settings_panel(
                             }
                             if let Some(ref prog) = state.progress {
                                 let summary = format!(
-                                    "Đã ghi {} ảnh · trùng {} · mờ {} · bỏ qua {}",
+                                    "Đã ghi {} ảnh · trùng {} · mờ {}{} · bỏ qua {}",
                                     format_vi_count(prog.exported_images),
                                     format_vi_count(prog.duplicate_crops),
                                     format_vi_count(prog.blurry_crops),
+                                    empty_part(prog),
                                     format_vi_count(prog.skipped_files),
                                 );
                                 ui.add(
@@ -1313,6 +1333,113 @@ fn show_settings_panel(
             commands.push(ExtractCommand::OptionsChanged(state.options.clone()));
         }
     });
+}
+
+fn empty_part(progress: &ExtractionProgress) -> String {
+    match progress.empty_crops {
+        0 => String::new(),
+        count => format!(" · trống {}", format_vi_count(count)),
+    }
+}
+
+/// Settings of the object filter. Returns whether extraction may start with them.
+fn show_ai_filter(
+    ui: &mut Ui,
+    state: &mut ExtractWorkspaceState,
+    filter: &FilterModels<'_>,
+    changed: &mut bool,
+    commands: &mut Vec<ExtractCommand>,
+) -> bool {
+    let options = &mut state.options;
+    let enabled = !state.extracting;
+    ui.label(theme::semibold_text("Lọc bằng AI", 12.0, TEXT));
+    *changed |= toggle_switch(ui, &mut options.ai_filter, "Chỉ giữ ảnh có đối tượng").changed();
+    if !options.ai_filter {
+        return true;
+    }
+    let Some(model) = options.ai_model(filter.models) else {
+        let label = if filter.importing {
+            "Đang xác minh model..."
+        } else {
+            "Nhập model .onnx"
+        };
+        if styled_button(
+            ui,
+            Some(icons::UPLOAD),
+            label,
+            ButtonTone::Secondary,
+            enabled && !filter.importing,
+            true,
+        )
+        .clicked()
+        {
+            commands.push(ExtractCommand::ImportModel);
+        }
+        if let Some(error) = filter.error {
+            ui.add(
+                egui::Label::new(egui::RichText::new(error).size(11.0).color(DANGER_TEXT)).wrap(),
+            );
+        }
+        return false;
+    };
+
+    let mut chosen = model;
+    ui.add_enabled_ui(enabled, |ui| {
+        ComboBox::from_id_salt("extract_ai_model")
+            .width(ui.available_width())
+            .truncate()
+            .selected_text(model.dropdown_label(true))
+            .show_ui(ui, |ui| {
+                for item in filter.models.iter().filter(|m| m.is_usable()) {
+                    let selected = item.run_id == model.run_id;
+                    if ui
+                        .selectable_label(selected, item.dropdown_label(true))
+                        .clicked()
+                    {
+                        chosen = item;
+                    }
+                }
+            });
+    });
+    if chosen.checkpoint_path.as_deref() != Some(options.ai_checkpoint.as_str()) {
+        options.use_ai_model(chosen);
+        *changed = true;
+    }
+
+    let mut confidence = (options.ai_confidence * 100.0).round() as u32;
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("Ngưỡng tin cậy")
+                .size(11.5)
+                .color(TEXT_SECONDARY),
+        );
+        ui.add_enabled_ui(enabled, |ui| {
+            if styled_slider(ui, &mut confidence, 1..=99, "%").changed() {
+                options.ai_confidence = confidence as f64 / 100.0;
+                *changed = true;
+            }
+        });
+    });
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+        if chip(ui, "Mọi lớp", options.ai_class_names.is_empty()).clicked() && enabled {
+            options.ai_class_names.clear();
+            *changed = true;
+        }
+        for name in &chosen.class_names {
+            let selected = options.ai_class_names.contains(name);
+            if chip(ui, name, selected).clicked() && enabled {
+                if selected {
+                    options.ai_class_names.retain(|other| other != name);
+                } else {
+                    options.ai_class_names.push(name.clone());
+                }
+                *changed = true;
+            }
+        }
+    });
+    true
 }
 
 fn show_gallery_panel(

@@ -12,7 +12,7 @@ FrameForge là ứng dụng desktop Rust thuần tạo dataset object detection 
 | Bước | Khả năng |
 |---|---|
 | 1. Nhập model | Trong tab Gán nhãn (kể cả khi chưa có ảnh), “Nhập model .onnx” nhập model object detection xuất từ Ultralytics (YOLOv8, YOLO11, YOLO26 hoặc kiến trúc tùy biến); FrameForge đọc class, cỡ ảnh và dạng đầu ra từ metadata, kiểm tra checksum. Dự án chưa có nhãn có thể dùng class của model. |
-| 2. Nhập ảnh/video | Tab Trích xuất: preview frame thật, Exact Center Crop theo pixel, bỏ frame nhòe do kéo chuột và gộp frame gần giống (giữ ảnh nét nhất). |
+| 2. Nhập ảnh/video | Tab Trích xuất: preview frame thật, Exact Center Crop theo pixel, bỏ frame nhòe do kéo chuột, gộp frame gần giống (giữ ảnh nét nhất) và tùy chọn chỉ giữ ảnh AI thấy đối tượng. |
 | 3. Model gắn nhãn | Nút **Auto label** mở tab Gán nhãn; chọn ngưỡng confidence (mặc định 35%) rồi chạy gợi ý cho ảnh hiện tại hoặc cả project. Box AI ở trạng thái chờ duyệt. |
 | 4. Duyệt/gán lại | Duyệt hoặc loại từng gợi ý hoặc tất cả gợi ý của ảnh, vẽ/sửa box thủ công, xác nhận ảnh trống; **Duyệt N ảnh** duyệt mọi ảnh đang lọc, kể cả ảnh không có nhãn. **Mở thư mục** (`Ctrl+O`) là mở thư mục ảnh làm việc, quét cả thư mục con, ảnh dùng tại chỗ cùng JSON của nó; ảnh dán thêm, chuyển hoặc xóa trong thư mục tự cập nhật. Nhãn lưu trong file JSON LabelMe/X-AnyLabeling cạnh từng ảnh (`anh.png` → `anh.json`, user request 2026-10-25); thư mục ẩn `.frameforge` giữ danh sách ảnh, danh sách lớp, cài đặt và bản sao nhãn để truy vấn nhanh. FrameForge ghi JSON sau mỗi thay đổi nhãn và đọc lại khi mở dự án, kiểm tra hoặc xuất dataset, chạy auto label; file bị sửa bên ngoài (so SHA-256 với lần ghi/đọc cuối) thắng. `shapes` chỉ chứa nhãn thật (box thủ công, box AI đã duyệt); gợi ý AI chờ duyệt/bị loại, trạng thái review và candidate âm tính nằm trong khóa `frameforge`, `checked` = ảnh đã review. Shape khác loại hoặc nhãn ngoài class dự án được giữ nguyên trong file. Phím tắt class: `1`–`9` theo thứ tự class ID và chữ cái đầu tên class khi không trùng; đang chọn box thì đổi class box đó, không thì chọn class để vẽ box tiếp theo. Danh sách ảnh lọc được theo Tất cả / Chưa xong / Đã review / Có gợi ý AI chờ duyệt / Ảnh trống chờ xác nhận / Có box của từng class; phím `A`/`D` (hoặc PageUp/PageDown) ảnh trước/sau trong danh sách đang lọc, `N` ảnh chưa xong kế tiếp, `Enter` đánh dấu đã review (hoặc xác nhận ảnh trống) rồi sang ảnh chưa xong kế tiếp, `V` chọn, `W` vẽ lớp gần nhất, `H` ẩn/hiện nhãn box, kéo box đang chọn để di chuyển, `Delete`/`Backspace` xóa box đang chọn, `Delete` khi không chọn box xóa ảnh vào Thùng rác, `?` mở bảng phím tắt; toàn app dùng `Ctrl+O`; chữ `A`, `D`, `N`, `V`, `W`, `H` không dùng làm phím class. Trích xuất video mặc định ghi vào `<tên thư mục>_frames` trong thư mục đang mở, vẫn đổi được bằng nút chọn thư mục. |
 | 5. Lưu dataset | Tab Dataset kiểm tra dữ liệu, chia theo video/đoạn và xuất YOLO có provenance cùng negative sampling. |
@@ -44,6 +44,22 @@ cargo run -p frameforge --release
 
 Engine Rust dùng onnxruntime DirectML qua crate `ort` (tự tải khi build) và giải mã video bằng Media Foundation trên GPU. DirectML đã chạy thật trên RX 6600 của máy này; GPU khác chưa kiểm chứng.
 
+## Dùng bằng lệnh
+
+`frameforge-cli.exe` nằm cạnh `frameforge.exe`, dành cho script và agent AI. Mỗi lệnh in một dòng JSON.
+
+```powershell
+frameforge-cli status D:\anh\valorant
+frameforge-cli extract D:\anh\valorant --size 640x640 --ai on --confidence 50 --classes body,head
+frameforge-cli label D:\anh\valorant
+frameforge-cli view D:\anh\valorant --filter pending --limit 20 --out xem.png
+frameforge-cli boxes D:\anh\valorant anh.png --reject all
+frameforge-cli review D:\anh\valorant --filter pending
+frameforge-cli export D:\anh\valorant --out D:\dataset --by segment
+```
+
+`frameforge-cli help` liệt kê mọi lệnh và tùy chọn. App đang mở cùng thư mục tự cập nhật theo.
+
 ## Phát triển
 
 ```powershell
@@ -60,7 +76,7 @@ Pipeline nhập model, trích xuất media, gợi ý AI, duyệt nhãn và xuấ
 
 ## Tình trạng phát hành
 
-FrameForge phiên bản `3.0.0` (2026-11-30), chỉ hỗ trợ Windows. Toàn bộ giao diện và engine viết bằng Rust thuần: thư mục portable 2 tệp khoảng **61 MiB** (`frameforge.exe` + `DirectML.dll`), RAM khi mở 4.215 ảnh ở tab Trích xuất khoảng **229 MB**, 1 tiến trình, CPU rảnh 0,00 s. Kiểm tra máy sạch và soak video thực nhiều codec vẫn là giới hạn chưa kiểm chứng. Xem [DEVELOPMENT.md](DEVELOPMENT.md).
+FrameForge phiên bản `3.0.0` (2026-11-30), chỉ hỗ trợ Windows. Toàn bộ giao diện và engine viết bằng Rust thuần: thư mục portable 3 tệp khoảng **61 MiB** (`frameforge.exe` + `DirectML.dll`), RAM khi mở 4.215 ảnh ở tab Trích xuất khoảng **229 MB**, 1 tiến trình, CPU rảnh 0,00 s. Kiểm tra máy sạch và soak video thực nhiều codec vẫn là giới hạn chưa kiểm chứng. Xem [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Giấy phép
 

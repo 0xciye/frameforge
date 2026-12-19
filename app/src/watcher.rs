@@ -11,16 +11,39 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 const SETTLE: Duration = Duration::from_millis(700);
 const MAX_WAIT: Duration = Duration::from_secs(3);
 
+/// Written beside the database by the command line, whose changes the app would otherwise not see:
+/// the database already matches the files by then.
+const DATABASE_CHANGED_FILE: &str = "changed-by-cli";
+
+pub fn announce_database_change(database: &Path) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let _ = std::fs::write(
+        database.with_file_name(DATABASE_CHANGED_FILE),
+        now.as_millis().to_string(),
+    );
+}
+
+/// What changed in the folder.
+#[derive(Clone, Copy, Default)]
+struct Touched {
+    media: bool,
+    labels: bool,
+    database: bool,
+}
+
 #[derive(Clone, Copy, Default)]
 struct Pending {
     first: Option<Instant>,
     last: Option<Instant>,
-    media: bool,
-    labels: bool,
+    touched: Touched,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FolderChange {
+    /// The command line changed the database, and maybe files too.
+    Database,
     Media,
     LabelsOnly,
 }
@@ -39,20 +62,21 @@ impl FolderWatcher {
         let pending = Arc::new(Mutex::new(Pending::default()));
         let shared = Arc::clone(&pending);
         let mut watcher = notify::recommended_watcher(move |event| {
-            let (media, labels) = match event {
+            let touched = match event {
                 Ok(event) => classify(&event),
                 // Events were dropped (buffer overflow): look at the whole folder.
-                Err(_) => (true, true),
+                Err(_) => EVERYTHING,
             };
-            if !media && !labels {
+            if !touched.media && !touched.labels && !touched.database {
                 return;
             }
             let now = Instant::now();
             let mut p = shared.lock().unwrap_or_else(PoisonError::into_inner);
             p.first.get_or_insert(now);
             p.last = Some(now);
-            p.media |= media;
-            p.labels |= labels;
+            p.touched.media |= touched.media;
+            p.touched.labels |= touched.labels;
+            p.touched.database |= touched.database;
             drop(p);
             repaint(SETTLE);
         })?;
@@ -73,7 +97,9 @@ impl FolderWatcher {
         if quiet < SETTLE && first.elapsed() < MAX_WAIT {
             return Err(SETTLE - quiet);
         }
-        let change = if p.media {
+        let change = if p.touched.database {
+            FolderChange::Database
+        } else if p.touched.media {
             FolderChange::Media
         } else {
             FolderChange::LabelsOnly
@@ -83,13 +109,19 @@ impl FolderWatcher {
     }
 }
 
-fn classify(event: &notify::Event) -> (bool, bool) {
+const EVERYTHING: Touched = Touched {
+    media: true,
+    labels: true,
+    database: true,
+};
+
+fn classify(event: &notify::Event) -> Touched {
     if event.need_rescan() {
-        return (true, true);
+        return EVERYTHING;
     }
-    let (mut media, mut labels) = (false, false);
+    let mut touched = Touched::default();
     let content_only = match event.kind {
-        EventKind::Access(_) => return (false, false),
+        EventKind::Access(_) => return touched,
         EventKind::Modify(ModifyKind::Name(_)) => false,
         EventKind::Modify(_) => true,
         _ => false,
@@ -100,21 +132,24 @@ fn classify(event: &notify::Event) -> (bool, bool) {
             name.eq_ignore_ascii_case(STATE_DIR)
         });
         if hidden {
+            touched.database |= path
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(DATABASE_CHANGED_FILE));
             continue;
         }
         if is_image_ext(path) || is_video_ext(path) {
-            media = true;
+            touched.media = true;
         } else if path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("json"))
         {
-            labels = true;
+            touched.labels = true;
         } else if path.extension().is_none() && !content_only {
             // A folder was added, renamed or removed; its files may not be reported one by one.
-            media = true;
+            touched.media = true;
         }
     }
-    (media, labels)
+    touched
 }
 
 #[cfg(test)]
@@ -149,5 +184,8 @@ mod tests {
 
         std::fs::write(dir.path().join("a.png"), b"x").unwrap();
         assert_eq!(wait(&watcher), Some(FolderChange::Media));
+
+        announce_database_change(&state.join("project.ffproj"));
+        assert_eq!(wait(&watcher), Some(FolderChange::Database));
     }
 }

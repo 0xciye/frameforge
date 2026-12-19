@@ -3,7 +3,7 @@
 ## Runtime desktop
 
 - Ứng dụng desktop Rust thuần dùng `eframe/egui 0.37` + `wgpu` (ưu tiên DirectX 12 trên GPU rời, tự fallback sang Vulkan, không dùng OpenGL). Nhúng sẵn font Inter v4.1 (OFL) và bộ icon Lucide (ISC); tỷ lệ phóng giao diện mặc định `1,12` (`Ctrl+=`/`Ctrl+-`/`Ctrl+0`).
-- Bản portable `target/release/FrameForge/` mở trực tiếp `frameforge.exe` kèm `DirectML.dll`. Lệnh ngắn chạy trực tiếp in-process; tác vụ dài có hủy chạy qua tiến trình con `frameforge.exe --engine-worker`.
+- Bản portable `target/release/FrameForge/` mở trực tiếp `frameforge.exe` kèm `DirectML.dll`; `frameforge-cli.exe` chạy lệnh cho script và agent. Lệnh ngắn chạy trực tiếp in-process; tác vụ dài có hủy chạy qua tiến trình con `frameforge.exe --engine-worker`.
 
 ## Hướng hình ảnh
 
@@ -32,6 +32,8 @@ Workspace desktop tối, gọn và thiên về thao tác: nền than chì nhiề
 ## Lọc ảnh trùng và ảnh mờ khi trích
 
 - Khi trích: công tắc “Gộp ảnh gần giống” và thanh “Độ khác biệt” (1–30%, mặc định 5%); công tắc “Bỏ ảnh mờ” với thanh “Độ nét” thang `0–500`.
+
+- “Lọc bằng AI”: công tắc “Chỉ giữ ảnh có đối tượng”; khi bật hiện danh sách model, “Ngưỡng tin cậy” và chip “Mọi lớp” cùng từng lớp của model. Chưa có model thì hiện nút “Nhập model .onnx” và chưa cho trích xuất. Dòng kết quả thêm “trống N”.
 
 Ba vùng làm việc giữ đồng thời trên màn hình. Splitter giữa source/preview/settings và trên gallery kéo được bằng chuột; kích thước lưu trong `<AppData>/ui-prefs.json`. Cửa sổ khởi tạo ở 1440×960, tối thiểu 1024×700.
 

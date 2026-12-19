@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
-use serde_json::{Value, json};
+use image::RgbImage;
+use serde_json::{Map, Value, json};
 
 use crate::ProgressFn;
 use crate::box_rules::{ObjectBox, redundant_boxes};
@@ -18,6 +19,7 @@ use crate::util::{app_data_dir, has_ext, resolve_existing, resolve_path, sha256_
 
 pub const MAX_INFERENCE_IMAGES: usize = 500;
 pub const DEFAULT_CONFIDENCE_THRESHOLD: f64 = 0.35;
+pub const DEFAULT_IOU_THRESHOLD: f64 = 0.7;
 pub const INFERENCE_BATCH_SIZE: usize = 16;
 pub const MAX_DETECTIONS_PER_IMAGE: usize = 300;
 pub const CLIPPED_BOX_EDGE_MARGIN_PX: f64 = 1.0;
@@ -186,6 +188,132 @@ fn parse_unit_float(
     Ok(f)
 }
 
+fn parse_confidence(value: Option<&Value>) -> EngineResult<f64> {
+    parse_unit_float(
+        value,
+        DEFAULT_CONFIDENCE_THRESHOLD,
+        "Confidence threshold phải là số từ 0 đến 1.",
+        "Confidence threshold phải nằm trong khoảng 0–1.",
+    )
+}
+
+struct VerifiedModel {
+    checkpoint: PathBuf,
+    /// Registry record of the checkpoint.
+    run: Map<String, Value>,
+    class_names: Vec<String>,
+}
+
+fn verified_model(checkpoint_value: &str) -> EngineResult<VerifiedModel> {
+    if checkpoint_value.is_empty() {
+        return Err(EngineError::msg("Chọn checkpoint YOLO đã đăng ký."));
+    }
+    let checkpoint = resolve_existing(checkpoint_value)
+        .map_err(|_| EngineError::msg("Checkpoint không tồn tại."))?;
+    if !checkpoint.is_file() || !has_ext(&checkpoint, MODEL_SUFFIX) {
+        return Err(EngineError::msg(
+            "Inference chỉ nhận model `.onnx` nội bộ đã xác minh.",
+        ));
+    }
+    let run = verified_checkpoint_record(&checkpoint)?.ok_or_else(|| {
+        EngineError::msg(
+            "Checkpoint chưa được xác minh trong registry FrameForge hoặc checksum đã thay đổi.",
+        )
+    })?;
+    let class_names = names_in_order(run.get("class_names"));
+    if class_names.is_empty() {
+        return Err(EngineError::msg(
+            "Checkpoint thiếu schema class hợp lệ trong registry.",
+        ));
+    }
+    Ok(VerifiedModel {
+        checkpoint,
+        run,
+        class_names,
+    })
+}
+
+/// What the GPU offers, or why inference cannot run.
+fn require_gpu() -> EngineResult<Value> {
+    let caps = inference_capabilities();
+    if caps.get("available").and_then(Value::as_bool) != Some(true) {
+        let msg = caps
+            .get("gpu_error")
+            .and_then(Value::as_str)
+            .unwrap_or("Không có GPU DirectML để chạy inference.");
+        return Err(EngineError::msg(msg));
+    }
+    Ok(caps)
+}
+
+/// Tells whether a picture shows an object, so extraction can leave out the others.
+pub(crate) struct ObjectFilter {
+    detector: OnnxDetector,
+    confidence: f64,
+    /// `None` accepts every class of the model.
+    class_ids: Option<Vec<i64>>,
+}
+
+impl ObjectFilter {
+    /// `None` when the extraction options leave the filter off.
+    pub(crate) fn from_options(options: &Map<String, Value>) -> EngineResult<Option<Self>> {
+        if options.get("ai_filter").and_then(Value::as_bool) != Some(true) {
+            return Ok(None);
+        }
+        let confidence = parse_confidence(options.get("ai_confidence"))?;
+        let model = verified_model(
+            options
+                .get("ai_checkpoint")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )?;
+        let class_ids = wanted_classes(options.get("ai_class_names"), &model.class_names)?;
+        require_gpu()?;
+        Ok(Some(Self {
+            detector: load_verified_detector(&model.checkpoint, &model.class_names)?,
+            confidence,
+            class_ids,
+        }))
+    }
+
+    /// Objects cut off by the picture's edge count too: the picture is not empty.
+    pub(crate) fn shows_object(&mut self, image: &RgbImage) -> EngineResult<bool> {
+        let found = self.detector.detect(
+            image,
+            self.confidence,
+            DEFAULT_IOU_THRESHOLD,
+            self.class_ids.as_deref(),
+            1,
+        )?;
+        Ok(!found.detections.is_empty())
+    }
+}
+
+/// Class IDs of the named classes; naming none means any class.
+fn wanted_classes(value: Option<&Value>, known: &[String]) -> EngineResult<Option<Vec<i64>>> {
+    let names = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Array(names)) => names,
+        Some(_) => return Err(EngineError::msg("Danh sách lớp để lọc AI không hợp lệ.")),
+    };
+    let ids = names
+        .iter()
+        .map(|name| {
+            known
+                .iter()
+                .position(|known| Some(known.as_str()) == name.as_str())
+                .map(|id| id as i64)
+                .ok_or_else(|| {
+                    EngineError::msg(format!(
+                        "Model không có lớp {}.",
+                        name.as_str().unwrap_or("đã chọn")
+                    ))
+                })
+        })
+        .collect::<EngineResult<Vec<i64>>>()?;
+    Ok((!ids.is_empty()).then_some(ids))
+}
+
 fn load_verified_detector(
     checkpoint: &Path,
     expected_names: &[String],
@@ -230,37 +358,16 @@ pub fn predict_crops(
     cancel_file_val: Option<&Value>,
     mut progress: Option<ProgressFn<'_>>,
 ) -> EngineResult<Value> {
-    if checkpoint_value.is_empty() {
-        return Err(EngineError::msg("Chọn checkpoint YOLO đã đăng ký."));
-    }
-    let checkpoint = resolve_existing(checkpoint_value)
-        .map_err(|_| EngineError::msg("Checkpoint không tồn tại."))?;
-    if !checkpoint.is_file() || !has_ext(&checkpoint, MODEL_SUFFIX) {
-        return Err(EngineError::msg(
-            "Inference chỉ nhận model `.onnx` nội bộ đã xác minh.",
-        ));
-    }
-    let run = verified_checkpoint_record(&checkpoint)?.ok_or_else(|| {
-        EngineError::msg(
-            "Checkpoint chưa được xác minh trong registry FrameForge hoặc checksum đã thay đổi.",
-        )
-    })?;
-    let expected_names = names_in_order(run.get("class_names"));
-    if expected_names.is_empty() {
-        return Err(EngineError::msg(
-            "Checkpoint thiếu schema class hợp lệ trong registry.",
-        ));
-    }
+    let VerifiedModel {
+        checkpoint,
+        run,
+        class_names: expected_names,
+    } = verified_model(checkpoint_value)?;
 
-    let confidence = parse_unit_float(
-        confidence_val,
-        DEFAULT_CONFIDENCE_THRESHOLD,
-        "Confidence threshold phải là số từ 0 đến 1.",
-        "Confidence threshold phải nằm trong khoảng 0–1.",
-    )?;
+    let confidence = parse_confidence(confidence_val)?;
     let iou = parse_unit_float(
         iou_val,
-        0.7,
+        DEFAULT_IOU_THRESHOLD,
         "NMS IoU phải là số từ 0 đến 1.",
         "NMS IoU phải nằm trong khoảng 0–1.",
     )?;
@@ -331,14 +438,7 @@ pub fn predict_crops(
     };
 
     let cpath = cancel_path(cancel_file_val)?;
-    let caps = inference_capabilities();
-    if caps.get("available").and_then(Value::as_bool) != Some(true) {
-        let msg = caps
-            .get("gpu_error")
-            .and_then(Value::as_str)
-            .unwrap_or("Không có GPU DirectML để chạy inference.");
-        return Err(EngineError::msg(msg));
-    }
+    require_gpu()?;
 
     let run_id = run["run_id"].as_str().unwrap_or("").to_string();
     let ckpt_sha = run["checkpoint_sha256"].as_str().unwrap_or("").to_string();
@@ -435,36 +535,15 @@ pub fn auto_label_project(
     mut progress: Option<ProgressFn<'_>>,
     replace: bool,
 ) -> EngineResult<Value> {
-    if checkpoint_value.is_empty() {
-        return Err(EngineError::msg("Chọn checkpoint YOLO đã đăng ký."));
-    }
-    let checkpoint = resolve_existing(checkpoint_value)
-        .map_err(|_| EngineError::msg("Checkpoint không tồn tại."))?;
-    if !checkpoint.is_file() || !has_ext(&checkpoint, MODEL_SUFFIX) {
-        return Err(EngineError::msg(
-            "Inference chỉ nhận model `.onnx` nội bộ đã xác minh.",
-        ));
-    }
-    let run = verified_checkpoint_record(&checkpoint)?.ok_or_else(|| {
-        EngineError::msg(
-            "Checkpoint chưa được xác minh trong registry FrameForge hoặc checksum đã thay đổi.",
-        )
-    })?;
-    let expected_names = names_in_order(run.get("class_names"));
-    if expected_names.is_empty() {
-        return Err(EngineError::msg(
-            "Checkpoint thiếu schema class hợp lệ trong registry.",
-        ));
-    }
-    let confidence = parse_unit_float(
-        confidence_val,
-        DEFAULT_CONFIDENCE_THRESHOLD,
-        "Confidence threshold phải là số từ 0 đến 1.",
-        "Confidence threshold phải nằm trong khoảng 0–1.",
-    )?;
+    let VerifiedModel {
+        checkpoint,
+        run,
+        class_names: expected_names,
+    } = verified_model(checkpoint_value)?;
+    let confidence = parse_confidence(confidence_val)?;
     let iou = parse_unit_float(
         iou_val,
-        0.7,
+        DEFAULT_IOU_THRESHOLD,
         "NMS IoU phải là số từ 0 đến 1.",
         "NMS IoU phải nằm trong khoảng 0–1.",
     )?;
@@ -491,14 +570,7 @@ pub fn auto_label_project(
     }
 
     let cpath = cancel_path(cancel_file_val)?;
-    let caps = inference_capabilities();
-    if caps.get("available").and_then(Value::as_bool) != Some(true) {
-        let msg = caps
-            .get("gpu_error")
-            .and_then(Value::as_str)
-            .unwrap_or("Không có GPU DirectML để chạy inference.");
-        return Err(EngineError::msg(msg));
-    }
+    let caps = require_gpu()?;
     let mut device = caps["preferred_device"]
         .as_str()
         .unwrap_or("directml")
@@ -736,4 +808,21 @@ pub fn auto_label_project(
         "skipped_changed": skipped_changed,
         "skipped_attempted": skipped_attempted,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn object_filter_classes_are_named_and_none_means_any() {
+        let known = ["body".to_owned(), "head".to_owned()];
+        assert_eq!(wanted_classes(None, &known).unwrap(), None);
+        assert_eq!(wanted_classes(Some(&json!([])), &known).unwrap(), None);
+        assert_eq!(
+            wanted_classes(Some(&json!(["head"])), &known).unwrap(),
+            Some(vec![1])
+        );
+        assert!(wanted_classes(Some(&json!(["flash"])), &known).is_err());
+    }
 }

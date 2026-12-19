@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::ui::label::model_panel::{DEFAULT_CONFIDENCE_PERCENT, RegisteredModel};
+
 pub const UHD_WIDTH: u32 = 3840;
 pub const UHD_HEIGHT: u32 = 2160;
 /// Only drops nearly empty crops; smears from mouse drags are found by the engine itself.
@@ -28,6 +30,16 @@ pub struct ExtractionOptions {
     pub pick_sharpest_in_window: bool,
     #[serde(default = "default_blur")]
     pub blur_threshold: f64,
+    /// Writes only the pictures in which the model sees an object.
+    #[serde(default)]
+    pub ai_filter: bool,
+    #[serde(default)]
+    pub ai_checkpoint: String,
+    #[serde(default = "default_ai_confidence")]
+    pub ai_confidence: f64,
+    /// Objects to look for; empty means any class of the model.
+    #[serde(default)]
+    pub ai_class_names: Vec<String>,
     #[serde(default = "default_crop_mode")]
     pub crop_mode: String,
     #[serde(default = "default_size")]
@@ -62,6 +74,9 @@ fn default_similarity() -> f64 {
 }
 fn default_blur() -> f64 {
     DEFAULT_SHARPNESS_THRESHOLD as f64
+}
+fn default_ai_confidence() -> f64 {
+    DEFAULT_CONFIDENCE_PERCENT as f64 / 100.0
 }
 fn default_crop_mode() -> String {
     "center".to_owned()
@@ -98,6 +113,10 @@ impl Default for ExtractionOptions {
             filter_blurry: true,
             pick_sharpest_in_window: true,
             blur_threshold: default_blur(),
+            ai_filter: false,
+            ai_checkpoint: String::new(),
+            ai_confidence: default_ai_confidence(),
+            ai_class_names: Vec::new(),
             crop_mode: default_crop_mode(),
             output_width: default_size(),
             output_height: default_size(),
@@ -118,6 +137,22 @@ impl ExtractionOptions {
 
     pub fn to_json_value(&self) -> Value {
         serde_json::to_value(self).unwrap_or_else(|_| json!({}))
+    }
+
+    /// The chosen filter model, or the first usable one when it is not set or was deleted.
+    pub fn ai_model<'a>(&self, models: &'a [RegisteredModel]) -> Option<&'a RegisteredModel> {
+        let mut usable = models.iter().filter(|m| m.is_usable());
+        usable
+            .clone()
+            .find(|m| m.checkpoint_path.as_deref() == Some(self.ai_checkpoint.as_str()))
+            .or_else(|| usable.next())
+    }
+
+    /// Points the filter at `model`, dropping wanted classes it does not know.
+    pub fn use_ai_model(&mut self, model: &RegisteredModel) {
+        self.ai_checkpoint = model.checkpoint_path.clone().unwrap_or_default();
+        self.ai_class_names
+            .retain(|name| model.class_names.contains(name));
     }
 
     pub fn min_output_size(&self) -> u32 {
@@ -153,6 +188,8 @@ pub struct ExtractionProgress {
     pub duplicate_crops: usize,
     #[serde(default)]
     pub blurry_crops: usize,
+    #[serde(default)]
+    pub empty_crops: usize,
     #[serde(default)]
     pub skipped_files: usize,
 }

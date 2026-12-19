@@ -2,11 +2,16 @@
 name = "frameforge"
 version = "3.0.0"
 edition = "2024"
+default-run = "frameforge"
 description = "FrameForge native Rust desktop application (egui + wgpu)"
 
 [[bin]]
 name = "frameforge"
 path = "src/main.rs"
+
+[[bin]]
+name = "frameforge-cli"
+path = "src/cli_main.rs"
 
 [dependencies]
 crossbeam-channel = "0.5"

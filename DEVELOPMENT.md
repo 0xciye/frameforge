@@ -6,11 +6,13 @@
 |---|---|---|
 | Ứng dụng desktop Rust thuần (`eframe/egui 0.37 + wgpu`) | TESTED_WINDOWS_LOCAL | Giao diện tiếng Việt vẽ trực tiếp bằng GPU (DX12 ưu tiên, fallback Vulkan, không OpenGL), nhúng Inter v4.1 + Lucide; 3 tab (1 Trích xuất · 2 Gán nhãn · 3 Dataset). |
 | Phạm vi pipeline | IMPLEMENTED | Nhập model → nhập ảnh/video → model gắn nhãn → người dùng duyệt/gán lại → lưu dataset. |
-| Windows portable Rust thuần (`cargo xtask build`) | TESTED_WINDOWS_LOCAL | Thư mục `target/release/FrameForge/` gồm đúng 2 tệp (`frameforge.exe` + `DirectML.dll`, ~61,1 MiB); `cargo xtask smoke` xác nhận `health=ok` + GPU DirectML trên RX 6600. Chưa kiểm chứng máy sạch. |
+| Windows portable Rust thuần (`cargo xtask build`) | TESTED_WINDOWS_LOCAL | Thư mục `target/release/FrameForge/` gồm đúng 3 tệp (`frameforge.exe`, `frameforge-cli.exe`, `DirectML.dll`, ~61,6 MiB); `cargo xtask smoke` xác nhận `health=ok` + GPU DirectML trên RX 6600. Chưa kiểm chứng máy sạch. |
 | Backend in-process & worker tách tiến trình | TESTED_WINDOWS_LOCAL | Lệnh ngắn gọi trực tiếp thư viện `frameforge-engine` trên thread pool 3 luồng + hàng đợi ghi tuần tự FIFO; 3 lệnh dài có hủy chạy trên tiến trình con `frameforge.exe --engine-worker` (`CREATE_NO_WINDOW`, `cancel_file`, giới hạn stderr 256 KiB). |
 | Nhập media, metadata, preview, timeline | TESTED_WINDOWS_LOCAL | Dialog native (`rfd`), kéo thả, Windows Media Foundation D3D11 + `image`/`zune-png` giải mã trực tiếp sang texture GPU; video tối đa 3840×2160; seek chạy luồng nền bỏ request cũ. |
 | Exact Center Crop, preview overlay | TESTED_WINDOWS_LOCAL | Preview hiển thị frame nguồn thật trên texture GPU và vẽ khung cam liền nét (hoặc lưới mảnh) đúng pixel nguồn; đã kiểm chứng trên ảnh chụp bản portable và unit test `grid.rs`. |
 | Trích frame, lọc crop, letterbox/grid, JPG/PNG | TESTED_ENGINE | Blur và độ khác biệt (`gray_pixel` khớp OpenCV) tính trên crop nguồn; crop liên tiếp gần giống gộp nhóm, chỉ ghi crop nét nhất; worker `extract_frames` có tiến độ, hủy và xác nhận ghi đè. |
+| Lọc AI lúc trích | TESTED_WINDOWS_LOCAL | `ObjectFilter` chạy model DirectML trên từng crop trước khi gộp trùng; chạy thật trên RX 6600 với cắt tâm và lưới. |
+| CLI cho agent (`frameforge-cli.exe`) | TESTED_WINDOWS_LOCAL | Chạy thật cả chuỗi trích → gợi ý → sửa/duyệt → xuất trong lúc app mở cùng thư mục. |
 | Dự án SQLite `.ffproj` & sidecar JSON | TESTED_ENGINE | Create/save/load; schema v1/v2/v3 migrate lên v4 khi ghi; đồng bộ 2 chiều với JSON LabelMe cạnh ảnh (`sidecar.rs`); annotation và negative candidate AI lưu provenance/fingerprint. |
 | Inference ONNX GPU-only (`onnx_detector.rs`) | TESTED_WINDOWS_LOCAL | `ort` DirectML: chỉ chạy GPU (`disable_cpu_ep_fallback=1`), delay-load `DirectML.dll`, letterbox như Ultralytics, đầu ra thô NMS IoU 0,7; mặc định confidence 35%. Đã chạy thật trên RX 6600 với YOLO26n/s và `VALORANT_HEAVY_640_FP16_FRAMEFORGE.onnx`. |
 | Auto-label, Gán nhãn thủ công & lớp dự án | TESTED_WINDOWS_LOCAL | Texture GPU mượt (`TextureFilter::Linear` theo X-AnyLabeling), zoom lăn chuột `1,15×`, vẽ box liên tiếp, 8 tay nắm, undo/redo giữ tombstone `rejected`, thêm & xóa lớp (`delete_project_class`), xóa ảnh vào Thùng rác (`Delete`), duyệt/loại AI và xác nhận ảnh trống (`Enter`). Người dùng đã chạy thử trực tiếp trên dự án `valorant` (4.215 ảnh). |
@@ -90,6 +92,14 @@ i3-12100F, RAM 15,9 GB, RX 6600, Windows 11, dự án `valorant` 4.215 ảnh:
 - Trích video VP9 4K60: đoạn 3 s ở giây 150 mất 1,9 s; cả video 3,7 phút lấy 1 crop/giây mất 88 s.
 
 ## Nhật ký
+
+### 2026-12-20 — Lọc AI lúc trích và CLI cho agent
+
+- **Lọc AI:** model xem từng crop đã qua bộ lọc mờ, trước khi gộp trùng. Hai clip VALORANT 1080p (118 giây, model `YOLO26n_heavy` 640, ngưỡng 35%): 243 → 54 ảnh, 25,8 → 31,0 giây. Cả 45 ảnh mà gợi ý AI thấy đối tượng khi không lọc đều còn đúng frame đó khi lọc. Chế độ Lưới 640: 728 ô trong 32 giây.
+- **Giới hạn do model:** model này hay nhận nhầm tâm ngắm là `body`. Trong 51 ảnh có gợi ý, số ảnh chỉ có box nhỏ ở tâm ngắm: 7 ở ngưỡng 35%, 2 ở 50%, 0 ở 70%; đổi lại ngưỡng cao giữ ít ảnh hơn (34 ở 50%, 27 ở 70%).
+- **CLI:** `frameforge-cli.exe` gọi `frameforge.exe --cli`. Tắt CLI giữa chừng không để lại tiến trình nào.
+- **Lỗi đã gặp:** app đang mở không thấy ảnh CLI vừa duyệt, vì app chỉ nạp lại khi lần đồng bộ của chính nó có thay đổi. CLI giờ báo qua `.frameforge/changed-by-cli`.
+- **Kiểm chứng:** `cargo xtask check` (app 47 test, engine 34), `build`, `smoke` (gồm gọi CLI) pass. Phần “Lọc bằng AI” đã xem trong cửa sổ app; chưa bấm từng nút của phần này bằng chuột.
 
 ### 2026-12-19 — Bộ lọc mờ hợp với nhiều game và 4K
 
