@@ -13,6 +13,7 @@
 | Trích frame, lọc crop, letterbox/grid, JPG/PNG | TESTED_ENGINE | Blur và độ khác biệt (`gray_pixel` khớp OpenCV) tính trên crop nguồn; crop liên tiếp gần giống gộp nhóm, chỉ ghi crop nét nhất; worker `extract_frames` có tiến độ, hủy và xác nhận ghi đè. |
 | Lọc AI lúc trích | TESTED_WINDOWS_LOCAL | `ObjectFilter` chạy model DirectML trên từng crop trước khi gộp trùng; chạy thật trên RX 6600 với cắt tâm và lưới. |
 | CLI cho agent (`frameforge-cli.exe`) | TESTED_WINDOWS_LOCAL | Chạy thật cả chuỗi trích → gợi ý → sửa/duyệt → xuất trong lúc app mở cùng thư mục. |
+| MCP server (`frameforge-cli mcp`) | TESTED_WINDOWS_LOCAL | Thử bằng client tự viết theo đặc tả: kết nối, 17 công cụ, tiến độ, hủy, `ping`, hình ảnh, đóng kết nối. Chưa thử trong Claude hay ứng dụng MCP khác. |
 | Dự án SQLite `.ffproj` & sidecar JSON | TESTED_ENGINE | Create/save/load; schema v1/v2/v3 migrate lên v4 khi ghi; đồng bộ 2 chiều với JSON LabelMe cạnh ảnh (`sidecar.rs`); annotation và negative candidate AI lưu provenance/fingerprint. |
 | Inference ONNX GPU-only (`onnx_detector.rs`) | TESTED_WINDOWS_LOCAL | `ort` DirectML: chỉ chạy GPU (`disable_cpu_ep_fallback=1`), delay-load `DirectML.dll`, letterbox như Ultralytics, đầu ra thô NMS IoU 0,7; mặc định confidence 35%. Đã chạy thật trên RX 6600 với YOLO26n/s và `VALORANT_HEAVY_640_FP16_FRAMEFORGE.onnx`. |
 | Auto-label, Gán nhãn thủ công & lớp dự án | TESTED_WINDOWS_LOCAL | Texture GPU mượt (`TextureFilter::Linear` theo X-AnyLabeling), zoom lăn chuột `1,15×`, vẽ box liên tiếp, 8 tay nắm, undo/redo giữ tombstone `rejected`, thêm & xóa lớp (`delete_project_class`), xóa ảnh vào Thùng rác (`Delete`), duyệt/loại AI và xác nhận ảnh trống (`Enter`). Người dùng đã chạy thử trực tiếp trên dự án `valorant` (4.215 ảnh). |
@@ -92,6 +93,13 @@ i3-12100F, RAM 15,9 GB, RX 6600, Windows 11, dự án `valorant` 4.215 ảnh:
 - Trích video VP9 4K60: đoạn 3 s ở giây 150 mất 1,9 s; cả video 3,7 phút lấy 1 crop/giây mất 88 s.
 
 ## Nhật ký
+
+### 2026-12-20 — MCP server và hoàn thiện CLI
+
+- **Một bảng lệnh:** `app/src/cli/spec.rs` khai báo lệnh và tham số; dòng lệnh, `help` và schema MCP sinh từ đó.
+- **Lệnh mới:** `settings`, `delete`, `delete-class`, `delete-model`; `boxes --update`; `label` cho riêng vài ảnh; `boxes --approve/--reject all` xử lý cả gợi ý ảnh trống. `delete` không nhận `--filter all`.
+- **Lỗi đã sửa:** app đang mở không cập nhật cài đặt trích xuất khi lệnh bên ngoài đổi nó.
+- **Kiểm chứng:** `cargo xtask check` (app 50 test, engine 34), `build`, `smoke` (gồm CLI và `tools/list`) pass. Chạy thật qua MCP trên clip VALORANT 59 giây với app mở cùng thư mục: trích có lọc AI 31 ảnh trong 14,8 giây, gợi ý, xem, sửa, duyệt, xóa, xuất; `ping` trả lời ngay trong lúc trích; client mất giữa lúc trích thì server tự thoát sau 5,7 giây.
 
 ### 2026-12-20 — Lọc AI lúc trích và CLI cho agent
 

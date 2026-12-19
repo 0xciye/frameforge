@@ -14,13 +14,14 @@ name = "frameforge-cli"
 path = "src/cli_main.rs"
 
 [dependencies]
+base64 = "0.23"
 crossbeam-channel = "0.5"
 dunce = "1"
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "persistence", "wgpu"] }
 egui = "0.37"
 egui-wgpu = "0.37"
 frameforge-engine = { path = "../engine-rs" }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 notify = "8"
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }

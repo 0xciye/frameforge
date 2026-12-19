@@ -58,7 +58,22 @@ frameforge-cli review D:\anh\valorant --filter pending
 frameforge-cli export D:\anh\valorant --out D:\dataset --by segment
 ```
 
-`frameforge-cli help` liệt kê mọi lệnh và tùy chọn. App đang mở cùng thư mục tự cập nhật theo.
+`frameforge-cli help` liệt kê mọi lệnh, `frameforge-cli help extract` liệt kê tùy chọn của một lệnh. Ngoài ra còn sửa và thêm box, xóa ảnh/lớp/model, lưu cài đặt trích xuất và nhập model. App đang mở cùng thư mục tự cập nhật theo.
+
+### MCP server
+
+`frameforge-cli mcp` cho agent dùng các lệnh trên như công cụ MCP (stdio). Cấu hình:
+
+```json
+{
+  "mcpServers": {
+    "frameforge": {
+      "command": "C:\\duong-dan\\FrameForge\\frameforge-cli.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
 
 ## Phát triển
 

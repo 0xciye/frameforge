@@ -1558,6 +1558,8 @@ impl FrameForgeApp {
         self.bump_project_revision();
 
         if preserve_active_image {
+            // The command line may have changed the settings.
+            self.extract.options = ExtractionOptions::from_project_settings(&self.project.settings);
             for source in &self.project.sources {
                 if source.kind == "video" && !known_sources.contains(&source.path) {
                     self.extract.selected_paths.insert(source.path.clone());

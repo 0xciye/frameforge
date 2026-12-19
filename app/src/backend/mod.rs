@@ -246,7 +246,7 @@ fn finish(
     repaint();
 }
 
-fn handle_delete_project_class(args: &Value) -> Value {
+pub fn handle_delete_project_class(args: &Value) -> Value {
     let Some(path) = args.get("path").and_then(Value::as_str) else {
         return json!({ "ok": false, "error": { "message": "Thiếu đường dẫn dự án." } });
     };

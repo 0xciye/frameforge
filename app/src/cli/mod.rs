@@ -1,7 +1,9 @@
 //! Commands for scripts and AI agents: every step of the app without its window. Each run prints one
 //! JSON object, and labels go through the same rules as edits made in the app.
 
-use std::collections::HashMap;
+mod mcp;
+mod spec;
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -10,9 +12,10 @@ use frameforge_engine::util::sha256_bytes;
 use image::{Rgb, RgbImage, imageops};
 use serde_json::{Value, json};
 
-use crate::backend::parse_engine_response;
+use self::spec::{Args, Spec, commands};
+use crate::backend::{handle_delete_project_class, parse_engine_response};
 use crate::state::project::{
-    Annotation, ProjectImage, ProjectState, default_frames_dir, is_inside,
+    Annotation, MediaSource, ProjectImage, ProjectState, default_frames_dir, is_inside,
 };
 use crate::ui::dataset::DatasetConfig;
 use crate::ui::extract::options::ExtractionOptions;
@@ -25,42 +28,8 @@ use crate::watcher::announce_database_change;
 /// First argument that makes `frameforge.exe` run one command instead of opening its window.
 pub const CLI_FLAG: &str = "--cli";
 
-const HELP: &str = "\
-frameforge-cli <lệnh> [tham số]     In ra một dòng JSON: {\"ok\":true,...} hoặc {\"ok\":false,\"error\":\"...\"}
-
-  status <thư mục>                  Số ảnh, số box, lớp, video và model
-  images <thư mục>                  Liệt kê ảnh kèm box
-      --filter all|todo|reviewed|pending|empty|<lớp>   --limit 50   --offset 0
-  extract <thư mục>                 Trích ảnh từ video, dùng cài đặt đã lưu của thư mục
-      --video <tệp>                 Lặp lại được; mặc định mọi video trong thư mục
-      --every 10f|0.5s   --from <giây>   --to <giây>   --max <số ảnh>
-      --crop center|letterbox|grid   --size 640x640   --format png|jpg
-      --ai on|off                   Chỉ giữ ảnh có đối tượng
-      --model <tên|id>   --confidence 35   --classes body,head   (--classes all: mọi lớp)
-      --duplicates on|off   --blurry on|off   --existing skip|overwrite|rename   --out <thư mục>
-  label <thư mục>                   Gợi ý box bằng AI cho ảnh chưa có box
-      --model <tên|id>   --confidence 35   --replace   --use-model-classes
-  boxes <thư mục> <ảnh>             Xem box của ảnh, hoặc sửa:
-      --approve all|<id,...>   --reject all|<id,...>   --delete <id,...>
-      --add '[{\"class\":\"body\",\"box\":[x1,y1,x2,y2]}]'
-  review <thư mục> <ảnh>... | --filter <bộ lọc>        Duyệt cả ảnh, gồm gợi ý AI và ảnh trống
-  view <thư mục> <ảnh>... | --filter <bộ lọc>          Vẽ box lên ảnh; nhiều ảnh thành một bảng
-      --out <tệp.png>   --limit 20   --offset 0   --columns 5
-  frame <video> --at <số frame> --out <tệp.png>        Lưu một frame   --crop 640x640: vẽ khung cắt tâm
-  classes <thư mục> [lớp...]        Xem, hoặc đặt danh sách lớp
-  check <thư mục>                   Thử chia dataset mà không ghi
-  export <thư mục> --out <thư mục>  Xuất dataset YOLO
-      --split 80/10/10   --by source|segment   --segment 30   --empty 10   --classes body,head
-  models                            Model đã nhập
-  import-model <tệp.onnx>
-  call <lệnh engine> [JSON]         Gọi thẳng engine
-  help
-
-  JSON dài có thể đặt trong tệp: @duong_dan.json. Ảnh nhận đường dẫn đầy đủ, đường dẫn trong thư mục hoặc tên tệp.
-  --progress in tiến độ ra stderr. Mã thoát: 0 xong, 1 lỗi, 2 sai cú pháp.";
-
 enum CliError {
-    /// The command line itself is wrong.
+    /// The command itself is wrong.
     Usage(String),
     Failed(String),
 }
@@ -77,26 +46,52 @@ fn usage<T>(message: impl Into<String>) -> CliResult<T> {
     Err(CliError::Usage(message.into()))
 }
 
+fn failed<T>(message: impl Into<String>) -> CliResult<T> {
+    Err(CliError::Failed(message.into()))
+}
+
+/// What a command found, and the picture it drew if it draws one.
+struct Output {
+    data: Value,
+    picture: Option<RgbImage>,
+}
+
+impl From<Value> for Output {
+    fn from(data: Value) -> Self {
+        Self {
+            data,
+            picture: None,
+        }
+    }
+}
+
 pub fn run(args: Vec<String>) -> i32 {
+    if args.first().is_some_and(|word| word == "mcp") {
+        mcp::run();
+        return 0;
+    }
     // The console launcher holds the other end; it closing means the caller is gone.
     std::thread::spawn(|| {
         let _ = std::io::stdin().read_to_end(&mut Vec::new());
         std::process::exit(130);
     });
-    if matches!(
-        args.first().map(String::as_str),
-        None | Some("help" | "--help" | "-h")
-    ) {
-        println!("{HELP}");
+    let mut words = args.into_iter();
+    let name = words.next().unwrap_or_default();
+    if matches!(name.as_str(), "" | "help" | "--help" | "-h") {
+        let topic = words.next();
+        let command = commands()
+            .into_iter()
+            .find(|c| Some(c.name) == topic.as_deref());
+        println!("{}", command.map_or_else(spec::help, |c| c.help()));
         return 0;
     }
-    let (output, code) = match execute(args) {
-        Ok(data) => (with_ok(data), 0),
+    let (output, code) = match run_words(&name, words) {
+        Ok(done) => (with_ok(done.data), 0),
         Err(CliError::Failed(error)) => (json!({ "ok": false, "error": error }), 1),
-        Err(CliError::Usage(error)) => (
-            json!({ "ok": false, "error": error, "help": "frameforge-cli help" }),
-            2,
-        ),
+        Err(CliError::Usage(error)) => {
+            let help = format!("frameforge-cli help {name}");
+            (json!({ "ok": false, "error": error, "help": help }), 2)
+        }
     };
     println!("{output}");
     code
@@ -111,180 +106,61 @@ fn with_ok(data: Value) -> Value {
     Value::Object(output)
 }
 
-fn execute(args: Vec<String>) -> CliResult<Value> {
-    let mut words = args.into_iter();
-    let command = words.next().unwrap_or_default();
-    let (values, switches): (&[&str], &[&str]) = match command.as_str() {
-        "images" => (&["filter", "limit", "offset"], &[]),
-        "extract" => (
-            &[
-                "video",
-                "every",
-                "from",
-                "to",
-                "max",
-                "crop",
-                "size",
-                "format",
-                "ai",
-                "model",
-                "confidence",
-                "classes",
-                "duplicates",
-                "blurry",
-                "existing",
-                "out",
-            ],
-            &[],
-        ),
-        "label" => (&["model", "confidence"], &["replace", "use-model-classes"]),
-        "boxes" => (&["approve", "reject", "delete", "add"], &[]),
-        "review" => (&["filter"], &[]),
-        "view" => (&["filter", "limit", "offset", "columns", "out"], &[]),
-        "frame" => (&["at", "crop", "out"], &[]),
-        "check" => (&["split", "by", "segment", "empty", "classes"], &[]),
-        "export" => (&["split", "by", "segment", "empty", "classes", "out"], &[]),
-        "status" | "classes" | "models" | "import-model" | "call" => (&[], &[]),
-        _ => return usage(format!("Không có lệnh {command}.")),
+fn run_words(name: &str, words: impl IntoIterator<Item = String>) -> CliResult<Output> {
+    let Some(command) = commands().into_iter().find(|c| c.name == name) else {
+        return usage(format!("Không có lệnh {name}."));
     };
-    let args = Args::parse(words, values, switches)?;
-    match command.as_str() {
-        "status" => status(&Folder::open(&args)?),
-        "images" => images(&Folder::open(&args)?, &args),
-        "extract" => extract(Folder::open(&args)?, &args),
-        "label" => label(&Folder::open(&args)?, &args),
-        "boxes" => boxes(&Folder::open(&args)?, &args),
-        "review" => review(&Folder::open(&args)?, &args),
-        "view" => view(&Folder::open(&args)?, &args),
-        "frame" => frame(&args),
-        "classes" => classes(&Folder::open(&args)?, &args),
-        "check" => engine(
-            "validate_dataset",
-            dataset_args(&Folder::open(&args)?, &args)?,
-            &args,
-        ),
-        "export" => export(&Folder::open(&args)?, &args),
-        "models" => Ok(json!({
-            "models": list_models(&args)?.iter().map(model_json).collect::<Vec<_>>()
-        })),
+    execute(command.name, Spec::parse(&command, words)?)
+}
+
+fn execute(name: &str, args: Args) -> CliResult<Output> {
+    let args = &args;
+    let done = match name {
+        "frame" => return frame(args),
+        "view" => return view(&Folder::open(args)?, args),
+        "status" => status(&Folder::open(args)?),
+        "images" => images(&Folder::open(args)?, args),
+        "extract" => extract(Folder::open(args)?, args),
+        "settings" => settings(&Folder::open(args)?, args),
+        "label" => label(Folder::open(args)?, args),
+        "boxes" => boxes(Folder::open(args)?, args),
+        "review" => review(&Folder::open(args)?, args),
+        "delete" => delete(&Folder::open(args)?, args),
+        "classes" => classes(&Folder::open(args)?, args),
+        "delete-class" => delete_class(&Folder::open(args)?, args),
+        "check" => {
+            let folder = Folder::open(args)?;
+            engine("validate_dataset", dataset_args(&folder, args)?, args)
+        }
+        "export" => export(&Folder::open(args)?, args),
+        "models" => models(args),
         "import-model" => {
-            let file = args.word(0, "tệp .onnx")?;
-            let request = json!({ "path": absolute(file)?, "trust_source": true });
-            engine("import_yolo_checkpoint", request, &args)
+            let request = json!({ "path": absolute(&args.words[0])?, "trust_source": true });
+            engine("import_yolo_checkpoint", request, args)
         }
-        _ => {
-            let arguments = match args.words.get(1) {
-                Some(text) => parse_json(text)?,
-                None => json!({}),
-            };
-            let database = arguments["path"].as_str().map(PathBuf::from);
-            let result = engine(args.word(0, "lệnh engine")?, arguments, &args);
-            if let Some(database) = database.filter(|p| p.ends_with(".frameforge/project.ffproj")) {
-                announce_database_change(&database);
-            }
-            result
+        "delete-model" => {
+            let models = list_models(args)?;
+            let all: Vec<&RegisteredModel> = models.iter().collect();
+            let model = find_model(&all, &args.words[0])?;
+            engine("delete_model", json!({ "run_id": model.run_id }), args)
         }
-    }
+        _ => call(args),
+    };
+    done.map(Output::from)
 }
 
-struct Args {
-    words: Vec<String>,
-    values: HashMap<String, Vec<String>>,
-    switches: Vec<String>,
-}
-
-impl Args {
-    fn parse(
-        mut args: impl Iterator<Item = String>,
-        values: &[&str],
-        switches: &[&str],
-    ) -> CliResult<Self> {
-        let mut parsed = Self {
-            words: Vec::new(),
-            values: HashMap::new(),
-            switches: Vec::new(),
-        };
-        while let Some(arg) = args.next() {
-            let Some(name) = arg.strip_prefix("--") else {
-                parsed.words.push(arg);
-                continue;
-            };
-            if name == "progress" || switches.contains(&name) {
-                parsed.switches.push(name.to_owned());
-            } else if values.contains(&name) {
-                let Some(value) = args.next() else {
-                    return usage(format!("--{name} thiếu giá trị."));
-                };
-                parsed
-                    .values
-                    .entry(name.to_owned())
-                    .or_default()
-                    .push(value);
-            } else {
-                return usage(format!("Lệnh này không có --{name}."));
-            }
-        }
-        Ok(parsed)
+/// Any engine command, for what the others do not cover.
+fn call(args: &Args) -> CliResult<Value> {
+    let arguments = match args.words.get(1) {
+        Some(text) => parse_json(text)?,
+        None => json!({}),
+    };
+    let database = arguments["path"].as_str().map(PathBuf::from);
+    let result = engine(&args.words[0], arguments, args);
+    if let Some(database) = database.filter(|p| p.ends_with(".frameforge/project.ffproj")) {
+        announce_database_change(&database);
     }
-
-    fn word(&self, index: usize, what: &str) -> CliResult<&str> {
-        match self.words.get(index) {
-            Some(word) => Ok(word),
-            None => usage(format!("Thiếu {what}.")),
-        }
-    }
-
-    fn has(&self, switch: &str) -> bool {
-        self.switches.iter().any(|s| s == switch)
-    }
-
-    fn get(&self, name: &str) -> Option<&str> {
-        self.values.get(name)?.last().map(String::as_str)
-    }
-
-    fn number<T: std::str::FromStr>(&self, name: &str) -> CliResult<Option<T>> {
-        match self.get(name).map(str::parse) {
-            None => Ok(None),
-            Some(Ok(number)) => Ok(Some(number)),
-            Some(Err(_)) => usage(format!("--{name} phải là số.")),
-        }
-    }
-
-    fn on_off(&self, name: &str) -> CliResult<Option<bool>> {
-        match self.get(name) {
-            None => Ok(None),
-            Some("on") => Ok(Some(true)),
-            Some("off") => Ok(Some(false)),
-            Some(_) => usage(format!("--{name} nhận on hoặc off.")),
-        }
-    }
-
-    fn one_of<'a>(&'a self, name: &str, allowed: &[&str]) -> CliResult<Option<&'a str>> {
-        match self.get(name) {
-            Some(value) if !allowed.contains(&value) => {
-                usage(format!("--{name} nhận {}.", allowed.join("|")))
-            }
-            value => Ok(value),
-        }
-    }
-
-    fn list(&self, name: &str) -> Vec<String> {
-        self.get(name)
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|item| !item.is_empty())
-            .map(str::to_owned)
-            .collect()
-    }
-
-    /// Confidence as a fraction; the command line takes whole percents like the app.
-    fn confidence(&self) -> CliResult<Option<f64>> {
-        match self.number::<u32>("confidence")? {
-            Some(percent) if !(1..=99).contains(&percent) => usage("--confidence nhận 1 tới 99."),
-            percent => Ok(percent.map(|p| p as f64 / 100.0)),
-        }
-    }
+    result
 }
 
 fn parse_size(text: &str) -> CliResult<(u32, u32)> {
@@ -314,17 +190,22 @@ fn absolute(path: &str) -> CliResult<String> {
     }
 }
 
-fn engine(command: &str, arguments: Value, args: &Args) -> CliResult<Value> {
+fn engine(command: &str, mut arguments: Value, args: &Args) -> CliResult<Value> {
+    let stoppable = matches!(
+        command,
+        "extract_frames" | "predict_crops" | "auto_label_project"
+    );
+    if let Some(stop) = args.hooks.cancel_file.as_ref().filter(|_| stoppable) {
+        arguments["cancel_file"] = json!(stop);
+    }
     let request = json!({ "id": "cli", "command": command, "arguments": arguments });
-    let mut report = |event: Value| eprintln!("{event}");
-    let progress: Option<frameforge_engine::ProgressFn<'_>> = if args.has("progress") {
-        Some(&mut report)
-    } else {
-        None
+    let mut report = |event: Value| {
+        if let Some(progress) = &args.hooks.progress {
+            progress(event);
+        }
     };
-    Ok(parse_engine_response(frameforge_engine::handle_request(
-        request, progress,
-    ))?)
+    let response = frameforge_engine::handle_request(request, Some(&mut report));
+    Ok(parse_engine_response(response)?)
 }
 
 fn list_models(args: &Args) -> CliResult<Vec<RegisteredModel>> {
@@ -341,16 +222,26 @@ fn model_json(model: &RegisteredModel) -> Value {
     })
 }
 
+fn models(args: &Args) -> CliResult<Value> {
+    let models = list_models(args)?;
+    let gpu = engine("inference_capabilities", json!({}), args)?;
+    Ok(json!({
+        "models": models.iter().map(model_json).collect::<Vec<_>>(),
+        "gpu_ready": gpu["available"],
+        "gpu_error": gpu["gpu_error"],
+    }))
+}
+
 /// The model asked for by ID or part of its name.
-fn find_model<'a>(models: &'a [RegisteredModel], wanted: &str) -> CliResult<&'a RegisteredModel> {
+fn find_model<'a>(models: &[&'a RegisteredModel], wanted: &str) -> CliResult<&'a RegisteredModel> {
     let needle = wanted.to_lowercase();
     let found: Vec<&RegisteredModel> = models
         .iter()
-        .filter(|m| m.is_usable())
+        .copied()
         .filter(|m| m.run_id == wanted || m.short_label().to_lowercase().contains(&needle))
         .collect();
     match found.as_slice() {
-        [model] => Ok(model),
+        &[model] => Ok(model),
         [] => Err(CliError::Failed(format!(
             "Không có model dùng được tên {wanted}."
         ))),
@@ -358,6 +249,10 @@ fn find_model<'a>(models: &'a [RegisteredModel], wanted: &str) -> CliResult<&'a 
             "Nhiều model khớp {wanted}; hãy dùng id trong lệnh models."
         ))),
     }
+}
+
+fn usable(models: &[RegisteredModel]) -> Vec<&RegisteredModel> {
+    models.iter().filter(|m| m.is_usable()).collect()
 }
 
 /// An image folder, opened the way the app opens it.
@@ -370,7 +265,7 @@ struct Folder {
 
 impl Folder {
     fn open(args: &Args) -> CliResult<Self> {
-        let path = absolute(args.word(0, "thư mục ảnh")?)?;
+        let path = absolute(&args.words[0])?;
         let opened = engine("open_workspace", json!({ "path": path }), args)?;
         let text = |key: &str| opened[key].as_str().unwrap_or_default().to_owned();
         let mut folder = Self {
@@ -586,22 +481,22 @@ fn extraction_options(saved: &Value, args: &Args) -> CliResult<ExtractionOptions
     if let Some(size) = args.get("size") {
         (options.output_width, options.output_height) = parse_size(size)?;
     }
-    if let Some(mode) = args.one_of("crop", &["center", "letterbox", "grid"])? {
+    if let Some(mode) = args.get("crop") {
         options.crop_mode = mode.to_owned();
     }
-    if let Some(format) = args.one_of("format", &["png", "jpg"])? {
+    if let Some(format) = args.get("format") {
         options.image_format = format.to_owned();
     }
-    if let Some(existing) = args.one_of("existing", &["skip", "overwrite", "rename"])? {
+    if let Some(existing) = args.get("existing") {
         options.existing_file_behavior = existing.to_owned();
     }
-    if let Some(on) = args.on_off("duplicates")? {
+    if let Some(on) = args.on_off("duplicates") {
         options.filter_duplicates = on;
     }
-    if let Some(on) = args.on_off("blurry")? {
+    if let Some(on) = args.on_off("blurry") {
         options.filter_blurry = on;
     }
-    if let Some(on) = args.on_off("ai")? {
+    if let Some(on) = args.on_off("ai") {
         options.ai_filter = on;
     }
     if let Some(confidence) = args.confidence()? {
@@ -615,30 +510,53 @@ fn extraction_options(saved: &Value, args: &Args) -> CliResult<ExtractionOptions
     Ok(options)
 }
 
-fn extract(mut folder: Folder, args: &Args) -> CliResult<Value> {
+/// Saved settings with those given now on top, and a model when the AI filter is on.
+fn wanted_options(folder: &Folder, args: &Args) -> CliResult<ExtractionOptions> {
     let mut options = extraction_options(&folder.project.settings, args)?;
-    if options.ai_filter {
-        let models = list_models(args)?;
-        let model = match args.get("model") {
-            Some(wanted) => find_model(&models, wanted)?,
-            None => match options.ai_model(&models) {
-                Some(model) => model,
-                None => {
-                    return Err(CliError::Failed(
-                        "Chưa có model để lọc AI; dùng import-model trước.".to_owned(),
-                    ));
-                }
-            },
-        };
-        // Classes typed now must exist; only leftovers of another model are dropped.
-        if args.get("classes").is_some() {
-            options.ai_checkpoint = model.checkpoint_path.clone().unwrap_or_default();
-        } else {
-            options.use_ai_model(model);
-        }
+    if !options.ai_filter {
+        return Ok(options);
     }
-    let videos: Vec<String> = match args.values.get("video") {
-        Some(names) => names
+    let models = list_models(args)?;
+    let model = match args.get("model") {
+        Some(wanted) => Some(find_model(&usable(&models), wanted)?),
+        None => options.ai_model(&models),
+    };
+    let Some(model) = model else {
+        return failed("Chưa có model để lọc AI; dùng import-model trước.");
+    };
+    // Classes given now must exist; only leftovers of another model are dropped.
+    if args.get("classes").is_some()
+        && let Some(name) = options
+            .ai_class_names
+            .iter()
+            .find(|name| !model.class_names.contains(name))
+    {
+        return failed(format!("Model không có lớp {name}."));
+    }
+    options.use_ai_model(model);
+    Ok(options)
+}
+
+fn settings(folder: &Folder, args: &Args) -> CliResult<Value> {
+    let options = wanted_options(folder, args)?.to_json_value();
+    if args.has_values() {
+        // Saving replaces the list of media from outside the folder, so it is passed along.
+        let outside: Vec<&MediaSource> = folder
+            .project
+            .sources
+            .iter()
+            .filter(|s| !is_inside(&folder.path, &s.path))
+            .collect();
+        let request = json!({ "path": folder.database, "settings": options, "sources": outside });
+        folder.change("save_workspace", request, args)?;
+    }
+    Ok(json!({ "extraction_settings": options }))
+}
+
+fn extract(mut folder: Folder, args: &Args) -> CliResult<Value> {
+    let options = wanted_options(&folder, args)?;
+    let videos: Vec<String> = match args.all("video") {
+        names @ [_, ..] => names
             .iter()
             .map(|name| {
                 let inside = Path::new(&folder.path).join(name);
@@ -649,7 +567,7 @@ fn extract(mut folder: Folder, args: &Args) -> CliResult<Value> {
                 }
             })
             .collect::<CliResult<_>>()?,
-        None => folder
+        [] => folder
             .project
             .sources
             .iter()
@@ -658,7 +576,7 @@ fn extract(mut folder: Folder, args: &Args) -> CliResult<Value> {
             .collect(),
     };
     if videos.is_empty() {
-        return Err(CliError::Failed("Thư mục không có video.".to_owned()));
+        return failed("Thư mục không có video.");
     }
     let out = match args.get("out") {
         Some(out) => absolute(out)?,
@@ -691,33 +609,32 @@ fn extract(mut folder: Folder, args: &Args) -> CliResult<Value> {
     }
 }
 
-fn label(folder: &Folder, args: &Args) -> CliResult<Value> {
+fn label(mut folder: Folder, args: &Args) -> CliResult<Value> {
     let models = list_models(args)?;
+    let usable = usable(&models);
     let classes = &folder.project.class_names;
     let model = match args.get("model") {
-        Some(wanted) => find_model(&models, wanted)?,
+        Some(wanted) => Some(find_model(&usable, wanted)?),
         None => {
-            let mut usable = models.iter().filter(|m| m.is_usable());
-            let matching = usable.clone().find(|m| m.matches_classes(classes));
-            match matching.or_else(|| usable.next()) {
-                Some(model) => model,
-                None => {
-                    return Err(CliError::Failed(
-                        "Chưa có model; dùng import-model trước.".to_owned(),
-                    ));
-                }
-            }
+            let matching = usable.iter().find(|m| m.matches_classes(classes));
+            matching.or(usable.first()).copied()
         }
+    };
+    let Some(model) = model else {
+        return failed("Chưa có model; dùng import-model trước.");
     };
     if !model.matches_classes(classes) {
         if !classes.is_empty() && !args.has("use-model-classes") {
-            return Err(CliError::Failed(format!(
-                "Lớp của thư mục ({}) khác lớp của model ({}); thêm --use-model-classes để đổi.",
+            return failed(format!(
+                "Lớp của thư mục ({}) khác lớp của model ({}); dùng use-model-classes để đổi.",
                 classes.join(", "),
                 model.class_names.join(", "),
-            )));
+            ));
         }
-        set_classes(folder, &model.class_names, args)?;
+        set_classes(&folder, &model.class_names, args)?;
+    }
+    if args.words.len() > 1 {
+        return label_images(&mut folder, model, args);
     }
     let mut request = json!({
         "path": folder.database,
@@ -728,6 +645,54 @@ fn label(folder: &Folder, args: &Args) -> CliResult<Value> {
         request["confidence_threshold"] = json!(confidence);
     }
     folder.change("auto_label_project", request, args)
+}
+
+/// Suggests boxes for the named images only. Like in the app, that replaces the boxes they have.
+fn label_images(folder: &mut Folder, model: &RegisteredModel, args: &Args) -> CliResult<Value> {
+    let mut paths = Vec::new();
+    for image in folder.selection(args)? {
+        if image.human_box_count() > 0 && !args.has("replace") {
+            return failed(format!(
+                "{} có box người dùng vẽ hoặc duyệt; dùng replace để ghi đè.",
+                folder.relative(&image.path)
+            ));
+        }
+        paths.push(image.path.clone());
+    }
+    for path in &paths {
+        let fingerprint = fingerprint(path)?;
+        let mut request = json!({ "checkpoint": model.checkpoint_path, "images": [path] });
+        if let Some(confidence) = args.confidence()? {
+            request["confidence_threshold"] = json!(confidence);
+        }
+        let found = engine("predict_crops", request, args)?;
+        let Some(result) = found["results"].get(0) else {
+            break;
+        };
+        let request = json!({
+            "path": folder.database,
+            "image_path": path,
+            "predictions": result["predictions"],
+            "image_fingerprint": fingerprint,
+            "checkpoint": model.checkpoint_path,
+            "skipped_large_objects": result["skipped_large_objects"],
+            "replace": true,
+        });
+        folder.change("save_ai_suggestions", request, args)?;
+    }
+    folder.sync(args)?;
+    let images: Vec<Value> = paths
+        .iter()
+        .map(|path| Ok(folder.image_json(folder.image(path)?)))
+        .collect::<CliResult<_>>()?;
+    Ok(json!({ "images": images }))
+}
+
+fn fingerprint(path: &str) -> CliResult<String> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(sha256_bytes(&bytes)),
+        Err(err) => failed(format!("Không đọc được {path}: {err}")),
+    }
 }
 
 fn set_classes(folder: &Folder, names: &[String], args: &Args) -> CliResult<Value> {
@@ -744,7 +709,15 @@ fn classes(folder: &Folder, args: &Args) -> CliResult<Value> {
     Ok(json!({ "classes": names }))
 }
 
-/// Applies `--approve`, `--reject`, `--delete` and `--add` to the boxes of an image.
+fn delete_class(folder: &Folder, args: &Args) -> CliResult<Value> {
+    let class_id = folder.class_id(&args.words[1])?;
+    let request = json!({ "path": folder.database, "class_id": class_id });
+    let result = parse_engine_response(handle_delete_project_class(&request));
+    announce_database_change(Path::new(&folder.database));
+    Ok(result?)
+}
+
+/// Applies approve, reject, delete, update and add to the boxes of an image.
 fn edited_boxes(
     folder: &Folder,
     image: &ProjectImage,
@@ -786,25 +759,43 @@ fn edited_boxes(
             }
         }
     }
-    if let Some(text) = args.get("add") {
-        let Value::Array(items) = parse_json(text)? else {
-            return usage("--add nhận một mảng JSON.");
+    for (item, known) in [("update", true), ("add", false)]
+        .into_iter()
+        .filter_map(|(flag, known)| Some((args.get(flag)?, known)))
+    {
+        let Value::Array(items) = parse_json(item)? else {
+            return usage("Danh sách box phải là một mảng JSON.");
         };
         for item in items {
+            edited = true;
+            let class_id = item["class"].as_str().map(|c| folder.class_id(c));
             let corners: Option<Vec<f64>> = item["box"]
                 .as_array()
                 .map(|c| c.iter().filter_map(Value::as_f64).collect());
-            let (Some(class), Some(&[x_min, y_min, x_max, y_max])) =
-                (item["class"].as_str(), corners.as_deref())
-            else {
-                return usage(
-                    "Mỗi box trong --add có dạng {\"class\":\"body\",\"box\":[x1,y1,x2,y2]}.",
-                );
+            let corners = match corners.as_deref() {
+                None => None,
+                Some(&[x1, y1, x2, y2]) => Some([x1, y1, x2, y2]),
+                Some(_) => return usage("Tọa độ box có dạng [x1,y1,x2,y2]."),
             };
-            edited = true;
+            if known {
+                let id = item["id"].as_str().unwrap_or_default();
+                let Some(target) = next.iter_mut().find(|a| a.id == id) else {
+                    return failed(format!("Ảnh không có box {id}."));
+                };
+                if let Some(class_id) = class_id {
+                    target.class_id = class_id?;
+                }
+                if let Some(corners) = corners {
+                    [target.x_min, target.y_min, target.x_max, target.y_max] = corners;
+                }
+                continue;
+            }
+            let (Some(class_id), Some([x_min, y_min, x_max, y_max])) = (class_id, corners) else {
+                return usage("Box mới có dạng {\"class\":\"body\",\"box\":[x1,y1,x2,y2]}.");
+            };
             next.push(Annotation {
                 id: uuid::Uuid::new_v4().to_string(),
-                class_id: folder.class_id(class)?,
+                class_id: class_id?,
                 x_min,
                 y_min,
                 x_max,
@@ -820,47 +811,61 @@ fn edited_boxes(
     Ok(edited.then_some(next))
 }
 
-fn boxes(folder: &Folder, args: &Args) -> CliResult<Value> {
-    let image = folder.image(args.word(1, "ảnh")?)?;
-    let Some(next) = edited_boxes(folder, image, args)? else {
-        return Ok(folder.image_json(image));
-    };
-    let bytes = std::fs::read(&image.path).map_err(|err| CliError::Failed(err.to_string()))?;
-    let mut commands = Vec::new();
-    LabelWorkspaceState::default().commit_annotations(
-        image,
-        &folder.project.class_names,
-        next,
-        None,
-        &sha256_bytes(&bytes),
-        &mut commands,
-    );
-    let mut saved = image.clone();
-    for command in commands {
-        let LabelCommand::SaveAnnotations {
-            image_path,
-            annotations,
-            status,
-            fingerprint,
-        } = command
-        else {
+fn boxes(mut folder: Folder, args: &Args) -> CliResult<Value> {
+    let path = folder.image(&args.words[1])?.path.clone();
+    let names_all = |flag: &str| args.list(flag).iter().any(|id| id == "all");
+    for (flag, action) in [("approve", "confirmed_negative"), ("reject", "rejected")] {
+        let image = folder.image(&path)?;
+        if !names_all(flag) || !image.has_pending_negative() {
             continue;
-        };
-        folder.change(
-            "save_annotations",
-            json!({
+        }
+        for candidate in &image.negative_candidates {
+            if candidate.review_status != "needs_review" {
+                continue;
+            }
+            let request = json!({
+                "path": folder.database,
+                "candidate_id": candidate.id,
+                "action": action,
+                "image_fingerprint": fingerprint(&path)?,
+            });
+            folder.change("review_ai_negative_candidate", request, args)?;
+        }
+        folder.sync(args)?;
+    }
+    let image = folder.image(&path)?;
+    if let Some(next) = edited_boxes(&folder, image, args)? {
+        let mut commands = Vec::new();
+        LabelWorkspaceState::default().commit_annotations(
+            image,
+            &folder.project.class_names,
+            next,
+            None,
+            &fingerprint(&path)?,
+            &mut commands,
+        );
+        for command in commands {
+            let LabelCommand::SaveAnnotations {
+                image_path,
+                annotations,
+                status,
+                fingerprint,
+            } = command
+            else {
+                continue;
+            };
+            let request = json!({
                 "path": folder.database,
                 "image_path": image_path,
                 "annotations": annotations,
                 "status": status,
                 "image_fingerprint": fingerprint,
-            }),
-            args,
-        )?;
-        saved.annotations = annotations;
-        saved.status = status;
+            });
+            folder.change("save_annotations", request, args)?;
+        }
+        folder.sync(args)?;
     }
-    Ok(folder.image_json(&saved))
+    Ok(folder.image_json(folder.image(&path)?))
 }
 
 fn review(folder: &Folder, args: &Args) -> CliResult<Value> {
@@ -876,6 +881,24 @@ fn review(folder: &Folder, args: &Args) -> CliResult<Value> {
     folder.change("review_images", request, args)
 }
 
+fn delete(folder: &Folder, args: &Args) -> CliResult<Value> {
+    if args.get("filter") == Some("all") {
+        return usage("Không xóa mọi ảnh cùng lúc; hãy nêu tên ảnh hoặc bộ lọc khác.");
+    }
+    let paths: Vec<&str> = folder
+        .selection(args)?
+        .iter()
+        .map(|img| img.path.as_str())
+        .collect();
+    if paths.is_empty() {
+        return Ok(json!({ "deleted": [] }));
+    }
+    let request = json!({ "path": folder.database, "image_paths": paths });
+    folder.change("delete_images", request, args)?;
+    let deleted: Vec<&str> = paths.iter().map(|path| folder.relative(path)).collect();
+    Ok(json!({ "deleted": deleted }))
+}
+
 fn dataset_args(folder: &Folder, args: &Args) -> CliResult<Value> {
     let mut config = DatasetConfig::default();
     if let Some(split) = args.get("split") {
@@ -885,7 +908,7 @@ fn dataset_args(folder: &Folder, args: &Args) -> CliResult<Value> {
         };
         (config.train, config.val, config.test) = (train, val, test);
     }
-    if let Some(mode) = args.one_of("by", &["source", "segment"])? {
+    if let Some(mode) = args.get("by") {
         config.split_mode = mode.to_owned();
     }
     if let Some(seconds) = args.number("segment")? {
@@ -904,11 +927,8 @@ fn dataset_args(folder: &Folder, args: &Args) -> CliResult<Value> {
 }
 
 fn export(folder: &Folder, args: &Args) -> CliResult<Value> {
-    let Some(out) = args.get("out") else {
-        return usage("Thiếu --out.");
-    };
     let mut request = dataset_args(folder, args)?;
-    let out = absolute(out)?;
+    let out = absolute(args.get("out").unwrap_or_default())?;
     std::fs::create_dir_all(&out)
         .map_err(|err| CliError::Failed(format!("Không tạo được {out}: {err}")))?;
     request["output_dir"] = json!(out);
@@ -933,20 +953,32 @@ fn draw_rect(image: &mut RgbImage, [x1, y1, x2, y2]: [f64; 4], color: [u8; 3], t
     }
 }
 
-fn save_png(image: &RgbImage, args: &Args) -> CliResult<String> {
-    let Some(out) = args.get("out") else {
+/// Saves the picture when asked to and hands it on to a caller that shows pictures.
+fn with_picture(mut data: Value, picture: RgbImage, args: &Args) -> CliResult<Output> {
+    if let Some(out) = args.get("out") {
+        let out = absolute(out)?;
+        picture
+            .save_with_format(PathBuf::from(&out), image::ImageFormat::Png)
+            .map_err(|err| CliError::Failed(format!("Không ghi được {out}: {err}")))?;
+        data["out"] = json!(out);
+    }
+    Ok(Output {
+        data,
+        picture: args.hooks.shows_pictures.then_some(picture),
+    })
+}
+
+fn require_picture_target(args: &Args) -> CliResult<()> {
+    if args.get("out").is_none() && !args.hooks.shows_pictures {
         return usage("Thiếu --out.");
-    };
-    let out = absolute(out)?;
-    image
-        .save_with_format(PathBuf::from(&out), image::ImageFormat::Png)
-        .map_err(|err| CliError::Failed(format!("Không ghi được {out}: {err}")))?;
-    Ok(out)
+    }
+    Ok(())
 }
 
 /// One image at full size, or several as a sheet, with their boxes drawn in the app's class colours.
-fn view(folder: &Folder, args: &Args) -> CliResult<Value> {
+fn view(folder: &Folder, args: &Args) -> CliResult<Output> {
     const CELL: u32 = 384;
+    require_picture_target(args)?;
     let found = folder.selection(args)?;
     let shown = page(&found, args, 20)?;
     let color = |class_id: usize| {
@@ -1005,17 +1037,18 @@ fn view(folder: &Folder, args: &Args) -> CliResult<Value> {
             (name.clone(), json!(format!("#{r:02x}{g:02x}{b:02x}")))
         })
         .collect();
-    Ok(json!({
-        "out": save_png(&sheet, args)?,
+    let data = json!({
         "total": found.len(),
         // Row by row, left to right.
         "images": shown.iter().map(|img| folder.relative(&img.path)).collect::<Vec<_>>(),
         "colors": colors,
-    }))
+    });
+    with_picture(data, sheet, args)
 }
 
-fn frame(args: &Args) -> CliResult<Value> {
-    let path = PathBuf::from(absolute(args.word(0, "video")?)?);
+fn frame(args: &Args) -> CliResult<Output> {
+    require_picture_target(args)?;
+    let path = PathBuf::from(absolute(&args.words[0])?);
     let index = args.number::<u64>("at")?.unwrap_or(0);
     if is_image_ext(&path) && index > 0 {
         return usage("Ảnh chỉ có frame 0.");
@@ -1035,9 +1068,8 @@ fn frame(args: &Args) -> CliResult<Value> {
         let corners = [x, y, x + w as f64, y + h as f64];
         draw_rect(&mut picture, corners, [0xf1, 0xa3, 0x42], 3);
     }
-    Ok(json!({
-        "out": save_png(&picture, args)?, "frame": index, "width": width, "height": height,
-    }))
+    let data = json!({ "frame": index, "width": width, "height": height });
+    with_picture(data, picture, args)
 }
 
 #[cfg(test)]
@@ -1045,17 +1077,20 @@ mod tests {
     use super::*;
 
     fn run_cli(args: &[&str]) -> Result<Value, String> {
-        execute(args.iter().map(|a| a.to_string()).collect()).map_err(|err| match err {
-            CliError::Usage(message) | CliError::Failed(message) => message,
-        })
+        let words = args[1..].iter().map(|a| a.to_string());
+        match run_words(args[0], words) {
+            Ok(done) => Ok(done.data),
+            Err(CliError::Usage(message) | CliError::Failed(message)) => Err(message),
+        }
     }
 
     #[test]
     fn extraction_flags_override_the_saved_settings() {
         let words = "thu-muc --every 0.5s --size 640x512 --ai on --confidence 20 --classes head";
-        let flags = ["every", "size", "ai", "confidence", "classes"];
-        let args = words.split(' ').map(str::to_owned);
-        let args = Args::parse(args, &flags, &[]).ok().unwrap();
+        let commands = commands();
+        let command = commands.iter().find(|c| c.name == "extract").unwrap();
+        let parse = |words: &str| command.parse(words.split(' ').map(str::to_owned)).ok();
+        let args = parse(words).unwrap();
         let saved = json!({ "crop_mode": "grid", "interval": 30.0, "ai_class_names": ["body"] });
         let options = extraction_options(&saved, &args).ok().unwrap();
         assert_eq!((options.output_width, options.output_height), (640, 512));
@@ -1067,7 +1102,15 @@ mod tests {
         assert!(options.ai_filter);
         assert_eq!(options.ai_confidence, 0.2);
         assert_eq!(options.ai_class_names, ["head"]);
-        assert!(Args::parse(["--khong-co".to_owned()].into_iter(), &flags, &[]).is_err());
+        for wrong in [
+            "a --khong-co",
+            "a b",
+            "a --crop tron",
+            "a --ai co",
+            "a --size",
+        ] {
+            assert!(parse(wrong).is_none(), "{wrong}");
+        }
     }
 
     /// The whole manual path: frames in, boxes drawn, dataset out.
@@ -1120,7 +1163,24 @@ mod tests {
         let out = out.to_str().unwrap();
         let exported = run_cli(&["export", root, "--out", out]).unwrap();
         assert_eq!(exported["image_count"], 1);
+        let moved = format!(r#"[{{"id":"{id}","class":"body","box":[5,5,30,30]}}]"#);
+        let moved = run_cli(&["boxes", root, "a.png", "--update", &moved]).unwrap();
+        assert_eq!(moved["boxes"][0]["class"], "body");
+        assert_eq!(moved["boxes"][0]["box"], json!([5.0, 5.0, 30.0, 30.0]));
         let removed = run_cli(&["boxes", root, "a.png", "--delete", id]).unwrap();
         assert_eq!(removed["boxes"], json!([]));
+
+        run_cli(&["delete-class", root, "head"]).unwrap();
+        assert_eq!(
+            run_cli(&["classes", root]).unwrap()["classes"],
+            json!(["body"])
+        );
+        run_cli(&["settings", root, "--size", "512x512", "--max", "9"]).unwrap();
+        let saved = &run_cli(&["settings", root]).unwrap()["extraction_settings"];
+        assert_eq!(
+            (&saved["output_width"], &saved["max_frames"]),
+            (&json!(512), &json!(9))
+        );
+        assert!(run_cli(&["delete", root, "--filter", "all"]).is_err());
     }
 }

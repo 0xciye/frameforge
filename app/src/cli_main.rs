@@ -6,10 +6,16 @@ use std::process::{Command, ExitCode, Stdio};
 fn main() -> ExitCode {
     let app = std::env::current_exe().map(|exe| exe.with_file_name("frameforge.exe"));
     let status = app.and_then(|app| {
+        // An MCP client talks to the app directly.
+        let talks = std::env::args_os().nth(1).is_some_and(|word| word == "mcp");
         let mut child = Command::new(app)
             .arg("--cli")
             .args(std::env::args_os().skip(1))
-            .stdin(Stdio::piped())
+            .stdin(if talks {
+                Stdio::inherit()
+            } else {
+                Stdio::piped()
+            })
             .spawn()?;
         // Kept open while waiting: the app stops when this end closes, e.g. after Ctrl+C.
         let stdin = child.stdin.take();

@@ -3,7 +3,7 @@
 ## Runtime desktop
 
 - Ứng dụng desktop Rust thuần dùng `eframe/egui 0.37` + `wgpu` (ưu tiên DirectX 12 trên GPU rời, tự fallback sang Vulkan, không dùng OpenGL). Nhúng sẵn font Inter v4.1 (OFL) và bộ icon Lucide (ISC); tỷ lệ phóng giao diện mặc định `1,12` (`Ctrl+=`/`Ctrl+-`/`Ctrl+0`).
-- Bản portable `target/release/FrameForge/` mở trực tiếp `frameforge.exe` kèm `DirectML.dll`; `frameforge-cli.exe` chạy lệnh cho script và agent. Lệnh ngắn chạy trực tiếp in-process; tác vụ dài có hủy chạy qua tiến trình con `frameforge.exe --engine-worker`.
+- Bản portable `target/release/FrameForge/` mở trực tiếp `frameforge.exe` kèm `DirectML.dll`; `frameforge-cli.exe` chạy lệnh cho script và agent, kèm MCP server. Lệnh ngắn chạy trực tiếp in-process; tác vụ dài có hủy chạy qua tiến trình con `frameforge.exe --engine-worker`.
 
 ## Hướng hình ảnh
 

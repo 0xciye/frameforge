@@ -37,6 +37,27 @@ fn dir_size_bytes(dir: &Path) -> u64 {
     total
 }
 
+/// Empties the portable folder. Windows cannot delete a program that is running, such as an MCP
+/// server an agent keeps open, but can move it: it goes to `in_use` until a later build.
+fn clear_portable(portable: &Path, in_use: &Path) -> Result<(), String> {
+    let _ = fs::remove_dir_all(in_use);
+    let Ok(entries) = fs::read_dir(portable) else {
+        return Ok(());
+    };
+    for file in entries.flatten().map(|entry| entry.path()) {
+        if fs::remove_file(&file).is_ok() {
+            continue;
+        }
+        let failed = |e| format!("Failed to replace {}: {e}", file.display());
+        fs::create_dir_all(in_use).map_err(failed)?;
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let free = (0..).map(|n| in_use.join(format!("{n}-{name}")));
+        let moved = free.into_iter().find(|path| !path.exists());
+        fs::rename(&file, moved.unwrap_or_default()).map_err(failed)?;
+    }
+    Ok(())
+}
+
 fn stage_portable(root: &Path) -> Result<PathBuf, String> {
     let release = root.join("target").join("release");
     let app_exe = release.join("frameforge.exe");
@@ -45,10 +66,7 @@ fn stage_portable(root: &Path) -> Result<PathBuf, String> {
     }
 
     let portable_dir = release.join("FrameForge");
-    if portable_dir.exists() {
-        fs::remove_dir_all(&portable_dir)
-            .map_err(|e| format!("Failed to clean {}: {e}", portable_dir.display()))?;
-    }
+    clear_portable(&portable_dir, &release.join("in-use"))?;
     fs::create_dir_all(&portable_dir)
         .map_err(|e| format!("Failed to create {}: {e}", portable_dir.display()))?;
 
@@ -100,6 +118,35 @@ fn send_json_line(
         }
         return Ok(trimmed.to_owned());
     }
+}
+
+/// The command line answers, and an MCP client gets its list of tools.
+fn check_commands(cli: &Path, app_data: &Path) -> Result<(), String> {
+    let run = |args: &[&str], input: &str| -> Result<String, String> {
+        let failed = |e: std::io::Error| format!("Failed to run frameforge-cli.exe: {e}");
+        let mut child = Command::new(cli)
+            .args(args)
+            .env("FRAMEFORGE_APP_DATA", app_data)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(failed)?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(input.as_bytes()).map_err(failed)?;
+        }
+        let output = child.wait_with_output().map_err(failed)?;
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let health = run(&["call", "health"], "")?;
+    if !health.contains("\"ok\":true") {
+        return Err(format!("Unexpected frameforge-cli answer: {health}"));
+    }
+    let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let tools = run(&["mcp"], &format!("{request}\n"))?;
+    if !tools.contains("\"name\":\"extract\"") {
+        return Err(format!("Unexpected MCP answer: {tools}"));
+    }
+    Ok(())
 }
 
 fn run_smoke_check(root: &Path) -> Result<(), String> {
@@ -167,16 +214,9 @@ fn run_smoke_check(root: &Path) -> Result<(), String> {
     drop(stdin);
     let _ = child.wait();
 
-    let cli = Command::new(exe.with_file_name("frameforge-cli.exe"))
-        .args(["call", "health"])
-        .env("FRAMEFORGE_APP_DATA", &app_data)
-        .output();
+    let commands = check_commands(&exe.with_file_name("frameforge-cli.exe"), &app_data);
     let _ = fs::remove_dir_all(&tmp);
-    let cli = cli.map_err(|e| format!("Failed to run frameforge-cli.exe: {e}"))?;
-    let answer = String::from_utf8_lossy(&cli.stdout);
-    if !cli.status.success() || !answer.contains("\"ok\":true") {
-        return Err(format!("Unexpected frameforge-cli answer: {answer}"));
-    }
+    commands?;
     println!(
         "Smoke check passed on portable {} (health=ok, caps verified)",
         exe.display()
