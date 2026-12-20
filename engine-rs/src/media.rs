@@ -1680,9 +1680,11 @@ mod tests {
     #[test]
     fn image_limit_counts_written_images_and_a_stop_request_ends_the_run() {
         let dir = tempfile::TempDir::new().unwrap();
+        // The engine reports full paths; the temp folder may be given as a short one (RUNNER~1).
+        let root = dunce::canonicalize(dir.path()).unwrap();
         let sources: Vec<String> = (0..6u8)
             .map(|k| {
-                let path = dir.path().join(format!("{k}.png"));
+                let path = root.join(format!("{k}.png"));
                 // The first three are blank and get filtered; they must not use up the limit.
                 RgbImage::from_fn(64, 64, |x, y| {
                     let v = if k < 3 {
