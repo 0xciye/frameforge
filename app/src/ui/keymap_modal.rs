@@ -35,6 +35,10 @@ impl KeymapModalState {
     }
 }
 
+const ROW_HEIGHT: f32 = 34.0;
+const TWO_COLUMNS_WIDTH: f32 = 780.0;
+const ONE_COLUMN_WIDTH: f32 = 440.0;
+
 const FIXED_ROWS: &[(&str, &str)] = &[
     ("1-9 / chữ đầu", "Chọn hoặc đổi lớp"),
     ("Mũi tên / Shift", "Dịch box 1 / 10 px"),
@@ -86,25 +90,32 @@ pub fn show_keymap_modal(
             }
         });
 
-    let max_h = (screen.height() - 120.0).clamp(300.0, 560.0);
+    let two_columns = screen.width() >= TWO_COLUMNS_WIDTH + 64.0;
+    let width = if two_columns {
+        TWO_COLUMNS_WIDTH
+    } else {
+        ONE_COLUMN_WIDTH
+    };
+    let max_h = (screen.height() - 110.0).max(200.0);
 
     egui::Window::new("Phím tắt")
+        .id(Id::unique("keymap_modal"))
         .collapsible(false)
         .resizable(false)
         .title_bar(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .fixed_size(vec2(460.0, 0.0))
+        .fixed_size(vec2(width, 0.0))
         .order(egui::Order::Foreground)
         .frame(
             Frame::new()
                 .fill(PANEL_BG)
                 .stroke(Stroke::new(1.0, Color32::from_rgb(0x3c, 0x42, 0x4d)))
                 .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(16)),
+                .inner_margin(Margin::same(20)),
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(theme::semibold_text("Phím tắt", 14.0, TEXT));
+                ui.label(theme::semibold_text("Phím tắt", 18.0, TEXT));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icon_button(ui, icons::X, "Đóng", true).clicked() {
                         state.close();
@@ -129,43 +140,27 @@ pub fn show_keymap_modal(
 
             if let Some(notice) = &state.notice {
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new(notice).size(11.5).color(WARN));
+                ui.label(egui::RichText::new(notice).size(13.5).color(WARN));
             }
 
             ui.add_space(10.0);
             ScrollArea::vertical()
                 .id_salt("keymap_scroll")
                 .max_height(max_h)
+                // The window has no height of its own, which would leave the list 64 px tall.
+                .min_scrolled_height(max_h)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    let row_w = ui.available_width();
-                    ui.spacing_mut().item_spacing.y = 4.0;
-
-                    section_header(ui, "Gán nhãn");
-                    for &action in KeyAction::ALL
-                        .iter()
-                        .filter(|a| a.group() == KeyGroup::Label)
-                    {
-                        if keymap_row(ui, row_w, action, state, keymap) {
-                            changed = true;
-                        }
-                    }
-
-                    ui.add_space(8.0);
-                    section_header(ui, "Chung");
-                    for &action in KeyAction::ALL
-                        .iter()
-                        .filter(|a| a.group() == KeyGroup::Global)
-                    {
-                        if keymap_row(ui, row_w, action, state, keymap) {
-                            changed = true;
-                        }
-                    }
-
-                    ui.add_space(8.0);
-                    section_header(ui, "Cố định");
-                    for &(keys, desc) in FIXED_ROWS {
-                        fixed_row(ui, row_w, keys, desc);
+                    if two_columns {
+                        ui.spacing_mut().item_spacing.x = 32.0;
+                        ui.columns(2, |cols| {
+                            changed |= label_keys(&mut cols[0], state, keymap);
+                            changed |= other_keys(&mut cols[1], state, keymap);
+                        });
+                    } else {
+                        changed |= label_keys(ui, state, keymap);
+                        ui.add_space(12.0);
+                        changed |= other_keys(ui, state, keymap);
                     }
                 });
         });
@@ -173,9 +168,39 @@ pub fn show_keymap_modal(
     changed
 }
 
+fn label_keys(ui: &mut Ui, state: &mut KeymapModalState, keymap: &mut Keymap) -> bool {
+    key_group(ui, "Gán nhãn", KeyGroup::Label, state, keymap)
+}
+
+fn other_keys(ui: &mut Ui, state: &mut KeymapModalState, keymap: &mut Keymap) -> bool {
+    let changed = key_group(ui, "Chung", KeyGroup::Global, state, keymap);
+    ui.add_space(12.0);
+    section_header(ui, "Cố định");
+    for &(keys, desc) in FIXED_ROWS {
+        fixed_row(ui, keys, desc);
+    }
+    changed
+}
+
+fn key_group(
+    ui: &mut Ui,
+    title: &str,
+    group: KeyGroup,
+    state: &mut KeymapModalState,
+    keymap: &mut Keymap,
+) -> bool {
+    ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+    section_header(ui, title);
+    let mut changed = false;
+    for &action in KeyAction::ALL.iter().filter(|a| a.group() == group) {
+        changed |= keymap_row(ui, action, state, keymap);
+    }
+    changed
+}
+
 fn section_header(ui: &mut Ui, title: &str) {
     ui.add_space(2.0);
-    ui.label(theme::semibold_text(title, 11.5, TEXT_MUTED));
+    ui.label(theme::semibold_text(title, 13.5, TEXT_MUTED));
     let rect = ui.available_rect_before_wrap();
     ui.painter().line_segment(
         [
@@ -189,7 +214,6 @@ fn section_header(ui: &mut Ui, title: &str) {
 
 fn keymap_row(
     ui: &mut Ui,
-    row_w: f32,
     action: KeyAction,
     state: &mut KeymapModalState,
     keymap: &mut Keymap,
@@ -199,12 +223,12 @@ fn keymap_row(
     let is_custom = !keymap.is_default(action);
 
     ui.allocate_ui_with_layout(
-        vec2(row_w, 28.0),
+        vec2(ui.available_width(), ROW_HEIGHT),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.label(
                 egui::RichText::new(action.label())
-                    .size(12.0)
+                    .size(14.5)
                     .color(TEXT_SECONDARY),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -238,9 +262,9 @@ fn keymap_row(
 }
 
 fn key_badge_button(ui: &mut Ui, text: &str, capturing: bool, custom: bool) -> egui::Response {
-    let font_id = egui::FontId::new(11.5, theme::font_medium());
+    let font_id = egui::FontId::new(14.0, theme::font_medium());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font_id, TEXT);
-    let desired = vec2((galley.size().x + 18.0).max(86.0), 24.0);
+    let desired = vec2((galley.size().x + 24.0).max(112.0), 30.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     apply_cursor(&resp, true);
 
@@ -275,30 +299,63 @@ fn key_badge_button(ui: &mut Ui, text: &str, capturing: bool, custom: bool) -> e
     );
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
-        egui::FontId::new(11.5, theme::font_medium()),
+        egui::FontId::new(14.0, theme::font_medium()),
         text_color,
     );
     ui.painter().galley(text_pos, galley, text_color);
     resp
 }
 
-fn fixed_row(ui: &mut Ui, row_w: f32, keys: &str, desc: &str) {
+fn fixed_row(ui: &mut Ui, keys: &str, desc: &str) {
     ui.allocate_ui_with_layout(
-        vec2(row_w, 24.0),
+        vec2(ui.available_width(), ROW_HEIGHT),
         Layout::left_to_right(Align::Center),
         |ui| {
-            ui.label(egui::RichText::new(desc).size(11.5).color(TEXT_MUTED));
+            ui.label(egui::RichText::new(desc).size(14.5).color(TEXT_SECONDARY));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(34.0);
+                ui.add_space(28.0);
                 Frame::new()
                     .fill(BUTTON_SUBTLE_BG)
                     .stroke(Stroke::new(1.0, LINE_SOFT))
                     .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Margin::symmetric(8, 2))
+                    .inner_margin(Margin::symmetric(10, 4))
                     .show(ui, |ui| {
-                        ui.label(theme::medium_text(keys, 11.0, TEXT_SECONDARY));
+                        ui.label(theme::medium_text(keys, 13.5, TEXT_SECONDARY));
                     });
             });
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Height of the open modal in a window of the given size.
+    fn modal_height(size: Vec2) -> f32 {
+        let ctx = egui::Context::default();
+        theme::install_fonts_and_theme(&ctx);
+        let mut state = KeymapModalState::default();
+        state.toggle();
+        let mut keymap = Keymap::default();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                show_keymap_modal(ui.ctx(), &mut state, &mut keymap);
+            });
+            output.textures_delta.clear();
+        }
+        let id = Id::unique("keymap_modal");
+        ctx.memory(|m| m.area_rect(id)).unwrap().height()
+    }
+
+    #[test]
+    fn the_key_list_uses_the_height_of_the_window() {
+        assert!(modal_height(vec2(1285.0, 857.0)) > 550.0);
+        let small = modal_height(vec2(640.0, 480.0));
+        assert!(small > 400.0 && small <= 480.0, "{small}");
+    }
 }

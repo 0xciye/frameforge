@@ -94,6 +94,12 @@ i3-12100F, RAM 15,9 GB, RX 6600, Windows 11, dự án `valorant` 4.215 ảnh:
 
 ## Nhật ký
 
+### 2026-12-20 — Bảng phím tắt và CI
+
+- Bảng phím tắt chỉ cao hơn một dòng: cửa sổ đặt chiều cao 0 nên danh sách co về mức tối thiểu 64 px của egui. Nay danh sách dùng hết chiều cao cần thiết, chia hai cột, chữ và ô phím to hơn.
+- CI của `bf5055c` đỏ vì một test so đường dẫn tạm dạng ngắn (`RUNNER~1`) với đường dẫn đầy đủ engine trả về. Lỗi của test, không phải của app; đã tái hiện bằng junction rồi sửa.
+- **Kiểm chứng:** xem ảnh chụp cửa sổ app thật ở 1920×1009; cửa sổ hẹp chỉ có test. Chưa bấm đổi phím bằng chuột trong bảng mới.
+
 ### 2026-12-20 — Dọn mã
 
 - Bỏ nhánh không phải Windows trong engine, hai bản chép của `is_image_ext`, hai icon và các trường không ai đọc, danh sách `capabilities` trong `health`, và lệnh engine `relocate_images` (đồng bộ thư mục vẫn tự tìm ảnh đã chuyển chỗ).
