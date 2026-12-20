@@ -83,7 +83,7 @@ cargo xtask build
 cargo xtask smoke
 ```
 
-Workspace gồm 3 crate Rust: `app` (giao diện `eframe/egui 0.37` + `wgpu` DX12/Vulkan), `engine-rs` (engine xử lý media, SQLite trong `.frameforge`, sidecar JSON, dataset và inference ONNX DirectML) và `xtask` (kiểm tra, đóng gói portable, smoke-check). Lệnh ngắn gọi trực tiếp in-process; tác vụ dài có hủy chạy trên tiến trình con `frameforge.exe --engine-worker`. Bản Windows portable nằm tại `target/release/FrameForge/` (2 tệp: `frameforge.exe` và `DirectML.dll`). Xem trạng thái và số đo chi tiết trong [DEVELOPMENT.md](DEVELOPMENT.md).
+Workspace gồm 3 crate Rust: `app` (giao diện `eframe/egui 0.37` + `wgpu` DX12/Vulkan), `engine-rs` (engine xử lý media, SQLite trong `.frameforge`, sidecar JSON, dataset và inference ONNX DirectML) và `xtask` (kiểm tra, đóng gói portable, smoke-check). Lệnh ngắn gọi trực tiếp in-process; tác vụ dài có hủy chạy trên tiến trình con `frameforge.exe --engine-worker`. Bản Windows portable nằm tại `target/release/FrameForge/` (3 tệp: `frameforge.exe`, `frameforge-cli.exe` và `DirectML.dll`); chép cả thư mục đi nơi khác là chạy được. Xem trạng thái và số đo chi tiết trong [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Trạng thái
 
@@ -91,7 +91,7 @@ Pipeline nhập model, trích xuất media, gợi ý AI, duyệt nhãn và xuấ
 
 ## Tình trạng phát hành
 
-FrameForge phiên bản `3.0.0` (2026-11-30), chỉ hỗ trợ Windows. Toàn bộ giao diện và engine viết bằng Rust thuần: thư mục portable 3 tệp khoảng **61 MiB** (`frameforge.exe` + `DirectML.dll`), RAM khi mở 4.215 ảnh ở tab Trích xuất khoảng **229 MB**, 1 tiến trình, CPU rảnh 0,00 s. Kiểm tra máy sạch và soak video thực nhiều codec vẫn là giới hạn chưa kiểm chứng. Xem [DEVELOPMENT.md](DEVELOPMENT.md).
+FrameForge phiên bản `3.0.0` (2026-11-30), chỉ hỗ trợ Windows. Toàn bộ giao diện và engine viết bằng Rust thuần: thư mục portable 3 tệp khoảng **61 MiB**, RAM khi mở 4.215 ảnh ở tab Trích xuất khoảng **229 MB**, 1 tiến trình, CPU rảnh 0,00 s. Kiểm tra máy sạch và soak video thực nhiều codec vẫn là giới hạn chưa kiểm chứng. Xem [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Giấy phép
 

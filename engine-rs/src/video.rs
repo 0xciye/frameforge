@@ -9,8 +9,6 @@ pub const UHD_WIDTH: u32 = 3840;
 pub const UHD_HEIGHT: u32 = 2160;
 
 pub struct VideoMetadata {
-    pub width: u32,
-    pub height: u32,
     pub fps: Option<f64>,
     pub frame_count: Option<u64>,
     pub duration_seconds: Option<f64>,
@@ -225,7 +223,6 @@ impl RawFrame {
     }
 }
 
-#[cfg(windows)]
 mod win_mf {
     use std::cell::RefCell;
     use std::ffi::OsStr;
@@ -597,8 +594,6 @@ mod win_mf {
 
         pub fn metadata(&self) -> VideoMetadata {
             VideoMetadata {
-                width: self.width,
-                height: self.height,
                 fps: self.fps,
                 frame_count: self.frame_count,
                 duration_seconds: self.duration_seconds,
@@ -843,7 +838,12 @@ mod win_mf {
                 );
                 let mut rgb = vec![0u8; rw * rh * 3];
                 let copy_row = |row: &[u8], dst: &mut [u8]| {
-                    for (src_px, dst_px) in row.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
+                    for (src_px, dst_px) in row
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dst.as_chunks_mut::<3>().0)
+                    {
                         dst_px[0] = src_px[2];
                         dst_px[1] = src_px[1];
                         dst_px[2] = src_px[0];
@@ -909,26 +909,7 @@ mod win_mf {
     }
 }
 
-#[cfg(windows)]
 pub use win_mf::MfVideoReader as VideoReader;
-
-#[cfg(not(windows))]
-pub struct VideoReader;
-
-#[cfg(not(windows))]
-impl VideoReader {
-    pub fn open(_path: &Path) -> EngineResult<Self> {
-        Err(EngineError::msg(
-            "FrameForge chỉ hỗ trợ giải mã video trên Windows.",
-        ))
-    }
-    pub fn metadata(&self) -> VideoMetadata {
-        unreachable!()
-    }
-    pub fn read_next(&mut self) -> EngineResult<Option<(f64, RgbImage)>> {
-        unreachable!()
-    }
-}
 
 /// The frame at `frame_index` (counted at the stream's frame rate), decoded exactly rather than the
 /// key frame Media Foundation lands on when seeking.

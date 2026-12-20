@@ -1,3 +1,5 @@
+#![allow(clippy::type_complexity)]
+
 pub mod box_rules;
 pub mod dataset;
 pub mod deletion;
@@ -39,7 +41,6 @@ pub const SUPPORTED_COMMANDS: &[&str] = &[
     "save_ai_suggestions",
     "set_project_classes",
     "delete_images",
-    "relocate_images",
     "review_images",
     "import_images",
     "review_ai_negative_candidate",
@@ -77,23 +78,6 @@ pub fn handle_health() -> Value {
         "engine": "FrameForge Engine",
         "runtime": "rust",
         "engine_version": env!("CARGO_PKG_VERSION"),
-        "capabilities": [
-            "health",
-            "inspect_sources",
-            "extract_frames",
-            "save_annotations",
-            "ai_annotation_review",
-            "dataset_validation",
-            "yolo_export",
-            "project_persistence",
-            "project_class_schema",
-            "inference_capabilities",
-            "onnx_inference",
-            "project_batch_inference",
-            "candidate_negative_review",
-            "model_registry",
-            "trusted_model_import"
-        ]
     })
 }
 
@@ -262,11 +246,6 @@ fn dispatch(
             let image_paths = req_val(args, "image_paths")?;
             deletion::delete_images(path, image_paths)
         }
-        "relocate_images" => {
-            let path = req_str(args, "path")?;
-            let root = args.get("root").and_then(Value::as_str);
-            relocate::relocate_images(path, root)
-        }
         "review_images" => {
             let path = req_str(args, "path")?;
             let image_paths = req_val(args, "image_paths")?;
@@ -397,14 +376,12 @@ fn dispatch(
         None
     };
 
-    if let Some(w) = written {
-        if let Some(errs) = w.get("errors").and_then(Value::as_array) {
-            if !errs.is_empty() {
-                if let Some(obj) = result.as_object_mut() {
-                    obj.insert("json_errors".into(), Value::Array(errs.clone()));
-                }
-            }
-        }
+    if let Some(w) = written
+        && let Some(errs) = w.get("errors").and_then(Value::as_array)
+        && !errs.is_empty()
+        && let Some(obj) = result.as_object_mut()
+    {
+        obj.insert("json_errors".into(), Value::Array(errs.clone()));
     }
 
     Ok(result)

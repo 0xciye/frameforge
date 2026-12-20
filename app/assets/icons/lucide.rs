@@ -1,5 +1,4 @@
 // Lucide icon font (ISC license) codepoints from lucide-static.
-#![allow(dead_code)]
 
 pub const ALERT_CIRCLE: &str = "\u{e077}";
 pub const ARROW_LEFT: &str = "\u{e048}";
@@ -22,7 +21,6 @@ pub const DOWNLOAD: &str = "\u{e0b2}";
 pub const EYE: &str = "\u{e0ba}";
 pub const EYE_OFF: &str = "\u{e0bb}";
 pub const FILE_IMAGE: &str = "\u{e31c}";
-pub const FILE_JSON: &str = "\u{e36b}";
 pub const FILE_VIDEO: &str = "\u{e321}";
 pub const FILE_VIDEO_2: &str = "\u{e32b}";
 pub const FOLDER_OPEN: &str = "\u{e247}";
@@ -37,7 +35,6 @@ pub const PLAY: &str = "\u{e13c}";
 pub const PLUS: &str = "\u{e13d}";
 pub const REDO_2: &str = "\u{e2a0}";
 pub const REFRESH_CW: &str = "\u{e145}";
-pub const SAVE: &str = "\u{e14d}";
 pub const SCISSORS: &str = "\u{e14e}";
 pub const SEARCH: &str = "\u{e151}";
 pub const SETTINGS_2: &str = "\u{e245}";

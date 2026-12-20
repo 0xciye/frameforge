@@ -273,7 +273,6 @@ pub struct ModelInfo {
     pub input_width: usize,
     pub input_float16: bool,
     pub end2end: bool,
-    pub output_shape: Vec<i64>,
     pub architecture: String,
     pub model_label: String,
     pub ultralytics_version: Option<String>,
@@ -437,7 +436,6 @@ pub fn inspect_session(session: &Session) -> EngineResult<ModelInfo> {
         input_width: width,
         input_float16,
         end2end,
-        output_shape,
         architecture,
         model_label,
         ultralytics_version: meta.custom("version"),
@@ -678,10 +676,10 @@ impl OnnxDetector {
                 }
                 let cls_f = flat[base + 5] as f64;
                 let cls_id = cls_f.round() as i64;
-                if let Some(sel) = classes {
-                    if !sel.contains(&cls_id) {
-                        continue;
-                    }
+                if let Some(sel) = classes
+                    && !sel.contains(&cls_id)
+                {
+                    continue;
                 }
                 let b = [
                     flat[base] as f64,
@@ -713,10 +711,10 @@ impl OnnxDetector {
                     continue;
                 }
                 let cls_id = best_cls as i64;
-                if let Some(sel) = classes {
-                    if !sel.contains(&cls_id) {
-                        continue;
-                    }
+                if let Some(sel) = classes
+                    && !sel.contains(&cls_id)
+                {
+                    continue;
                 }
                 let cx = flat[a] as f64;
                 let cy = flat[anchors + a] as f64;

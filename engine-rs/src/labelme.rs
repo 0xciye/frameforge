@@ -10,26 +10,16 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 use crate::error::{EngineError, EngineResult};
+use crate::media::is_image_ext;
 use crate::project_schema::{connect, is_frameforge_project, migrate};
 use crate::sidecar::{self, JsonStats, json_path_for};
 use crate::util::{has_ext, norm_case, resolve_existing, utc_now_iso};
 
-pub const IMAGE_EXTENSIONS: &[&str] = &[".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"];
 pub const MAX_IMAGES: usize = 100_000;
 
 fn timestamp_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(\d{8})_(\d{6})").unwrap())
-}
-
-fn is_image_ext(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| {
-            let ext = format!(".{}", e.to_lowercase());
-            IMAGE_EXTENSIONS.contains(&ext.as_str())
-        })
-        .unwrap_or(false)
 }
 
 fn png_size(header: &[u8]) -> Option<(u32, u32)> {
@@ -77,22 +67,24 @@ fn jpeg_size(path: &Path) -> Option<(u32, u32)> {
 
 pub fn image_size(path: &Path) -> Option<(u32, u32)> {
     let mut header = [0u8; 24];
-    if let Ok(mut f) = File::open(path) {
-        if let Ok(n) = f.read(&mut header) {
-            if n >= 24 {
-                if let Some((w, h)) = png_size(&header) {
-                    if w > 0 && h > 0 {
-                        return Some((w, h));
-                    }
-                }
-            }
-            if n >= 2 && header[0] == 0xFF && header[1] == 0xD8 {
-                if let Some((w, h)) = jpeg_size(path) {
-                    if w > 0 && h > 0 {
-                        return Some((w, h));
-                    }
-                }
-            }
+    if let Ok(mut f) = File::open(path)
+        && let Ok(n) = f.read(&mut header)
+    {
+        if n >= 24
+            && let Some((w, h)) = png_size(&header)
+            && w > 0
+            && h > 0
+        {
+            return Some((w, h));
+        }
+        if n >= 2
+            && header[0] == 0xFF
+            && header[1] == 0xD8
+            && let Some((w, h)) = jpeg_size(path)
+            && w > 0
+            && h > 0
+        {
+            return Some((w, h));
         }
     }
     let (w, h) = image::image_dimensions(path).ok()?;
@@ -118,7 +110,7 @@ fn walk_images(folder: &Path) -> Vec<PathBuf> {
             continue;
         };
         let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+        entries.sort_by_key(|a| a.file_name());
         let mut subfolders = Vec::new();
         for entry in entries {
             let Ok(ft) = entry.file_type() else { continue };
@@ -219,7 +211,7 @@ pub fn import_images(
         .cloned()
         .collect();
 
-    let mut json_stats = JsonStats::new();
+    let mut json_stats = JsonStats::default();
     let foreign_json = new_images
         .iter()
         .filter(|p| {

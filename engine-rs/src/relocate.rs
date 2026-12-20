@@ -6,12 +6,12 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use crate::error::{EngineError, EngineResult};
+use crate::media::is_image_ext;
 use crate::project_schema::{connect, is_frameforge_project, migrate};
 use crate::sidecar::ensure_state;
 use crate::util::{has_ext, resolve_existing};
 use crate::workspace::{is_skipped_dir, workspace_root};
 
-pub const IMAGE_EXTENSIONS: &[&str] = &[".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"];
 const MAX_INDEXED_FILES: usize = 2_000_000;
 const PATH_TABLES: &[&str] = &[
     "annotations",
@@ -19,11 +19,6 @@ const PATH_TABLES: &[&str] = &[
     "ai_inference_attempts",
     "sidecar_state",
 ];
-
-fn is_image_name(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    IMAGE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
-}
 
 fn find_missing(paths: &[String]) -> Vec<String> {
     let mut by_folder: HashMap<String, Vec<String>> = HashMap::new();
@@ -76,7 +71,7 @@ fn index_folder(root: &Path) -> HashMap<String, Vec<String>> {
                 }
             } else if ft.is_file() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if is_image_name(&name) {
+                if is_image_ext(Path::new(&name)) {
                     let path_str = entry.path().to_string_lossy().into_owned();
                     index.entry(name.to_lowercase()).or_default().push(path_str);
                     count += 1;
@@ -138,19 +133,15 @@ fn pick_best(old: &str, candidates: &[String]) -> Option<String> {
     }
 }
 
-pub fn relocate_images(project_value: &str, root: Option<&str>) -> EngineResult<Value> {
+pub fn relocate_images(project_value: &str) -> EngineResult<Value> {
     let project = resolve_existing(project_value)?;
     if !has_ext(&project, ".ffproj") || !project.is_file() || !is_frameforge_project(&project)? {
         return Err(EngineError::msg(
             "Hãy chọn một tệp dự án FrameForge .ffproj.",
         ));
     }
-    let search_root = match root.filter(|s| !s.is_empty()) {
-        Some(r) => resolve_existing(r)?,
-        None => {
-            workspace_root(&project).ok_or_else(|| EngineError::msg("Thư mục ảnh không hợp lệ."))?
-        }
-    };
+    let search_root =
+        workspace_root(&project).ok_or_else(|| EngineError::msg("Thư mục ảnh không hợp lệ."))?;
     if !search_root.is_dir() {
         return Err(EngineError::msg("Thư mục ảnh không hợp lệ."));
     }

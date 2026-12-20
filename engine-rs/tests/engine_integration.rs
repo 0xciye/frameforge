@@ -17,7 +17,7 @@ fn write_test_png(path: &Path, w: u32, h: u32, seed: u8) {
     let mut img = RgbImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
-            let v = (((x * 17 + y * 31) as u32 + seed as u32 * 53) % 256) as u8;
+            let v = (((x * 17 + y * 31) + seed as u32 * 53) % 256) as u8;
             let checker = if ((x / 8) + (y / 8)) % 2 == 0 {
                 220u8
             } else {

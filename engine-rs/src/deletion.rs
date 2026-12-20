@@ -11,7 +11,6 @@ use crate::util::{has_ext, resolve_existing};
 
 pub const MAX_DELETE: usize = 10_000;
 
-#[cfg(windows)]
 pub fn move_to_trash(paths: &[PathBuf]) -> EngineResult<()> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -52,13 +51,6 @@ pub fn move_to_trash(paths: &[PathBuf]) -> EngineResult<()> {
         )));
     }
     Ok(())
-}
-
-#[cfg(not(windows))]
-pub fn move_to_trash(_paths: &[PathBuf]) -> EngineResult<()> {
-    Err(EngineError::msg(
-        "FrameForge chỉ hỗ trợ xóa vào Thùng rác trên Windows.",
-    ))
 }
 
 /// Drops images and everything stored about them; boxes and candidates cascade.

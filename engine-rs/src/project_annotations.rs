@@ -329,12 +329,12 @@ pub fn save_annotations(
                     "Nguồn hoặc trạng thái review của nhãn thủ công không hợp lệ.",
                 ));
             }
-            if let Some(prev) = existing_rows.get(&ann_id) {
-                if prev.source == "ai" {
-                    return Err(EngineError::msg(
-                        "Không thể đổi nguồn của nhãn AI thành nhãn thủ công.",
-                    ));
-                }
+            if let Some(prev) = existing_rows.get(&ann_id)
+                && prev.source == "ai"
+            {
+                return Err(EngineError::msg(
+                    "Không thể đổi nguồn của nhãn AI thành nhãn thủ công.",
+                ));
             }
         } else if source == "ai" {
             if !matches!(review_status, "needs_review" | "reviewed" | "rejected") {

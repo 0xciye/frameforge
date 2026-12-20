@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +16,6 @@ use crate::backend::types::{BackendEvent, JobId};
 
 pub const WORKER_CANCELLED: &str = "Đã dừng tác vụ theo yêu cầu.";
 pub const MAX_ENGINE_DIAGNOSTIC_BYTES: usize = 256 * 1024;
-#[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct WorkerHandle {
@@ -161,11 +161,7 @@ pub fn read_bounded_diagnostics<R: Read>(mut reader: R) -> String {
 }
 
 fn configure_no_window(cmd: &mut Command) {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
 fn take_warm(warm: &Arc<Mutex<WarmSlot>>) -> Option<WorkerProcess> {

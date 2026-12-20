@@ -604,17 +604,17 @@ fn analyze(
             if let Ok(entries) = fs::read_dir(Path::new(raw_path).parent().unwrap_or(Path::new("")))
             {
                 for entry in entries.flatten() {
-                    if let Ok(meta) = entry.metadata() {
-                        if meta.is_file() {
-                            let mtime_ns = meta
-                                .modified()
-                                .ok()
-                                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                                .map(|d| d.as_nanos() as i64)
-                                .unwrap_or(0);
-                            let name = entry.file_name().to_string_lossy().to_lowercase();
-                            map.insert(name, (meta.len() as i64, mtime_ns));
-                        }
+                    if let Ok(meta) = entry.metadata()
+                        && meta.is_file()
+                    {
+                        let mtime_ns = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_nanos() as i64)
+                            .unwrap_or(0);
+                        let name = entry.file_name().to_string_lossy().to_lowercase();
+                        map.insert(name, (meta.len() as i64, mtime_ns));
                     }
                 }
             }
@@ -667,20 +667,21 @@ fn analyze(
                 if !is_image_ext(raw_p) {
                     return Precheck::Unsupported(raw_path.to_string());
                 }
-                if let Some(cached) = digest_cache.get(raw_path) {
-                    if cached.size == size && cached.mtime_ns == mtime_ns {
-                        return Precheck::Ok {
-                            path: raw_p.to_path_buf(),
-                            path_str: raw_path.to_string(),
-                            width: cached.width,
-                            height: cached.height,
-                            sha256: cached.sha256.clone(),
-                            dhash: cached.dhash,
-                            size,
-                            mtime_ns,
-                            from_cache: true,
-                        };
-                    }
+                if let Some(cached) = digest_cache.get(raw_path)
+                    && cached.size == size
+                    && cached.mtime_ns == mtime_ns
+                {
+                    return Precheck::Ok {
+                        path: raw_p.to_path_buf(),
+                        path_str: raw_path.to_string(),
+                        width: cached.width,
+                        height: cached.height,
+                        sha256: cached.sha256.clone(),
+                        dhash: cached.dhash,
+                        size,
+                        mtime_ns,
+                        from_cache: true,
+                    };
                 }
             }
 
@@ -701,20 +702,21 @@ fn analyze(
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_nanos() as i64)
                 .unwrap_or(0);
-            if let Some(cached) = digest_cache.get(&ip_str) {
-                if cached.size == size && cached.mtime_ns == mtime_ns {
-                    return Precheck::Ok {
-                        path: image_path,
-                        path_str: ip_str,
-                        width: cached.width,
-                        height: cached.height,
-                        sha256: cached.sha256.clone(),
-                        dhash: cached.dhash,
-                        size,
-                        mtime_ns,
-                        from_cache: true,
-                    };
-                }
+            if let Some(cached) = digest_cache.get(&ip_str)
+                && cached.size == size
+                && cached.mtime_ns == mtime_ns
+            {
+                return Precheck::Ok {
+                    path: image_path,
+                    path_str: ip_str,
+                    width: cached.width,
+                    height: cached.height,
+                    sha256: cached.sha256.clone(),
+                    dhash: cached.dhash,
+                    size,
+                    mtime_ns,
+                    from_cache: true,
+                };
             }
             let Ok(bytes) = fs::read(&image_path) else {
                 return Precheck::Corrupt(ip_str);
@@ -745,7 +747,7 @@ fn analyze(
         .collect();
 
     let mut cache_updates: Vec<(String, i64, i64, String, u32, u32)> = Vec::new();
-    for (img_val, pre) in images.iter().zip(prechecked.into_iter()) {
+    for (img_val, pre) in images.iter().zip(prechecked) {
         let (image_path, ip_str, actual_width, actual_height, digest, cached_dhash) = match pre {
             Precheck::MissingPath => {
                 errors.push("Dự án có bản ghi ảnh thiếu đường dẫn.".to_string());
@@ -1049,11 +1051,12 @@ fn analyze(
                 format!("image:{ip_str}")
             }
         };
-        if config.split_mode == "segment" && sk.is_some() {
-            if let Some(ts) = frame_time(img_obj, &fps_by_path) {
-                let seg = (ts / config.segment_seconds).floor() as i64;
-                group_key = format!("segment:{group_key}:{seg}");
-            }
+        if config.split_mode == "segment"
+            && sk.is_some()
+            && let Some(ts) = frame_time(img_obj, &fps_by_path)
+        {
+            let seg = (ts / config.segment_seconds).floor() as i64;
+            group_key = format!("segment:{group_key}:{seg}");
         }
 
         let fname = image_path
@@ -1174,12 +1177,13 @@ fn analyze(
     warnings.extend(neg_warnings);
 
     // Persist any newly computed digests/dimensions/dHashes in one transaction.
-    if !cache_updates.is_empty() || !dhash_updates.is_empty() {
-        if let Some(p) = &proj_file {
-            if let Ok(mut conn) = connect(p) {
-                let _ = ensure_image_digest_cache(&conn);
-                if let Ok(tx) = conn.transaction() {
-                    if let Ok(mut stmt) = tx.prepare(
+    if (!cache_updates.is_empty() || !dhash_updates.is_empty())
+        && let Some(p) = &proj_file
+        && let Ok(mut conn) = connect(p)
+    {
+        let _ = ensure_image_digest_cache(&conn);
+        if let Ok(tx) = conn.transaction() {
+            if let Ok(mut stmt) = tx.prepare(
                         "INSERT OR REPLACE INTO image_digest_cache(path, size, mtime_ns, sha256, width, height, dhash)
                          VALUES(?1, ?2, ?3, ?4, ?5, ?6, NULL)",
                     ) {
@@ -1194,16 +1198,14 @@ fn analyze(
                             ]);
                         }
                     }
-                    if let Ok(mut stmt) =
-                        tx.prepare("UPDATE image_digest_cache SET dhash = ?1 WHERE path = ?2")
-                    {
-                        for (path_str, dh) in &dhash_updates {
-                            let _ = stmt.execute(params![*dh as i64, path_str]);
-                        }
-                    }
-                    let _ = tx.commit();
+            if let Ok(mut stmt) =
+                tx.prepare("UPDATE image_digest_cache SET dhash = ?1 WHERE path = ?2")
+            {
+                for (path_str, dh) in &dhash_updates {
+                    let _ = stmt.execute(params![*dh as i64, path_str]);
                 }
             }
+            let _ = tx.commit();
         }
     }
 
@@ -1288,7 +1290,7 @@ fn analyze(
         })
         .collect();
     let pos_class_counts: Vec<usize> = class_counts.iter().copied().filter(|&c| c > 0).collect();
-    if class_counts.iter().any(|&c| c == 0) {
+    if class_counts.contains(&0) {
         let missing_names: Vec<&str> = class_names
             .iter()
             .enumerate()
@@ -1554,10 +1556,10 @@ pub fn export_yolo_dataset(
         let mut source_files = BTreeSet::new();
 
         for sample in &analysis.samples {
-            if let Some(sp) = &sample.source_path {
-                if !sp.is_empty() {
-                    source_files.insert(sp.clone());
-                }
+            if let Some(sp) = &sample.source_path
+                && !sp.is_empty()
+            {
+                source_files.insert(sp.clone());
             }
             let src = Path::new(&sample.path);
             let filename = safe_filename(src, &sample.sha256, &mut reserved);

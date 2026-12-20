@@ -100,7 +100,6 @@ pub fn list_media(root: &Path) -> EngineResult<(Vec<MediaFile>, Vec<MediaFile>)>
     Ok((images, videos))
 }
 
-#[cfg(windows)]
 fn hide(dir: &Path) {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW};
@@ -109,9 +108,6 @@ fn hide(dir: &Path) {
     // SAFETY: `wide` is a NUL-terminated path that outlives the call.
     let _ = unsafe { SetFileAttributesW(PCWSTR(wide.as_ptr()), FILE_ATTRIBUTE_HIDDEN) };
 }
-
-#[cfg(not(windows))]
-fn hide(_dir: &Path) {}
 
 /// Project file from an older version lying in the folder: the one named after it, else the newest.
 fn legacy_project(folder: &Path) -> Option<PathBuf> {
@@ -259,7 +255,7 @@ pub fn sync_workspace(project_value: &str, labels: bool) -> EngineResult<Value> 
     let mut known = image_paths(&conn)?;
     let mut relocated = 0;
     if labels || !missing_in_folder(&known).is_empty() {
-        let moved = relocate_images(&project.to_string_lossy(), None)?;
+        let moved = relocate_images(&project.to_string_lossy())?;
         relocated = moved["relocated_count"].as_u64().unwrap_or(0);
         if relocated > 0 {
             known = image_paths(&conn)?;

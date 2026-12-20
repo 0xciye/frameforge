@@ -241,11 +241,7 @@ fn main() -> ExitCode {
         .and_then(|()| {
             run(Command::new("cargo").current_dir(&root).args([
                 "clippy",
-                "-p",
-                "frameforge",
-                "-p",
-                "xtask",
-                "--no-deps",
+                "--workspace",
                 "--all-targets",
                 "--",
                 "-D",

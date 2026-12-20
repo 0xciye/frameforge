@@ -132,10 +132,10 @@ fn decode_batch(
                     "YOLO trả về class ID ngoài schema của checkpoint.",
                 ));
             }
-            if let Some(sel) = selected_classes {
-                if !sel.contains(&det.class_id) {
-                    continue;
-                }
+            if let Some(sel) = selected_classes
+                && !sel.contains(&det.class_id)
+            {
+                continue;
             }
             let [x1, y1, x2, y2] = det.bbox_xyxy;
             if ![x1, y1, x2, y2].iter().all(|v| v.is_finite())
@@ -752,7 +752,7 @@ pub fn auto_label_project(
             MAX_DETECTIONS_PER_IMAGE,
         )?;
         let decoded = decode_batch(&raw_preds, &batch_paths, &expected_names, confidence, None)?;
-        for (row, res) in chunk.iter().zip(decoded.into_iter()) {
+        for (row, res) in chunk.iter().zip(decoded) {
             completed += 1;
             let rw = res["width"].as_u64().unwrap_or(0) as u32;
             let rh = res["height"].as_u64().unwrap_or(0) as u32;

@@ -415,7 +415,7 @@ pub fn rgb_to_gray(rgb: &RgbImage) -> GrayImage {
     let mut out = GrayImage::new(w, h);
     let src = rgb.as_raw();
     let dst = out.as_mut();
-    for (d, px) in dst.iter_mut().zip(src.chunks_exact(3)) {
+    for (d, px) in dst.iter_mut().zip(src.as_chunks::<3>().0) {
         *d = gray_pixel(px[0], px[1], px[2]);
     }
     out
@@ -432,7 +432,11 @@ fn area_downsample_gray(gray: &GrayImage, dst_w: usize, dst_h: usize) -> Vec<f32
     }
 
     // Fast path: exact integer block size (e.g. 640x640 -> 20x20, 320x320 -> 10x10).
-    if src_w >= dst_w && src_h >= dst_h && src_w % dst_w == 0 && src_h % dst_h == 0 {
+    if src_w >= dst_w
+        && src_h >= dst_h
+        && src_w.is_multiple_of(dst_w)
+        && src_h.is_multiple_of(dst_h)
+    {
         let bx = src_w / dst_w;
         let by = src_h / dst_h;
         let inv_area = 1.0f32 / ((bx * by) as f32);
@@ -568,7 +572,9 @@ impl Overlap {
         const SPOT: usize = 4;
         let rows: Vec<_> = overlap_rows(first, second, self.shift).collect();
         let offset = self.means.1 - self.means.0;
-        rows.chunks_exact(SPOT)
+        rows.as_chunks::<SPOT>()
+            .0
+            .iter()
             .flat_map(|band| {
                 (0..band[0].0.len() / SPOT).map(move |spot| {
                     let cells = spot * SPOT..(spot + 1) * SPOT;

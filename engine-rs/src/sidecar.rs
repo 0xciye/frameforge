@@ -66,17 +66,12 @@ fn file_stat(path: &Path) -> Option<(i64, i64)> {
 /// Below this many images, stat each JSON directly instead of listing its whole folder.
 const DIRECT_STAT_LIMIT: usize = 64;
 
+#[derive(Default)]
 pub struct JsonStats {
     folders: HashMap<String, HashMap<String, (i64, i64)>>,
 }
 
 impl JsonStats {
-    pub fn new() -> Self {
-        Self {
-            folders: HashMap::new(),
-        }
-    }
-
     pub fn get(&mut self, path: &Path) -> Option<(i64, i64)> {
         let folder = path
             .parent()
@@ -87,18 +82,17 @@ impl JsonStats {
             if let Ok(entries) = fs::read_dir(&folder) {
                 for entry in entries.flatten() {
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    if name.to_lowercase().ends_with(".json") {
-                        if let Ok(meta) = entry.metadata() {
-                            if meta.is_file() {
-                                let mtime_ns = meta
-                                    .modified()
-                                    .ok()
-                                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                                    .map(|d| d.as_nanos() as i64)
-                                    .unwrap_or(0);
-                                map.insert(norm_case(&name), (mtime_ns, meta.len() as i64));
-                            }
-                        }
+                    if name.to_lowercase().ends_with(".json")
+                        && let Ok(meta) = entry.metadata()
+                        && meta.is_file()
+                    {
+                        let mtime_ns = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_nanos() as i64)
+                            .unwrap_or(0);
+                        map.insert(norm_case(&name), (mtime_ns, meta.len() as i64));
                     }
                 }
             }
@@ -233,115 +227,115 @@ fn load_images(
         }
         out
     });
-    if let Some(w) = &wanted {
-        if w.is_empty() {
-            return Ok(Vec::new());
-        }
+    if let Some(w) = &wanted
+        && w.is_empty()
+    {
+        return Ok(Vec::new());
     }
 
     let mut images_map: HashMap<String, SidecarImage> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
 
-    if let Some(w) = &wanted {
-        if w.len() <= 500 {
-            let marks = vec!["?"; w.len()].join(",");
-            let params_ref: Vec<&dyn rusqlite::ToSql> =
-                w.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+    if let Some(w) = &wanted
+        && w.len() <= 500
+    {
+        let marks = vec!["?"; w.len()].join(",");
+        let params_ref: Vec<&dyn rusqlite::ToSql> =
+            w.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
 
-            {
-                let mut stmt = conn.prepare(&format!(
+        {
+            let mut stmt = conn.prepare(&format!(
                     "SELECT path, width, height, status FROM images WHERE path IN ({marks}) ORDER BY rowid"
                 ))?;
-                for r in stmt.query_map(params_ref.as_slice(), |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, String>(3)?,
-                    ))
-                })? {
-                    let (p, width, height, status) = r?;
-                    order.push(p.clone());
-                    images_map.insert(
-                        p.clone(),
-                        SidecarImage {
-                            path: p,
-                            width,
-                            height,
-                            status,
-                            annotations: Vec::new(),
-                            negative_candidates: Vec::new(),
-                        },
-                    );
-                }
+            for r in stmt.query_map(params_ref.as_slice(), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })? {
+                let (p, width, height, status) = r?;
+                order.push(p.clone());
+                images_map.insert(
+                    p.clone(),
+                    SidecarImage {
+                        path: p,
+                        width,
+                        height,
+                        status,
+                        annotations: Vec::new(),
+                        negative_candidates: Vec::new(),
+                    },
+                );
             }
-            {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT annotation_id, image_path, class_id, x_min, y_min, x_max, y_max,
+        }
+        {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT annotation_id, image_path, class_id, x_min, y_min, x_max, y_max,
                             confidence, source, review_status, source_model_id, checkpoint_sha256
                      FROM annotations WHERE image_path IN ({marks}) ORDER BY rowid"
-                ))?;
-                for r in stmt.query_map(params_ref.as_slice(), |row| {
-                    let ip: String = row.get(1)?;
-                    Ok((
-                        ip,
-                        json!({
-                            "id": row.get::<_, String>(0)?,
-                            "class_id": row.get::<_, i64>(2)?,
-                            "x_min": row.get::<_, f64>(3)?,
-                            "y_min": row.get::<_, f64>(4)?,
-                            "x_max": row.get::<_, f64>(5)?,
-                            "y_max": row.get::<_, f64>(6)?,
-                            "confidence": row.get::<_, Option<f64>>(7)?,
-                            "source": row.get::<_, String>(8)?,
-                            "review_status": row.get::<_, String>(9)?,
-                            "source_model_id": row.get::<_, Option<String>>(10)?,
-                            "checkpoint_sha256": row.get::<_, Option<String>>(11)?,
-                        }),
-                    ))
-                })? {
-                    let (ip, ann) = r?;
-                    if let Some(img) = images_map.get_mut(&ip) {
-                        img.annotations.push(ann);
-                    }
+            ))?;
+            for r in stmt.query_map(params_ref.as_slice(), |row| {
+                let ip: String = row.get(1)?;
+                Ok((
+                    ip,
+                    json!({
+                        "id": row.get::<_, String>(0)?,
+                        "class_id": row.get::<_, i64>(2)?,
+                        "x_min": row.get::<_, f64>(3)?,
+                        "y_min": row.get::<_, f64>(4)?,
+                        "x_max": row.get::<_, f64>(5)?,
+                        "y_max": row.get::<_, f64>(6)?,
+                        "confidence": row.get::<_, Option<f64>>(7)?,
+                        "source": row.get::<_, String>(8)?,
+                        "review_status": row.get::<_, String>(9)?,
+                        "source_model_id": row.get::<_, Option<String>>(10)?,
+                        "checkpoint_sha256": row.get::<_, Option<String>>(11)?,
+                    }),
+                ))
+            })? {
+                let (ip, ann) = r?;
+                if let Some(img) = images_map.get_mut(&ip) {
+                    img.annotations.push(ann);
                 }
             }
-            {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT candidate_id, image_path, source_model_id, checkpoint_sha256,
+        }
+        {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT candidate_id, image_path, source_model_id, checkpoint_sha256,
                             image_fingerprint, review_status, created_at, reviewed_at
                      FROM ai_negative_candidates WHERE image_path IN ({marks}) ORDER BY rowid"
-                ))?;
-                for r in stmt.query_map(params_ref.as_slice(), |row| {
-                    let ip: String = row.get(1)?;
-                    Ok((
-                        ip,
-                        json!({
-                            "id": row.get::<_, String>(0)?,
-                            "source_model_id": row.get::<_, String>(2)?,
-                            "checkpoint_sha256": row.get::<_, String>(3)?,
-                            "image_fingerprint": row.get::<_, String>(4)?,
-                            "review_status": row.get::<_, String>(5)?,
-                            "created_at": row.get::<_, String>(6)?,
-                            "reviewed_at": row.get::<_, Option<String>>(7)?,
-                        }),
-                    ))
-                })? {
-                    let (ip, cand) = r?;
-                    if let Some(img) = images_map.get_mut(&ip) {
-                        img.negative_candidates.push(cand);
-                    }
+            ))?;
+            for r in stmt.query_map(params_ref.as_slice(), |row| {
+                let ip: String = row.get(1)?;
+                Ok((
+                    ip,
+                    json!({
+                        "id": row.get::<_, String>(0)?,
+                        "source_model_id": row.get::<_, String>(2)?,
+                        "checkpoint_sha256": row.get::<_, String>(3)?,
+                        "image_fingerprint": row.get::<_, String>(4)?,
+                        "review_status": row.get::<_, String>(5)?,
+                        "created_at": row.get::<_, String>(6)?,
+                        "reviewed_at": row.get::<_, Option<String>>(7)?,
+                    }),
+                ))
+            })? {
+                let (ip, cand) = r?;
+                if let Some(img) = images_map.get_mut(&ip) {
+                    img.negative_candidates.push(cand);
                 }
             }
-
-            let mut out = Vec::new();
-            for p in w {
-                if let Some(img) = images_map.remove(p) {
-                    out.push(img);
-                }
-            }
-            return Ok(out);
         }
+
+        let mut out = Vec::new();
+        for p in w {
+            if let Some(img) = images_map.remove(p) {
+                out.push(img);
+            }
+        }
+        return Ok(out);
     }
 
     {
@@ -629,16 +623,15 @@ fn compose(
         .and_then(Value::as_array)
     {
         for s in old_sugg {
-            if let Some(sobj) = s.as_object() {
-                if let Some(id) = sobj
+            if let Some(sobj) = s.as_object()
+                && let Some(id) = sobj
                     .get("frameforge")
                     .and_then(Value::as_object)
                     .and_then(|f| f.get("id"))
                     .and_then(Value::as_str)
                     .filter(|id| !id.is_empty())
-                {
-                    by_id.entry(id.to_string()).or_insert_with(|| sobj.clone());
-                }
+            {
+                by_id.entry(id.to_string()).or_insert_with(|| sobj.clone());
             }
         }
     }
@@ -652,20 +645,20 @@ fn compose(
             .and_then(Value::as_str)
             .map(|id| !id.is_empty())
             .unwrap_or(false);
-        if is_managed_shape(&Value::Object(s.clone()), &class_ids) && !has_ff_id {
-            if let Some((x1, y1, x2, y2, _)) =
+        if is_managed_shape(&Value::Object(s.clone()), &class_ids)
+            && !has_ff_id
+            && let Some((x1, y1, x2, y2, _)) =
                 finite_box(s.get("points"), image.width, image.height)
-            {
-                let lbl = s
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_lowercase();
-                by_box
-                    .entry((lbl, round3(x1), round3(y1), round3(x2), round3(y2)))
-                    .or_insert_with(|| s.clone());
-            }
+        {
+            let lbl = s
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            by_box
+                .entry((lbl, round3(x1), round3(y1), round3(x2), round3(y2)))
+                .or_insert_with(|| s.clone());
         }
     }
 
@@ -778,12 +771,14 @@ fn parse_doc(
     let class_ids = class_id_map(class_names);
     let dw = doc.get("imageWidth").and_then(Value::as_i64);
     let dh = doc.get("imageHeight").and_then(Value::as_i64);
-    if let (Some(w), Some(h)) = (dw, dh) {
-        if w > 0 && h > 0 && (w != width || h != height) {
-            return Err(EngineError::msg(format!(
-                "JSON ghi kích thước {w}×{h} nhưng ảnh là {width}×{height}"
-            )));
-        }
+    if let (Some(w), Some(h)) = (dw, dh)
+        && w > 0
+        && h > 0
+        && (w != width || h != height)
+    {
+        return Err(EngineError::msg(format!(
+            "JSON ghi kích thước {w}×{h} nhưng ảnh là {width}×{height}"
+        )));
     }
 
     let meta = doc
@@ -904,19 +899,19 @@ fn parse_doc(
     let mut annotations = Vec::new();
     if let Some(shapes) = doc.get("shapes").and_then(Value::as_array) {
         for s in shapes {
-            if let Some(sobj) = s.as_object() {
-                if let Some(item) = parse_shape(sobj, false) {
-                    annotations.push(item);
-                }
+            if let Some(sobj) = s.as_object()
+                && let Some(item) = parse_shape(sobj, false)
+            {
+                annotations.push(item);
             }
         }
     }
     if let Some(suggs) = meta.get("suggestions").and_then(Value::as_array) {
         for s in suggs {
-            if let Some(sobj) = s.as_object() {
-                if let Some(item) = parse_shape(sobj, true) {
-                    annotations.push(item);
-                }
+            if let Some(sobj) = s.as_object()
+                && let Some(item) = parse_shape(sobj, true)
+            {
+                annotations.push(item);
             }
         }
     }
@@ -1154,7 +1149,7 @@ pub fn write_conn(conn: &mut Connection, image_paths: Option<&[String]>) -> Engi
     let class_names = class_names_from(conn)?;
     let states = load_states(conn, image_paths)?;
     let images = load_images(conn, image_paths)?;
-    let mut stats = JsonStats::new();
+    let mut stats = JsonStats::default();
     let targets: Vec<(&SidecarImage, PathBuf, Option<(i64, i64)>)> = images
         .iter()
         .map(|image| {
@@ -1246,7 +1241,7 @@ pub fn sync_conn(
 
     let states = load_states(conn, image_paths)?;
     let images = load_images(conn, image_paths)?;
-    let mut stats = JsonStats::new();
+    let mut stats = JsonStats::default();
 
     let tx = conn.transaction()?;
     for image in &images {
@@ -1259,12 +1254,12 @@ pub fn sync_conn(
             }
             continue;
         };
-        if added_labels.is_empty() {
-            if let Some(st) = state {
-                if st.mtime_ns == Some(fs_stat.0) && st.size == Some(fs_stat.1) {
-                    continue;
-                }
-            }
+        if added_labels.is_empty()
+            && let Some(st) = state
+            && st.mtime_ns == Some(fs_stat.0)
+            && st.size == Some(fs_stat.1)
+        {
+            continue;
         }
         let data = match read_json_bytes(&path) {
             Ok(Some(d)) => d,
@@ -1363,7 +1358,7 @@ pub fn sync_conn(
         }
 
         replace_in_db(&tx, &image.path, &status, &annotations, &candidates)?;
-        let refreshed = load_images(&tx, Some(&[image.path.clone()]))?;
+        let refreshed = load_images(&tx, Some(std::slice::from_ref(&image.path)))?;
         let stored_digest = refreshed
             .first()
             .map(|r| db_digest(r, &class_names))

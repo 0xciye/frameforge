@@ -28,7 +28,7 @@ Các giới hạn chưa kiểm chứng: máy Windows sạch, GPU ngoài RX 6600 
 
 | Crate | Vai trò |
 |---|---|
-| `app` | Giao diện `eframe/egui` + `wgpu`. `backend/` gọi engine, `textures.rs` giữ ảnh trên GPU, `state/` giữ dự án, phiên và tùy chọn, `ui/` là ba tab. |
+| `app` | Giao diện `eframe/egui` + `wgpu`. `backend/` gọi engine, `textures.rs` giữ ảnh trên GPU, `state/` giữ dự án, phím tắt và tùy chọn, `ui/` là ba tab. |
 | `engine-rs` | Thư viện media, dự án `.ffproj`, sidecar JSON, dataset và inference ONNX DirectML. `examples/make_big_project.rs` tạo dự án 100.000 ảnh tổng hợp để đo. |
 | `xtask` | `cargo xtask check`, `build`, `smoke`. |
 
@@ -93,6 +93,12 @@ i3-12100F, RAM 15,9 GB, RX 6600, Windows 11, dự án `valorant` 4.215 ảnh:
 - Trích video VP9 4K60: đoạn 3 s ở giây 150 mất 1,9 s; cả video 3,7 phút lấy 1 crop/giây mất 88 s.
 
 ## Nhật ký
+
+### 2026-12-20 — Dọn mã
+
+- Bỏ nhánh không phải Windows trong engine, hai bản chép của `is_image_ext`, hai icon và các trường không ai đọc, danh sách `capabilities` trong `health`, và lệnh engine `relocate_images` (đồng bộ thư mục vẫn tự tìm ảnh đã chuyển chỗ).
+- `cargo xtask check` nay lint cả engine; trước đó chỉ lint `app` và `xtask`, nên engine còn 54 cảnh báo. Đã sửa 50, tắt 4 cảnh báo về kiểu dữ liệu dài (`type_complexity`).
+- **Kiểm chứng:** `cargo xtask check` (app 50 test, engine 34), `build`, `smoke` pass. Bản portable chép sang thư mục khác: trích có lọc AI 8 ảnh từ clip VALORANT 59 giây, gợi ý, duyệt, xuất 7 ảnh, mở được cửa sổ app. Chưa bấm tay trong cửa sổ.
 
 ### 2026-12-20 — MCP server và hoàn thiện CLI
 

@@ -43,10 +43,10 @@ pub fn expand_user(value: &str) -> PathBuf {
         if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
             return PathBuf::from(home).join(rest);
         }
-    } else if value == "~" {
-        if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-            return PathBuf::from(home);
-        }
+    } else if value == "~"
+        && let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    {
+        return PathBuf::from(home);
     }
     PathBuf::from(value)
 }
@@ -66,23 +66,23 @@ pub fn resolve_path(value: &str) -> EngineResult<PathBuf> {
     } else {
         std::env::current_dir()?.join(expanded)
     };
-    if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) {
-        if let Ok(canon_parent) = dunce::canonicalize(parent) {
-            return Ok(canon_parent.join(name));
-        }
+    if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name())
+        && let Ok(canon_parent) = dunce::canonicalize(parent)
+    {
+        return Ok(canon_parent.join(name));
     }
     Ok(abs)
 }
 
 pub fn app_data_dir() -> PathBuf {
-    if let Some(configured) = std::env::var_os("FRAMEFORGE_APP_DATA") {
-        if !configured.is_empty() {
-            let s = configured.to_string_lossy();
-            if let Ok(p) = resolve_path(&s) {
-                return p;
-            }
-            return PathBuf::from(configured);
+    if let Some(configured) = std::env::var_os("FRAMEFORGE_APP_DATA")
+        && !configured.is_empty()
+    {
+        let s = configured.to_string_lossy();
+        if let Ok(p) = resolve_path(&s) {
+            return p;
         }
+        return PathBuf::from(configured);
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         return PathBuf::from(local).join("com.frameforge.desktop");

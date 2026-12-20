@@ -59,7 +59,7 @@ fn decode_png_fast_rgb(bytes: &[u8]) -> Option<RgbImage> {
         zune_png::zune_core::colorspace::ColorSpace::RGB => RgbImage::from_raw(w, h, pixels),
         zune_png::zune_core::colorspace::ColorSpace::RGBA => {
             let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
-            for px in pixels.chunks_exact(4) {
+            for px in pixels.as_chunks::<4>().0 {
                 rgb.extend_from_slice(&px[..3]);
             }
             RgbImage::from_raw(w, h, rgb)

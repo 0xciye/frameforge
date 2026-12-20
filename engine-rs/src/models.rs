@@ -99,10 +99,10 @@ fn sha256_file_bounded(path: &Path, max_bytes: Option<u64>) -> EngineResult<Stri
             break;
         }
         total += n as u64;
-        if let Some(limit) = max_bytes {
-            if total > limit {
-                return Err(EngineError::msg("Tệp vượt giới hạn kích thước cho phép."));
-            }
+        if let Some(limit) = max_bytes
+            && total > limit
+        {
+            return Err(EngineError::msg("Tệp vượt giới hạn kích thước cho phép."));
         }
         hasher.update(&buf[..n]);
     }
@@ -416,17 +416,17 @@ pub fn list_models() -> EngineResult<Value> {
             .map(PathBuf::from);
         let exists = ckpt_opt.as_ref().map(|p| p.is_file()).unwrap_or(false);
         let mut checksum_matches: Option<bool> = None;
-        if exists {
-            if let (Some(p), Some(expected)) = (
+        if exists
+            && let (Some(p), Some(expected)) = (
                 ckpt_opt.as_ref(),
                 record.get("checkpoint_sha256").and_then(Value::as_str),
-            ) {
-                checksum_matches = Some(
-                    sha256_file_bounded(p, None)
-                        .map(|d| d == expected)
-                        .unwrap_or(false),
-                );
-            }
+            )
+        {
+            checksum_matches = Some(
+                sha256_file_bounded(p, None)
+                    .map(|d| d == expected)
+                    .unwrap_or(false),
+            );
         }
         if checksum_matches == Some(true)
             && row_sha.as_deref() != record.get("checkpoint_sha256").and_then(Value::as_str)
@@ -480,12 +480,12 @@ pub fn delete_model(run_id: Option<&str>) -> EngineResult<Value> {
         .get("output_dir")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
+        && let Ok(folder) = resolve_existing(out_str)
+        && folder != imported_root
+        && folder.starts_with(&imported_root)
+        && folder.is_dir()
     {
-        if let Ok(folder) = resolve_existing(out_str) {
-            if folder != imported_root && folder.starts_with(&imported_root) && folder.is_dir() {
-                let _ = fs::remove_dir_all(&folder);
-            }
-        }
+        let _ = fs::remove_dir_all(&folder);
     }
     conn.execute("DELETE FROM training_runs WHERE run_id = ?1", params![rid])?;
     Ok(json!({ "run_id": rid, "deleted": true }))

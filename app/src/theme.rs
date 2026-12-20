@@ -357,10 +357,8 @@ mod tests {
             crate::icons::SETTINGS_2,
             crate::icons::DATABASE,
             crate::icons::FOLDER_OPEN,
-            crate::icons::SAVE,
             crate::icons::SPARKLES,
             crate::icons::DOWNLOAD,
-            crate::icons::FILE_JSON,
             crate::icons::ALERT_CIRCLE,
         ];
         for glyph in icons {
