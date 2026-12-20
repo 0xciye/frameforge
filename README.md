@@ -99,7 +99,7 @@ Mã nguồn FrameForge được cấp phép theo GNU AGPL phiên bản 3 trở l
 
 ## Tài liệu
 
-[Phạm vi sản phẩm](PRODUCT.md) · [Thiết kế](DESIGN.md) · [Trạng thái phát triển](DEVELOPMENT.md) · [Hướng dẫn agent](AGENTS.md)
+[Trạng thái phát triển](DEVELOPMENT.md) · [Hướng dẫn agent](AGENTS.md)
 
 
 ## Model VALORANT đã chuyển tương thích — 2026-11-30

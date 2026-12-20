@@ -98,6 +98,7 @@ i3-12100F, RAM 15,9 GB, RX 6600, Windows 11, dự án `valorant` 4.215 ảnh:
 
 - Bỏ nhánh không phải Windows trong engine, hai bản chép của `is_image_ext`, hai icon và các trường không ai đọc, danh sách `capabilities` trong `health`, và lệnh engine `relocate_images` (đồng bộ thư mục vẫn tự tìm ảnh đã chuyển chỗ).
 - `cargo xtask check` nay lint cả engine; trước đó chỉ lint `app` và `xtask`, nên engine còn 54 cảnh báo. Đã sửa 50, tắt 4 cảnh báo về kiểu dữ liệu dài (`type_complexity`).
+- Bỏ `PRODUCT.md`, `DESIGN.md`, `CHANGELOG.md` vì trùng `AGENTS.md` và nhật ký này; điều chỉ có ở đó đã chuyển sang `AGENTS.md`.
 - **Kiểm chứng:** `cargo xtask check` (app 50 test, engine 34), `build`, `smoke` pass. Bản portable chép sang thư mục khác: trích có lọc AI 8 ảnh từ clip VALORANT 59 giây, gợi ý, duyệt, xuất 7 ảnh, mở được cửa sổ app. Chưa bấm tay trong cửa sổ.
 
 ### 2026-12-20 — MCP server và hoàn thiện CLI
@@ -208,4 +209,4 @@ i3-12100F, RAM 15,9 GB, RX 6600, Windows 11, dự án `valorant` 4.215 ảnh:
 
 ## Quy trình thay đổi
 
-Đọc `AGENTS.md`, `PRODUCT.md`, `DESIGN.md` và mục liên quan trong file này trước khi sửa. Sau thay đổi đáng kể, chạy kiểm tra phù hợp, ghi kết quả thật, cập nhật tài liệu và xem lại diff. Không commit cache, media người dùng hoặc model weights.
+Đọc `AGENTS.md` và mục liên quan trong file này trước khi sửa. Sau thay đổi đáng kể, chạy kiểm tra phù hợp, ghi kết quả thật, cập nhật tài liệu và xem lại diff. Không commit cache, media người dùng hoặc model weights.
