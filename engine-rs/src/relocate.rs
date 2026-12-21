@@ -137,13 +137,13 @@ pub fn relocate_images(project_value: &str) -> EngineResult<Value> {
     let project = resolve_existing(project_value)?;
     if !has_ext(&project, ".ffproj") || !project.is_file() || !is_frameforge_project(&project)? {
         return Err(EngineError::msg(
-            "Hãy chọn một tệp dự án FrameForge .ffproj.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
     let search_root =
-        workspace_root(&project).ok_or_else(|| EngineError::msg("Thư mục ảnh không hợp lệ."))?;
+        workspace_root(&project).ok_or_else(|| EngineError::msg("Không mở được thư mục ảnh."))?;
     if !search_root.is_dir() {
-        return Err(EngineError::msg("Thư mục ảnh không hợp lệ."));
+        return Err(EngineError::msg("Không mở được thư mục ảnh."));
     }
 
     let mut conn = connect(&project)?;

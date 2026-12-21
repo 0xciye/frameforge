@@ -40,8 +40,8 @@ const TWO_COLUMNS_WIDTH: f32 = 780.0;
 const ONE_COLUMN_WIDTH: f32 = 440.0;
 
 const FIXED_ROWS: &[(&str, &str)] = &[
-    ("1-9 / chữ đầu", "Chọn hoặc đổi lớp"),
-    ("Mũi tên / Shift", "Dịch box 1 / 10 px"),
+    ("1-9 / chữ đầu của lớp", "Chọn hoặc đổi lớp"),
+    ("Mũi tên / Shift", "Dịch box ít / nhiều"),
     ("Alt + Mũi tên", "Chỉnh cỡ box"),
     ("Esc", "Hủy / bỏ chọn"),
     ("?", "Bảng phím tắt"),
@@ -64,7 +64,8 @@ pub fn show_keymap_modal(
             state.capturing = None;
             if let Some(binding) = captured {
                 let swapped = keymap.set(action, binding);
-                state.notice = swapped.map(|other| format!("Đã đổi phím với: {}", other.label()));
+                state.notice =
+                    swapped.map(|other| format!("Đã đổi chỗ phím với: {}", other.label()));
                 changed = true;
             }
         }
@@ -109,7 +110,7 @@ pub fn show_keymap_modal(
         .frame(
             Frame::new()
                 .fill(PANEL_BG)
-                .stroke(Stroke::new(1.0, Color32::from_rgb(0x3c, 0x42, 0x4d)))
+                .stroke(Stroke::new(1.0, Color32::from_rgb(0x41, 0x41, 0x4d)))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::same(20)),
         )
@@ -123,7 +124,7 @@ pub fn show_keymap_modal(
                     if styled_button(
                         ui,
                         Some(icons::REFRESH_CW),
-                        "Mặc định",
+                        "Về mặc định",
                         ButtonTone::Secondary,
                         !keymap.is_all_default(),
                         false,
@@ -175,7 +176,7 @@ fn label_keys(ui: &mut Ui, state: &mut KeymapModalState, keymap: &mut Keymap) ->
 fn other_keys(ui: &mut Ui, state: &mut KeymapModalState, keymap: &mut Keymap) -> bool {
     let changed = key_group(ui, "Chung", KeyGroup::Global, state, keymap);
     ui.add_space(12.0);
-    section_header(ui, "Cố định");
+    section_header(ui, "Không đổi được");
     for &(keys, desc) in FIXED_ROWS {
         fixed_row(ui, keys, desc);
     }
@@ -235,12 +236,11 @@ fn keymap_row(
                 ui.spacing_mut().item_spacing.x = 6.0;
 
                 if is_custom {
-                    if icon_button(ui, icons::UNDO_2, "Đặt lại mặc định", true).clicked()
-                    {
+                    if icon_button(ui, icons::UNDO_2, "Về phím mặc định", true).clicked() {
                         let swapped = keymap.reset(action);
                         state.capturing = None;
                         state.notice =
-                            swapped.map(|other| format!("Đã đổi phím với: {}", other.label()));
+                            swapped.map(|other| format!("Đã đổi chỗ phím với: {}", other.label()));
                         changed = true;
                     }
                 } else {
@@ -273,7 +273,7 @@ fn key_badge_button(ui: &mut Ui, text: &str, capturing: bool, custom: bool) -> e
     } else if custom {
         (
             if resp.hovered() {
-                Color32::from_rgb(0x23, 0x3b, 0x5c)
+                Color32::from_rgb(0x2d, 0x2a, 0x45)
             } else {
                 BLUE_SOFT
             },

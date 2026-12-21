@@ -127,14 +127,17 @@ pub fn class_name_for(class_names: &[String], class_id: usize) -> String {
     if raw.is_empty() {
         return format!("Lớp {class_id}");
     }
+    display_class_name(raw)
+}
+
+/// A class name as every screen shows it: first letter upper case, the rest as saved.
+pub fn display_class_name(raw: &str) -> String {
     let mut chars = raw.chars();
     let Some(first) = chars.next() else {
-        return format!("Lớp {class_id}");
+        return String::new();
     };
     let mut out = String::with_capacity(raw.len());
-    for c in first.to_uppercase() {
-        out.push(c);
-    }
+    out.extend(first.to_uppercase());
     out.push_str(chars.as_str());
     out
 }

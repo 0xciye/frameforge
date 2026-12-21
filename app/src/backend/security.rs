@@ -9,7 +9,7 @@ pub fn validate_extension(path: &Path, expected_ext: &str) -> Result<(), String>
     if ok {
         Ok(())
     } else {
-        Err(format!("Tệp phải có phần mở rộng .{expected_ext}."))
+        Err(format!("Chỉ nhận tệp .{expected_ext}."))
     }
 }
 
@@ -18,18 +18,18 @@ pub fn canonical_allowed_directory(
     allowed_roots: &[PathBuf],
 ) -> Result<PathBuf, String> {
     if !dir.is_absolute() {
-        return Err("Thư mục cần mở phải là đường dẫn tuyệt đối.".to_owned());
+        return Err("Đường dẫn thư mục không đúng.".to_owned());
     }
-    let canonical = dunce::canonicalize(dir)
-        .map_err(|err| format!("Thư mục không tồn tại hoặc không truy cập được: {err}"))?;
+    let canonical =
+        dunce::canonicalize(dir).map_err(|err| format!("Không mở được thư mục: {err}"))?;
     if !canonical.is_dir() {
-        return Err("Đường dẫn không phải là thư mục hợp lệ.".to_owned());
+        return Err("Đây không phải là thư mục.".to_owned());
     }
     let allowed = allowed_roots.iter().any(|root| {
         dunce::canonicalize(root).is_ok_and(|canon_root| canonical.starts_with(&canon_root))
     });
     if !allowed {
-        return Err("Chỉ cho phép mở thư mục nằm trong thư mục ảnh hoặc thư mục xuất.".to_owned());
+        return Err("Chỉ mở được thư mục ảnh hoặc thư mục lưu dataset.".to_owned());
     }
     Ok(canonical)
 }

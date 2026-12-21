@@ -944,3 +944,49 @@ fn an_old_project_file_becomes_the_folder_database() {
     let again = req("open_workspace", json!({ "path": project }));
     assert_eq!(again["data"]["project_path"], project, "{again}");
 }
+
+#[test]
+fn automatic_split_gives_every_split_images_even_from_one_short_video() {
+    let dir = TempDir::new().unwrap();
+    let proj_str = dir.path().join("one.ffproj").to_string_lossy().into_owned();
+    req("create_project", json!({ "path": proj_str, "name": "One" }));
+    req(
+        "set_project_classes",
+        json!({ "path": proj_str, "class_names": ["head"] }),
+    );
+    let images = |sources: &[&str]| -> Vec<Value> {
+        (0..12)
+            .map(|k| {
+                let path = dir.path().join(format!("{k}.png"));
+                write_distinct_png(&path, 128, 128, k + 1);
+                let source = sources[k as usize % sources.len()];
+                let mut image = make_box_image(&canon_str(&path), source, k as i64, 16.0, 64.0);
+                image["timestamp_seconds"] = json!(k as f64 * 2.0);
+                image
+            })
+            .collect()
+    };
+    let check = |images: Vec<Value>| {
+        let mut project = req("load_project", json!({ "path": proj_str }))["data"].clone();
+        project["images"] = Value::Array(images);
+        let saved = req(
+            "save_project",
+            json!({ "path": proj_str, "project": project }),
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+        req(
+            "validate_dataset",
+            json!({ "path": proj_str, "split_mode": "auto" }),
+        )["data"]
+            .clone()
+    };
+    // 24 seconds of one video: pieces of 30 seconds would put everything in Train.
+    let one = check(images(&["video"]));
+    assert_eq!(one["split_mode"], "segment");
+    assert_eq!(one["segment_seconds"], 7.5);
+    for split in ["train", "val", "test"] {
+        assert!(one["split_counts"][split].as_u64().unwrap() > 0, "{one}");
+    }
+    let many = check(images(&["a", "b", "c"]));
+    assert_eq!(many["split_mode"], "source");
+}

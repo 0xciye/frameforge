@@ -40,6 +40,10 @@ pub struct ExtractionOptions {
     /// Objects to look for; empty means any class of the model.
     #[serde(default)]
     pub ai_class_names: Vec<String>,
+    /// Smaller objects do not count, by the shorter side in pixels; models take crosshairs for
+    /// distant people.
+    #[serde(default)]
+    pub ai_min_size: u32,
     #[serde(default = "default_crop_mode")]
     pub crop_mode: String,
     #[serde(default = "default_size")]
@@ -117,6 +121,7 @@ impl Default for ExtractionOptions {
             ai_checkpoint: String::new(),
             ai_confidence: default_ai_confidence(),
             ai_class_names: Vec::new(),
+            ai_min_size: 0,
             crop_mode: default_crop_mode(),
             output_width: default_size(),
             output_height: default_size(),

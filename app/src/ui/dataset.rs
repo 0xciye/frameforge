@@ -16,6 +16,7 @@ use crate::theme::{
 };
 use crate::ui::extract::grid::shorten_middle_path;
 use crate::ui::label::filters::ImageFilter;
+use crate::ui::label::geometry::display_class_name;
 use crate::ui::widgets::{
     ButtonTone, apply_cursor, chip, empty_state, icon_button, panel_frame, panel_heading,
     styled_button,
@@ -39,7 +40,7 @@ pub struct DatasetConfig {
 impl Default for DatasetConfig {
     fn default() -> Self {
         Self {
-            split_mode: "source".to_owned(),
+            split_mode: "auto".to_owned(),
             train: 80,
             val: 10,
             test: 10,
@@ -114,6 +115,9 @@ pub struct DatasetReport {
     pub class_distribution: Vec<ClassDistItem>,
     #[serde(default)]
     pub split_counts: HashMap<String, usize>,
+    /// How `auto` was resolved.
+    #[serde(default)]
+    pub split_mode: String,
     #[serde(default)]
     pub errors: Vec<String>,
     #[serde(default)]
@@ -165,6 +169,8 @@ pub struct DatasetWorkspaceState {
 impl DatasetWorkspaceState {
     pub fn reset_for_project(&mut self, remembered_dir: Option<&str>) {
         self.output_directory = remembered_dir.unwrap_or("").to_owned();
+        // Class numbers mean something else in another folder.
+        self.config.required_class_ids.clear();
         self.report = None;
         self.validated_key.clear();
         self.pending_validate_key.clear();
@@ -212,7 +218,7 @@ pub fn show_dataset_tab(
     engine_ready: bool,
 ) -> Vec<DatasetCommand> {
     let mut commands = Vec::new();
-    let outer = ui.available_rect_before_wrap().shrink2(vec2(12.0, 10.0));
+    let outer = ui.available_rect_before_wrap();
     if outer.width() < 260.0 || outer.height() < 180.0 {
         return commands;
     }
@@ -224,7 +230,7 @@ pub fn show_dataset_tab(
             if empty_state(
                 ui,
                 icons::DATABASE,
-                "Mở thư mục ảnh để xuất dataset YOLO",
+                "Mở thư mục ảnh để xuất dataset",
                 Some("Mở thư mục"),
             ) {
                 commands.push(DatasetCommand::OpenFolder);
@@ -259,7 +265,7 @@ pub fn show_dataset_tab(
                     if styled_button(
                         ui,
                         None,
-                        "Trích từ video",
+                        "Trích ảnh từ video",
                         ButtonTone::Secondary,
                         true,
                         false,
@@ -319,7 +325,7 @@ pub fn show_dataset_tab(
     let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect));
     panel_frame().show(&mut left_ui, |ui| {
         ui.set_min_size(left_rect.size() - vec2(2.0, 2.0));
-        panel_heading(ui, "Cài đặt chia tập & lọc", None, |_| {});
+        panel_heading(ui, "Cài đặt dataset", None, |_| {});
         ScrollArea::vertical()
             .id_salt("dataset_settings_scroll")
             .auto_shrink([false, false])
@@ -333,7 +339,11 @@ pub fn show_dataset_tab(
                         ui.spacing_mut().item_spacing.y = 10.0;
 
                         // Split presets
-                        ui.label(theme::semibold_text("Chia tập", 12.5, TEXT));
+                        ui.label(theme::semibold_text(
+                            "Chia ảnh cho Train / Val / Test",
+                            12.5,
+                            TEXT,
+                        ));
                         let preset_idx = SPLIT_PRESETS.iter().position(|&(t, v, ts)| {
                             t == state.config.train
                                 && v == state.config.val
@@ -405,9 +415,11 @@ pub fn show_dataset_tab(
                             let total = state.config.ratio_total();
                             if total != 100 {
                                 ui.label(
-                                    egui::RichText::new(format!("Tổng {total}% · cần 100%"))
-                                        .size(11.0)
-                                        .color(DANGER_TEXT),
+                                    egui::RichText::new(format!(
+                                        "Tổng đang là {total}%, phải đủ 100%"
+                                    ))
+                                    .size(11.0)
+                                    .color(DANGER_TEXT),
                                 );
                             }
                         }
@@ -415,11 +427,7 @@ pub fn show_dataset_tab(
                         ui.separator();
 
                         // Negative sampling presets
-                        ui.label(theme::semibold_text(
-                            "Ảnh trống tối đa so với ảnh có box",
-                            12.5,
-                            TEXT,
-                        ));
+                        ui.label(theme::semibold_text("Ảnh trống tối đa", 12.5, TEXT));
                         let neg_idx = NEGATIVE_PRESETS
                             .iter()
                             .position(|&v| v == state.config.negative_ratio);
@@ -446,7 +454,7 @@ pub fn show_dataset_tab(
                         if is_custom_neg {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    egui::RichText::new("Tỷ lệ tối đa")
+                                    egui::RichText::new("So với số ảnh có box")
                                         .size(11.5)
                                         .color(TEXT_SECONDARY),
                                 );
@@ -466,12 +474,16 @@ pub fn show_dataset_tab(
                         // Required classes
                         if !project.class_names.is_empty() {
                             ui.separator();
-                            ui.label(theme::semibold_text("Chỉ ảnh có đủ class", 12.5, TEXT));
+                            ui.label(theme::semibold_text(
+                                "Chỉ lấy ảnh có đủ các lớp",
+                                12.5,
+                                TEXT,
+                            ));
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
                                 for (cid, name) in project.class_names.iter().enumerate() {
                                     let sel = state.config.required_class_ids.contains(&cid);
-                                    if chip(ui, name, sel).clicked() {
+                                    if chip(ui, &display_class_name(name), sel).clicked() {
                                         if sel {
                                             state.config.required_class_ids.retain(|&id| id != cid);
                                         } else {
@@ -497,20 +509,34 @@ pub fn show_dataset_tab(
                                             .size(11.5)
                                             .color(TEXT_SECONDARY),
                                     );
-                                    let mode_lbl = if state.config.split_mode == "segment" {
-                                        "Đoạn video"
-                                    } else {
-                                        "Video nguồn"
+                                    let by_segment = "Từng đoạn video";
+                                    let resolved = state.report.as_ref().map(|r| &*r.split_mode);
+                                    let mode_lbl = match (&*state.config.split_mode, resolved) {
+                                        ("segment", _) => by_segment,
+                                        ("source", _) => "Từng video",
+                                        (_, Some("segment")) => "Tự động · theo đoạn",
+                                        (_, Some(_)) => "Tự động · theo video",
+                                        (_, None) => "Tự động",
                                     };
                                     ComboBox::from_id_salt("dataset_split_mode")
-                                        .width(140.0)
+                                        .width(170.0)
                                         .selected_text(mode_lbl)
                                         .show_ui(ui, |ui| {
                                             if ui
                                                 .selectable_value(
                                                     &mut state.config.split_mode,
+                                                    "auto".to_owned(),
+                                                    "Tự động",
+                                                )
+                                                .changed()
+                                            {
+                                                state.exported = None;
+                                            }
+                                            if ui
+                                                .selectable_value(
+                                                    &mut state.config.split_mode,
                                                     "source".to_owned(),
-                                                    "Video nguồn",
+                                                    "Từng video",
                                                 )
                                                 .changed()
                                             {
@@ -520,7 +546,7 @@ pub fn show_dataset_tab(
                                                 .selectable_value(
                                                     &mut state.config.split_mode,
                                                     "segment".to_owned(),
-                                                    "Đoạn video",
+                                                    "Từng đoạn video",
                                                 )
                                                 .changed()
                                             {
@@ -528,7 +554,7 @@ pub fn show_dataset_tab(
                                             }
                                         });
                                 });
-                                if state.config.split_mode == "segment" {
+                                if state.config.split_mode != "source" {
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             egui::RichText::new("Mỗi đoạn")
@@ -549,7 +575,7 @@ pub fn show_dataset_tab(
                                 }
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        egui::RichText::new("Seed")
+                                        egui::RichText::new("Số xáo trộn")
                                             .size(11.5)
                                             .color(TEXT_SECONDARY),
                                     );
@@ -583,12 +609,12 @@ pub fn show_dataset_tab(
                 format_vi_count(ann_count)
             )
         } else if state.validating {
-            "Đang kiểm tra dataset...".to_owned()
+            "Đang tính...".to_owned()
         } else {
-            "Chưa có báo cáo".to_owned()
+            "Chưa có số liệu".to_owned()
         };
 
-        panel_heading(ui, "Tổng quan & Xuất YOLO", Some(&sub), |ui| {
+        panel_heading(ui, "Xuất dataset", Some(&sub), |ui| {
             if icon_button(
                 ui,
                 if state.validating {
@@ -633,7 +659,7 @@ pub fn show_dataset_tab(
                                 ui.painter().rect_filled(
                                     bar_rect,
                                     CornerRadius::same(4),
-                                    Color32::from_rgb(0x28, 0x2b, 0x31),
+                                    Color32::from_rgb(0x29, 0x29, 0x35),
                                 );
                                 let mut x = bar_rect.left();
                                 for (cnt, col) in
@@ -678,11 +704,11 @@ pub fn show_dataset_tab(
                             ui.separator();
 
                             // Class distribution
-                            ui.label(theme::semibold_text("Phân bố nhãn", 12.0, TEXT));
+                            ui.label(theme::semibold_text("Số box mỗi lớp", 12.0, TEXT));
                             for item in &report.class_distribution {
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        egui::RichText::new(&item.name)
+                                        egui::RichText::new(display_class_name(&item.name))
                                             .size(11.5)
                                             .color(TEXT_SECONDARY),
                                     );
@@ -723,23 +749,23 @@ pub fn show_dataset_tab(
                                 ),
                                 (
                                     pending_empty,
-                                    "ảnh trống chờ xác nhận",
+                                    "ảnh trống chờ duyệt",
                                     Some(ImageFilter::EmptyPending),
                                 ),
-                                (unlabeled, "ảnh chưa gán nhãn", Some(ImageFilter::Todo)),
+                                (unlabeled, "ảnh chưa có box", Some(ImageFilter::Todo)),
                                 (
                                     report.unreviewed_annotation_excluded_count,
-                                    "ảnh có box chưa review",
+                                    "ảnh có box chưa duyệt",
                                     Some(ImageFilter::Todo),
                                 ),
                                 (
                                     report.missing_required_excluded_count,
-                                    "ảnh thiếu class bắt buộc",
+                                    "ảnh thiếu lớp đã chọn",
                                     Some(ImageFilter::All),
                                 ),
                                 (
                                     report.negative_samples_excluded_count,
-                                    "ảnh trống vượt giới hạn",
+                                    "ảnh trống vượt mức tối đa",
                                     None,
                                 ),
                             ]
@@ -749,7 +775,7 @@ pub fn show_dataset_tab(
 
                             if !excluded_rows.is_empty() {
                                 ui.separator();
-                                ui.label(theme::semibold_text("Không xuất", 12.0, TEXT));
+                                ui.label(theme::semibold_text("Ảnh không được xuất", 12.0, TEXT));
                                 for (cnt, lbl, filter) in excluded_rows {
                                     let text = format!("{} {lbl}", format_vi_count(cnt));
                                     if let Some(f) = filter {
@@ -761,7 +787,7 @@ pub fn show_dataset_tab(
                                         let bg = if resp.hovered() {
                                             BLUE_SOFT
                                         } else {
-                                            Color32::from_rgb(0x1f, 0x22, 0x28)
+                                            Color32::from_rgb(0x20, 0x20, 0x2c)
                                         };
                                         ui.painter().rect(
                                             r,
@@ -829,7 +855,7 @@ pub fn show_dataset_tab(
 
                             if !report.warnings.is_empty() {
                                 egui::CollapsingHeader::new(theme::medium_text(
-                                    format!("{} cảnh báo", report.warnings.len()),
+                                    format!("{} lưu ý", report.warnings.len()),
                                     11.5,
                                     WARN,
                                 ))
@@ -929,7 +955,7 @@ pub fn show_dataset_tab(
                                 }
                             }
                             Frame::new()
-                                .fill(Color32::from_rgb(0x16, 0x29, 0x20))
+                                .fill(Color32::from_rgb(0x1d, 0x1d, 0x29))
                                 .stroke(Stroke::new(1.0, Color32::from_rgb(0x28, 0x62, 0x45)))
                                 .corner_radius(CornerRadius::same(6))
                                 .inner_margin(Margin::same(10))

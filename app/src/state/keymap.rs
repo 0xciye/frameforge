@@ -58,23 +58,23 @@ impl KeyAction {
     pub fn label(self) -> &'static str {
         match self {
             Self::PrevImage => "Ảnh trước",
-            Self::NextImage => "Ảnh kế tiếp",
-            Self::NextTodo => "Ảnh chưa xong kế tiếp",
-            Self::MarkReviewed => "Duyệt ảnh và sang kế tiếp",
+            Self::NextImage => "Ảnh sau",
+            Self::NextTodo => "Ảnh chưa xong tiếp theo",
+            Self::MarkReviewed => "Duyệt và sang ảnh sau",
             Self::ToolSelect => "Chọn / sửa box",
-            Self::ToolDraw => "Vẽ lớp gần nhất",
-            Self::ToggleBoxLabels => "Ẩn / hiện nhãn box",
-            Self::DeleteSelected => "Xóa box / Xóa ảnh",
+            Self::ToolDraw => "Vẽ box",
+            Self::ToggleBoxLabels => "Ẩn / hiện tên lớp",
+            Self::DeleteSelected => "Xóa box đang chọn / ảnh",
             Self::Undo => "Hoàn tác",
             Self::Redo => "Làm lại",
             Self::ZoomIn => "Phóng to",
             Self::ZoomOut => "Thu nhỏ",
-            Self::ZoomReset => "Vừa khung",
+            Self::ZoomReset => "Vừa màn hình",
             Self::PanHold => "Giữ để kéo ảnh",
             Self::OpenFolder => "Mở thư mục",
-            Self::UiScaleUp => "Phóng to giao diện",
-            Self::UiScaleDown => "Thu nhỏ giao diện",
-            Self::UiScaleReset => "Đặt lại cỡ giao diện",
+            Self::UiScaleUp => "Chữ và nút to hơn",
+            Self::UiScaleDown => "Chữ và nút nhỏ hơn",
+            Self::UiScaleReset => "Cỡ chữ mặc định",
         }
     }
 

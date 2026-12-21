@@ -54,7 +54,7 @@ impl RegisteredModel {
         if matches_project {
             format!("{} · {imgsz}", self.short_label())
         } else {
-            format!("{} · {imgsz} · class khác thư mục", self.short_label())
+            format!("{} · {imgsz} · lớp khác thư mục", self.short_label())
         }
     }
 
@@ -168,7 +168,7 @@ pub fn show_model_panel(
             if icon_button(
                 ui,
                 icons::REFRESH_CW,
-                "Làm mới danh sách model",
+                "Tải lại danh sách model",
                 !models_loading && !inference_busy && !model_import_busy,
             )
             .clicked()
@@ -186,9 +186,9 @@ pub fn show_model_panel(
             icons::UPLOAD
         }),
         if model_import_busy {
-            "Đang xác minh model..."
+            "Đang thêm model..."
         } else {
-            "Nhập model .onnx"
+            "Thêm model .onnx"
         },
         ButtonTone::Secondary,
         !model_busy,
@@ -242,7 +242,7 @@ pub fn show_model_panel(
 
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("Ngưỡng tin cậy")
+            egui::RichText::new("Tin cậy từ")
                 .size(11.5)
                 .color(TEXT_SECONDARY),
         );
@@ -254,20 +254,23 @@ pub fn show_model_panel(
     if let Some(mismatch) = selected_mismatch {
         ui.add(
             egui::Label::new(
-                egui::RichText::new(format!("Model: {}", mismatch.class_names.join(", ")))
-                    .size(11.0)
-                    .color(WARN),
+                egui::RichText::new(format!(
+                    "Lớp của model: {}",
+                    mismatch.class_names.join(", ")
+                ))
+                .size(11.0)
+                .color(WARN),
             )
             .wrap(),
         );
         let proj_str = if project_classes.is_empty() {
-            "Chưa khai báo lớp".to_owned()
+            "Chưa có lớp".to_owned()
         } else {
             project_classes.join(", ")
         };
         ui.add(
             egui::Label::new(
-                egui::RichText::new(format!("Thư mục: {proj_str}"))
+                egui::RichText::new(format!("Lớp của thư mục: {proj_str}"))
                     .size(11.0)
                     .color(TEXT_MUTED),
             )
@@ -276,7 +279,7 @@ pub fn show_model_panel(
         if project_has_labels {
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new("Lớp không khớp thư mục")
+                    egui::RichText::new("Không dùng được: lớp của model khác với thư mục")
                         .size(11.0)
                         .color(DANGER_TEXT),
                 )
@@ -311,7 +314,7 @@ pub fn show_model_panel(
                 if inference_cancelling {
                     "Đang dừng..."
                 } else {
-                    "Dừng inference"
+                    "Dừng gợi ý"
                 },
                 ButtonTone::Danger,
                 !inference_cancelling,
@@ -328,16 +331,16 @@ pub fn show_model_panel(
                     progress_bar(ui, frac);
                 }
                 let text = if inference_cancelling {
-                    "Đang dừng an toàn và lưu phần đã xử lý...".to_owned()
+                    "Đang dừng và lưu phần đã xong...".to_owned()
                 } else if prog.stage.starts_with("project_") {
                     format!(
                         "{}/{} ảnh · đã lưu {}",
                         prog.completed_images, prog.total_images, prog.saved_images
                     )
                 } else if prog.stage == "inference_started" {
-                    "Đang chạy YOLO trên GPU...".to_owned()
+                    "Đang tìm đối tượng...".to_owned()
                 } else {
-                    "Đang khởi tạo inference...".to_owned()
+                    "Đang mở model...".to_owned()
                 };
                 ui.label(egui::RichText::new(text).size(11.0).color(TEXT_SECONDARY));
             }
@@ -358,7 +361,7 @@ pub fn show_model_panel(
             let batch_label = if *resuggest_labeled {
                 format!("Gợi ý lại {} ảnh", format_vi_count(batch_count))
             } else {
-                format!("Gợi ý {} ảnh chưa xử lý", format_vi_count(batch_count))
+                format!("Gợi ý {} ảnh chưa có box", format_vi_count(batch_count))
             };
             if styled_button(
                 ui,
@@ -374,7 +377,7 @@ pub fn show_model_panel(
             }
 
             ui.visuals_mut().widgets.inactive.bg_fill = theme::INPUT_BG;
-            ui.checkbox(resuggest_labeled, "Gợi ý lại cả ảnh đã có box");
+            ui.checkbox(resuggest_labeled, "Làm lại cả ảnh đã có box");
         }
     }
 

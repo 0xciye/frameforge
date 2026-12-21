@@ -19,7 +19,9 @@ use crate::state::project::{
 };
 use crate::ui::dataset::DatasetConfig;
 use crate::ui::extract::options::ExtractionOptions;
-use crate::ui::label::filters::{ImageFilter, matches_filter};
+use crate::ui::label::filters::{
+    ImageFilter, ImageQuery, SortOrder, filter_image_indices, matches_filter,
+};
 use crate::ui::label::geometry::class_color;
 use crate::ui::label::model_panel::RegisteredModel;
 use crate::ui::label::{LabelCommand, LabelWorkspaceState};
@@ -327,17 +329,49 @@ impl Folder {
         let names = &args.words[1..];
         match args.get("filter") {
             Some(_) if !names.is_empty() => usage("Chọn ảnh hoặc --filter, không dùng cả hai."),
-            Some(filter) => {
-                let filter = self.filter(filter)?;
-                Ok(self
-                    .project
-                    .images
-                    .iter()
-                    .filter(|img| matches_filter(img, filter))
-                    .collect())
-            }
+            Some(filter) => self.filtered(filter, args),
             None if names.is_empty() => usage("Thiếu ảnh hoặc --filter."),
             None => names.iter().map(|name| self.image(name)).collect(),
+        }
+    }
+
+    /// Images of a filter, narrowed and ordered by the other options.
+    fn filtered(&self, filter: &str, args: &Args) -> CliResult<Vec<&ProjectImage>> {
+        let mut query = ImageQuery::status(self.filter(filter)?);
+        query.confidence_below = args.number("below")?;
+        query.sort = match args.get("sort") {
+            Some("uncertain") => SortOrder::LeastCertain,
+            Some("blurry") => SortOrder::LeastSharp,
+            _ => SortOrder::Folder,
+        };
+        if let Some(name) = args.get("of") {
+            query.source = Some(self.video_of_images(name)?);
+        }
+        Ok(filter_image_indices(&self.project.images, &query)
+            .into_iter()
+            .map(|i| &self.project.images[i])
+            .collect())
+    }
+
+    /// Full path of the video named by path or file name, among those images were cut from.
+    fn video_of_images(&self, name: &str) -> CliResult<String> {
+        let wanted = name.replace('/', "\\").to_lowercase();
+        let mut found: Vec<&str> = self
+            .project
+            .images
+            .iter()
+            .filter_map(|img| img.source_path.as_deref())
+            .filter(|path| {
+                let path = path.to_lowercase();
+                path == wanted || path.ends_with(&format!("\\{wanted}"))
+            })
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        match found.as_slice() {
+            [path] => Ok((*path).to_owned()),
+            [] => failed(format!("Không có ảnh nào lấy từ {name}.")),
+            _ => failed(format!("Nhiều video cùng tên {name}; hãy dùng đường dẫn.")),
         }
     }
 
@@ -440,13 +474,7 @@ fn status(folder: &Folder) -> CliResult<Value> {
 }
 
 fn images(folder: &Folder, args: &Args) -> CliResult<Value> {
-    let filter = folder.filter(args.get("filter").unwrap_or("all"))?;
-    let found: Vec<&ProjectImage> = folder
-        .project
-        .images
-        .iter()
-        .filter(|img| matches_filter(img, filter))
-        .collect();
+    let found = folder.filtered(args.get("filter").unwrap_or("all"), args)?;
     let shown = page(&found, args, 50)?;
     Ok(json!({
         "total": found.len(),
@@ -501,6 +529,9 @@ fn extraction_options(saved: &Value, args: &Args) -> CliResult<ExtractionOptions
     }
     if let Some(confidence) = args.confidence()? {
         options.ai_confidence = confidence;
+    }
+    if let Some(size) = args.number("min-size")? {
+        options.ai_min_size = size;
     }
     match args.get("classes") {
         Some("all") => options.ai_class_names.clear(),
@@ -584,7 +615,12 @@ fn extract(mut folder: Folder, args: &Args) -> CliResult<Value> {
     };
     let mut report = engine(
         "extract_frames",
-        json!({ "paths": videos, "output_dir": out, "options": options.to_json_value() }),
+        json!({
+            "paths": videos,
+            "other_sources": folder.project.video_paths(),
+            "output_dir": out,
+            "options": options.to_json_value(),
+        }),
         args,
     )?;
     // The app may have noticed the new files in the meantime.

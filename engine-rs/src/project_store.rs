@@ -31,13 +31,13 @@ fn save_inner(conn: &mut Connection, project: &Map<String, Value>) -> EngineResu
         None => SETTINGS_VERSION,
         Some(v) => {
             if v.is_boolean() {
-                return Err(EngineError::msg("Phiên bản cài đặt dự án không hợp lệ."));
+                return Err(EngineError::msg("Cài đặt của thư mục bị hỏng."));
             }
             let Some(sv) = v.as_i64() else {
-                return Err(EngineError::msg("Phiên bản cài đặt dự án không hợp lệ."));
+                return Err(EngineError::msg("Cài đặt của thư mục bị hỏng."));
             };
             if !(0..=SETTINGS_VERSION).contains(&sv) {
-                return Err(EngineError::msg("Phiên bản cài đặt dự án không hợp lệ."));
+                return Err(EngineError::msg("Cài đặt của thư mục bị hỏng."));
             }
             sv
         }
@@ -46,7 +46,7 @@ fn save_inner(conn: &mut Connection, project: &Map<String, Value>) -> EngineResu
     let settings_obj = match project.get("settings") {
         None => Map::new(),
         Some(Value::Object(m)) => m.clone(),
-        Some(_) => return Err(EngineError::msg("Cài đặt dự án không hợp lệ.")),
+        Some(_) => return Err(EngineError::msg("Cài đặt của thư mục bị hỏng.")),
     };
 
     let tx = conn.transaction()?;
@@ -313,7 +313,7 @@ fn save_inner(conn: &mut Connection, project: &Map<String, Value>) -> EngineResu
 pub fn create_project(path_value: &str, name: &str) -> EngineResult<Value> {
     let path = resolve_path(path_value)?;
     if !has_ext(&path, ".ffproj") {
-        return Err(EngineError::msg("Dự án phải có phần mở rộng .ffproj."));
+        return Err(EngineError::msg("Tệp dữ liệu phải có đuôi .ffproj."));
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -324,7 +324,7 @@ pub fn create_project(path_value: &str, name: &str) -> EngineResult<Value> {
         .open(&path)
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
-                EngineError::msg("Tệp dự án đã tồn tại; hãy chọn tên khác hoặc mở dự án đó.")
+                EngineError::msg("Tệp này đã có. Hãy chọn tên khác.")
             } else {
                 EngineError::Io(e)
             }
@@ -353,28 +353,30 @@ pub fn create_project(path_value: &str, name: &str) -> EngineResult<Value> {
 
 pub fn save_project(path_value: &str, project: &Value) -> EngineResult<Value> {
     let Some(project_obj) = project.as_object() else {
-        return Err(EngineError::msg("Dữ liệu dự án không hợp lệ."));
+        return Err(EngineError::msg(
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
+        ));
     };
     let path = resolve_path(path_value)?;
     if !has_ext(&path, ".ffproj") {
-        return Err(EngineError::msg("Dự án phải có phần mở rộng .ffproj."));
+        return Err(EngineError::msg("Tệp dữ liệu phải có đuôi .ffproj."));
     }
     let Some(parent) = path.parent() else {
-        return Err(EngineError::msg("Thư mục lưu dự án không tồn tại."));
+        return Err(EngineError::msg("Không tìm thấy thư mục."));
     };
     if !parent.is_dir() {
-        return Err(EngineError::msg("Thư mục lưu dự án không tồn tại."));
+        return Err(EngineError::msg("Không tìm thấy thư mục."));
     }
 
     let mut created = false;
     if path.exists() {
         if !path.is_file() {
-            return Err(EngineError::msg("Đường dẫn dự án không phải là tệp."));
+            return Err(EngineError::msg("Tệp dữ liệu của thư mục không đúng."));
         }
         let valid = is_frameforge_project(&path).unwrap_or(false);
         if !valid {
             return Err(EngineError::msg(
-                "Tệp đã tồn tại nhưng không phải là dự án FrameForge hợp lệ.",
+                "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
             ));
         }
     } else {
@@ -384,7 +386,7 @@ pub fn save_project(path_value: &str, project: &Value) -> EngineResult<Value> {
                 let valid = path.is_file() && is_frameforge_project(&path).unwrap_or(false);
                 if !valid {
                     return Err(EngineError::msg(
-                        "Tệp đã tồn tại nhưng không phải là dự án FrameForge hợp lệ.",
+                        "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
                     ));
                 }
             }
@@ -415,7 +417,7 @@ pub fn project_images_for_inference(
     let path = resolve_existing(path_value)?;
     if !has_ext(&path, ".ffproj") || !path.is_file() || !is_frameforge_project(&path)? {
         return Err(EngineError::msg(
-            "Hãy chọn một tệp dự án FrameForge .ffproj hợp lệ.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
     let conn = connect(&path)?;
@@ -489,25 +491,27 @@ pub fn load_project(path_value: &str) -> EngineResult<Value> {
     let path = resolve_existing(path_value)?;
     if !has_ext(&path, ".ffproj") || !path.is_file() {
         return Err(EngineError::msg(
-            "Hãy chọn một tệp dự án FrameForge .ffproj.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
     let conn = connect_readonly(&path)
-        .map_err(|e| EngineError::msg(format!("Không đọc được dự án: {e}")))?;
+        .map_err(|e| EngineError::msg(format!("Không đọc được dữ liệu của thư mục: {e}")))?;
 
     let check: String = conn
         .query_row("PRAGMA quick_check", [], |row| row.get(0))
-        .map_err(|e| EngineError::msg(format!("Không đọc được dự án: {e}")))?;
+        .map_err(|e| EngineError::msg(format!("Không đọc được dữ liệu của thư mục: {e}")))?;
     if check != "ok" {
-        return Err(EngineError::msg("Tệp dự án SQLite không hợp lệ."));
+        return Err(EngineError::msg(
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
+        ));
     }
 
     let meta: HashMap<String, String> = {
         let mut stmt = conn
             .prepare("SELECT key, value FROM project_meta")
-            .map_err(|e| EngineError::msg(format!("Không đọc được dự án: {e}")))?;
+            .map_err(|e| EngineError::msg(format!("Không đọc được dữ liệu của thư mục: {e}")))?;
         stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(|e| EngineError::msg(format!("Không đọc được dự án: {e}")))?
+            .map_err(|e| EngineError::msg(format!("Không đọc được dữ liệu của thư mục: {e}")))?
             .filter_map(Result::ok)
             .collect()
     };
@@ -518,7 +522,7 @@ pub fn load_project(path_value: &str) -> EngineResult<Value> {
         .unwrap_or(0);
     if !(1..=SCHEMA_VERSION).contains(&version) {
         return Err(EngineError::msg(
-            "Phiên bản cấu trúc dự án không được hỗ trợ.",
+            "Thư mục này được tạo bằng bản FrameForge mới hơn.",
         ));
     }
     let settings_version: i64 = meta
@@ -527,7 +531,7 @@ pub fn load_project(path_value: &str) -> EngineResult<Value> {
         .unwrap_or(0);
     if !(0..=SETTINGS_VERSION).contains(&settings_version) {
         return Err(EngineError::msg(
-            "Phiên bản cài đặt dự án không được hỗ trợ.",
+            "Thư mục này được tạo bằng bản FrameForge mới hơn.",
         ));
     }
 
@@ -536,8 +540,9 @@ pub fn load_project(path_value: &str) -> EngineResult<Value> {
         let mut stmt = conn.prepare("SELECT key, value_json FROM project_settings")?;
         for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (k, vj) = row?;
-            let val: Value = serde_json::from_str(&vj)
-                .map_err(|e| EngineError::msg(format!("Không đọc được dự án: {e}")))?;
+            let val: Value = serde_json::from_str(&vj).map_err(|e| {
+                EngineError::msg(format!("Không đọc được dữ liệu của thư mục: {e}"))
+            })?;
             settings.insert(k, val);
         }
     }
@@ -735,10 +740,9 @@ pub fn load_project(path_value: &str) -> EngineResult<Value> {
         let mut out = Vec::new();
         for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
             let s = row?;
-            out.push(
-                serde_json::from_str(&s)
-                    .map_err(|e| EngineError::msg(format!("Không đọc được dự án: {e}")))?,
-            );
+            out.push(serde_json::from_str(&s).map_err(|e| {
+                EngineError::msg(format!("Không đọc được dữ liệu của thư mục: {e}"))
+            })?);
         }
         out
     };
@@ -751,10 +755,10 @@ pub fn load_project(path_value: &str) -> EngineResult<Value> {
 
     let project_id = meta
         .get("project_id")
-        .ok_or_else(|| EngineError::msg("Không đọc được dự án: thiếu project_id"))?;
+        .ok_or_else(|| EngineError::msg("Dữ liệu của thư mục bị hỏng: thiếu project_id"))?;
     let project_name = meta
         .get("name")
-        .ok_or_else(|| EngineError::msg("Không đọc được dự án: thiếu name"))?;
+        .ok_or_else(|| EngineError::msg("Dữ liệu của thư mục bị hỏng: thiếu name"))?;
 
     let mut result = Map::new();
     result.insert("id".into(), json!(project_id));
@@ -775,7 +779,7 @@ pub fn set_project_classes(path_value: &str, class_names: &Value) -> EngineResul
     let path = resolve_existing(path_value)?;
     if !has_ext(&path, ".ffproj") || !path.is_file() || !is_frameforge_project(&path)? {
         return Err(EngineError::msg(
-            "Hãy chọn một tệp dự án FrameForge .ffproj hợp lệ.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
     let mut conn = connect(&path)?;
@@ -806,7 +810,7 @@ pub fn set_project_classes(path_value: &str, class_names: &Value) -> EngineResul
             .exists([])?;
         if has_ann || has_cand {
             return Err(EngineError::msg(
-                "Dự án đã có nhãn hoặc candidate AI. Chỉ có thể thêm lớp vào cuối danh sách.",
+                "Thư mục đã có box nên chỉ thêm được lớp mới vào cuối danh sách.",
             ));
         }
         tx.execute("DELETE FROM classes", [])?;
@@ -847,7 +851,7 @@ pub fn delete_project_class(path_value: &str, class_id: usize) -> EngineResult<V
     let path = resolve_existing(path_value)?;
     if !has_ext(&path, ".ffproj") || !path.is_file() || !is_frameforge_project(&path)? {
         return Err(EngineError::msg(
-            "Hãy chọn một tệp dự án FrameForge .ffproj hợp lệ.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
     let mut conn = connect(&path)?;
@@ -861,7 +865,7 @@ pub fn delete_project_class(path_value: &str, class_id: usize) -> EngineResult<V
             .collect::<Result<Vec<_>, _>>()?
     };
     if class_id >= previous.len() {
-        return Err(EngineError::msg("Lớp cần xóa không tồn tại trong dự án."));
+        return Err(EngineError::msg("Lớp cần xóa không còn trong thư mục."));
     }
 
     let removed_name = previous[class_id].clone();

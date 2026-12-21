@@ -17,8 +17,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align, Align2, Color32, CornerRadius, Frame, Id, Layout, Margin, Stroke, StrokeKind, Vec2,
-    ViewportBuilder, ViewportCommand,
+    Align2, Color32, CornerRadius, Frame, Id, Margin, Stroke, StrokeKind, Vec2, ViewportBuilder,
+    ViewportCommand,
 };
 use egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, wgpu};
 use serde_json::{Value, json};
@@ -36,10 +36,7 @@ use crate::state::project::{
     format_vi_count, is_inside,
 };
 use crate::textures::{ImageTextureCache, PreviewTextureLoader, ThumbnailTextureCache};
-use crate::theme::{
-    APP_BG, BLUE, DEFAULT_UI_SCALE, LINE_SOFT, MAX_UI_SCALE, MIN_UI_SCALE, OK, STATUSBAR_HEIGHT,
-    TEXT, TEXT_MUTED, TOPBAR_BG,
-};
+use crate::theme::{APP_BG, BLUE, DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, TEXT};
 use crate::ui::dataset::{
     DatasetCommand, DatasetExportResult, DatasetReport, DatasetWorkspaceState, show_dataset_tab,
 };
@@ -47,14 +44,15 @@ use crate::ui::extract::options::{ExtractionOptions, ExtractionProgress};
 use crate::ui::extract::{ExtractCommand, ExtractWorkspaceState, FilterModels, show_extract_tab};
 use crate::ui::keymap_modal::{KeymapModalState, show_keymap_modal};
 use crate::ui::label::canvas::SaveStatus;
+use crate::ui::label::filters::ImageQuery;
 use crate::ui::label::model_panel::{InferenceProgressState, RegisteredModel};
 use crate::ui::label::{LabelCommand, LabelWorkspaceState, show_label_tab};
-use crate::ui::steps::show_step_bar;
-use crate::ui::toolbar::{ActiveTab, ToolbarAction, show_toolbar};
+use crate::ui::sidebar::{ActiveTab, SidebarAction, SidebarInfo, show_sidebar};
 use crate::ui::widgets::{confirm_modal, error_banner};
 use crate::watcher::{FolderChange, FolderWatcher};
 
 /// UI preferences are written at most once per second instead of on every image switch.
+const SIDEBAR_WIDTH: f32 = 236.0;
 const PREFS_SAVE_DELAY: Duration = Duration::from_secs(1);
 const SETTINGS_SAVE_DELAY: Duration = Duration::from_millis(500);
 /// JSON files written by the app itself must not look like edits made by another tool.
@@ -431,7 +429,7 @@ impl FrameForgeApp {
             active_tab: launch.initial_tab,
             ui_scale,
             gpu_label,
-            status_text: "Đang kiểm tra engine".to_owned(),
+            status_text: "Đang khởi động".to_owned(),
             error_message: None,
             extract,
             label,
@@ -669,7 +667,7 @@ impl FrameForgeApp {
             Ok(watcher) => self.watcher = Some(watcher),
             Err(err) => {
                 self.watcher = None;
-                self.error_message = Some(format!("Không theo dõi được thư mục: {err}"));
+                self.error_message = Some(format!("Thư mục sẽ không tự cập nhật: {err}"));
             }
         }
     }
@@ -904,7 +902,7 @@ impl FrameForgeApp {
                     } else {
                         self.label.applying_classes = false;
                         self.error_message =
-                            Some("Hãy mở thư mục ảnh trước khi khai báo lớp.".to_owned());
+                            Some("Hãy mở thư mục ảnh trước khi thêm lớp.".to_owned());
                     }
                 }
                 LabelCommand::DeleteClass {
@@ -945,8 +943,8 @@ impl FrameForgeApp {
                 }
                 LabelCommand::ImportModel => {
                     if let Some(file) = rfd::FileDialog::new()
-                        .set_title("Chọn model YOLO ONNX")
-                        .add_filter("YOLO ONNX", &["onnx"])
+                        .set_title("Chọn model .onnx")
+                        .add_filter("Model .onnx", &["onnx"])
                         .pick_file()
                     {
                         if let Err(err) = validate_extension(&file, "onnx") {
@@ -1069,7 +1067,7 @@ impl FrameForgeApp {
         if input_paths.is_empty() {
             return;
         }
-        self.status_text = "Đang kiểm tra nguồn media".to_owned();
+        self.status_text = "Đang thêm video và ảnh".to_owned();
         let id = self
             .backend
             .run_short("inspect_sources", json!({ "paths": input_paths }));
@@ -1093,7 +1091,7 @@ impl FrameForgeApp {
         if added_count > 0 {
             self.bump_project_revision();
             self.schedule_settings_save();
-            self.status_text = format!("Đã thêm {} nguồn media", format_vi_count(added_count));
+            self.status_text = format!("Đã thêm {} video và ảnh", format_vi_count(added_count));
         }
     }
 
@@ -1107,11 +1105,12 @@ impl FrameForgeApp {
         self.extract.extracting = true;
         self.extract.progress = Some(ExtractionProgress::default());
         self.error_message = None;
-        self.status_text = "Đang trích xuất frame".to_owned();
+        self.status_text = "Đang trích ảnh".to_owned();
         let job_id = self.backend.run_worker(
             "extract_frames",
             json!({
                 "paths": source_paths,
+                "other_sources": self.project.video_paths(),
                 "output_dir": output_dir,
                 "options": options.to_json_value(),
             }),
@@ -1150,7 +1149,7 @@ impl FrameForgeApp {
                 }
                 DatasetCommand::PickOutputDir => {
                     if let Some(dir) = rfd::FileDialog::new()
-                        .set_title("Chọn thư mục lưu dataset YOLO")
+                        .set_title("Chọn thư mục lưu dataset")
                         .pick_folder()
                     {
                         let s = dir.to_string_lossy().into_owned();
@@ -1171,7 +1170,7 @@ impl FrameForgeApp {
                         Some(d) => d,
                         None => {
                             let Some(dir) = rfd::FileDialog::new()
-                                .set_title("Chọn thư mục lưu dataset YOLO")
+                                .set_title("Chọn thư mục lưu dataset")
                                 .pick_folder()
                             else {
                                 continue;
@@ -1193,7 +1192,7 @@ impl FrameForgeApp {
                     self.dataset.exporting = true;
                     self.dataset.exported = None;
                     self.dataset.error = None;
-                    self.status_text = "Đang xuất dataset YOLO".to_owned();
+                    self.status_text = "Đang xuất dataset".to_owned();
                     let id = self.backend.run_short("export_yolo_dataset", args);
                     self.pending_jobs.insert(id, PendingJob::ExportDataset);
                 }
@@ -1204,8 +1203,7 @@ impl FrameForgeApp {
                     }
                 }
                 DatasetCommand::JumpToLabelFilter(filter) => {
-                    self.label.image_filter = filter;
-                    self.label.search_query.clear();
+                    self.label.query = ImageQuery::status(filter);
                     self.active_tab = ActiveTab::Label;
                 }
                 DatasetCommand::OpenFolder => self.request_open_folder(None),
@@ -1241,7 +1239,7 @@ impl FrameForgeApp {
                 }
                 ExtractCommand::AddMediaFolder => {
                     if let Some(folders) = rfd::FileDialog::new()
-                        .set_title("Chọn thư mục media")
+                        .set_title("Chọn thư mục video hoặc ảnh")
                         .pick_folders()
                     {
                         let paths: Vec<String> = folders
@@ -1266,7 +1264,7 @@ impl FrameForgeApp {
                 }
                 ExtractCommand::ChooseOutputDir => {
                     if let Some(dir) = rfd::FileDialog::new()
-                        .set_title("Chọn thư mục lưu frame")
+                        .set_title("Chọn thư mục lưu ảnh")
                         .pick_folder()
                     {
                         self.extract.output_directory = dir.to_string_lossy().into_owned();
@@ -1287,7 +1285,7 @@ impl FrameForgeApp {
                         Some(d) if !d.trim().is_empty() => d,
                         _ => {
                             let Some(picked) = rfd::FileDialog::new()
-                                .set_title("Chọn thư mục lưu frame")
+                                .set_title("Chọn thư mục lưu ảnh")
                                 .pick_folder()
                             else {
                                 continue;
@@ -1308,7 +1306,7 @@ impl FrameForgeApp {
                 ExtractCommand::CancelExtraction => {
                     if let Some(job_id) = self.active_extract_job {
                         let _ = self.backend.cancel_worker(job_id);
-                        self.status_text = "Đang dừng trích xuất...".to_owned();
+                        self.status_text = "Đang dừng...".to_owned();
                     }
                 }
                 ExtractCommand::OptionsChanged(opts) => {
@@ -1316,8 +1314,7 @@ impl FrameForgeApp {
                     self.schedule_settings_save();
                 }
                 ExtractCommand::OpenImageInLabel(path) => {
-                    self.label.image_filter = crate::ui::label::filters::ImageFilter::All;
-                    self.label.search_query.clear();
+                    self.label.query = ImageQuery::default();
                     self.label.active_path = path.clone();
                     self.label.selected_annotation_id = None;
                     self.active_tab = ActiveTab::Label;
@@ -1355,7 +1352,7 @@ impl FrameForgeApp {
                     painter.text(
                         inset.center(),
                         Align2::CENTER_CENTER,
-                        "Thả thư mục ảnh để mở hoặc video để trích",
+                        "Thả thư mục ảnh hoặc video vào đây",
                         egui::FontId::new(16.0, theme::font_semibold()),
                         TEXT,
                     );
@@ -1479,8 +1476,9 @@ impl FrameForgeApp {
                                 }
                             }
                             Ok(_) => {
-                                self.engine_status =
-                                    EngineStatus::Error("Phản hồi health không hợp lệ.".to_owned());
+                                self.engine_status = EngineStatus::Error(
+                                    "Không khởi động được. Hãy mở lại app.".to_owned(),
+                                );
                             }
                             Err(err) => {
                                 self.engine_status = EngineStatus::Error(err.clone());
@@ -1812,7 +1810,7 @@ impl FrameForgeApp {
                         if let Some(mid) = select_model_id {
                             self.label.selected_model_id = mid;
                             self.label.inference_message = Some(format!(
-                                "Dùng class của model: {}",
+                                "Đã dùng lớp của model: {}",
                                 self.project.class_names.join(", ")
                             ));
                         }
@@ -1929,7 +1927,7 @@ impl FrameForgeApp {
 
                         if class_names == self.project.class_names {
                             self.label.inference_message =
-                                Some(format!("Đã nhập {model_label} · sẵn sàng gợi ý box"));
+                                Some(format!("Đã thêm model {model_label}"));
                         } else if !self.project.has_any_labels_or_candidates()
                             && self.workspace.is_some()
                         {
@@ -1940,8 +1938,9 @@ impl FrameForgeApp {
                                 project_classes: self.project.class_names.clone(),
                             });
                         } else {
-                            self.label.inference_message =
-                                Some(format!("Đã nhập {model_label} · lớp không khớp dự án"));
+                            self.label.inference_message = Some(format!(
+                                "Đã thêm model {model_label} · lớp khác với thư mục"
+                            ));
                         }
                     }
                     Err(err) => {
@@ -1972,7 +1971,7 @@ impl FrameForgeApp {
                             self.label.inference_busy = false;
                             self.label.inference_cancelling = false;
                             self.label.inference_message =
-                                Some("Đã dừng inference; không lưu gợi ý.".to_owned());
+                                Some("Đã dừng, không có gợi ý nào được lưu.".to_owned());
                             return;
                         }
                         let first = data
@@ -2041,15 +2040,15 @@ impl FrameForgeApp {
                         let has_neg = data.get("negative_candidate").is_some_and(|v| !v.is_null());
                         if skipped_large > 0 && ann_count == 0 {
                             self.label.inference_message =
-                                Some(format!("Bỏ qua {skipped_large} box chạm biên crop."));
+                                Some(format!("Đã bỏ {skipped_large} box chạm mép ảnh."));
                         } else {
                             let base = if has_neg {
-                                "Không phát hiện box.".to_owned()
+                                "AI không thấy đối tượng nào.".to_owned()
                             } else {
-                                format!("{ann_count} gợi ý.")
+                                format!("Có {ann_count} gợi ý.")
                             };
                             self.label.inference_message = Some(if skipped_large > 0 {
-                                format!("{base} Bỏ qua {skipped_large} box chạm biên crop.")
+                                format!("{base} Đã bỏ {skipped_large} box chạm mép ảnh.")
                             } else {
                                 base
                             });
@@ -2091,7 +2090,7 @@ impl FrameForgeApp {
                             "Xong"
                         };
                         self.label.inference_message = Some(format!(
-                            "{prefix}: {processed} ảnh · {with_det} có box · {neg} không phát hiện"
+                            "{prefix}: {processed} ảnh · {with_det} có box · {neg} ảnh trống"
                         ));
                         self.reload_workspace();
                     }
@@ -2108,9 +2107,9 @@ impl FrameForgeApp {
                 match result {
                     Ok(data) => {
                         self.label.inference_message = Some(if action == "confirmed_negative" {
-                            "Đã xác nhận ảnh trống.".to_owned()
+                            "Đã duyệt là ảnh trống.".to_owned()
                         } else {
-                            "Đã loại candidate âm tính.".to_owned()
+                            "Đã đánh dấu ảnh có đối tượng.".to_owned()
                         });
                         if self.project_path() == Some(project_path.as_str())
                             && !self.apply_candidate_review(&data)
@@ -2144,15 +2143,15 @@ impl FrameForgeApp {
                     if sources.is_empty() {
                         self.error_message =
                             Some(first_err.unwrap_or_else(|| {
-                                "Không tìm thấy video hoặc ảnh hợp lệ.".to_owned()
+                                "Không có video hoặc ảnh nào đọc được.".to_owned()
                             }));
-                        self.status_text = "Không có nguồn hợp lệ".to_owned();
+                        self.status_text = "Không thêm được tệp nào".to_owned();
                     } else {
                         self.add_media_sources(sources);
                         if unsupported > 0 || first_err.is_some() {
                             let mut parts = Vec::new();
                             if unsupported > 0 {
-                                parts.push(format!("{unsupported} tệp không hỗ trợ đã bỏ qua."));
+                                parts.push(format!("Đã bỏ {unsupported} tệp không đọc được."));
                             }
                             if let Some(msg) = first_err {
                                 parts.push(msg);
@@ -2163,7 +2162,7 @@ impl FrameForgeApp {
                 }
                 Err(err) => {
                     self.error_message = Some(err);
-                    self.status_text = "Kiểm tra nguồn thất bại".to_owned();
+                    self.status_text = "Không thêm được tệp".to_owned();
                 }
             },
             PendingJob::ExtractFrames => {
@@ -2199,13 +2198,13 @@ impl FrameForgeApp {
                             .unwrap_or(0) as usize;
                         let stopped = data.get("cancelled").and_then(Value::as_bool) == Some(true);
                         self.status_text = if stopped {
-                            format!("Đã dừng trích xuất, giữ {} ảnh", format_vi_count(exported))
+                            format!("Đã dừng, giữ {} ảnh", format_vi_count(exported))
                         } else {
-                            format!("Đã trích xuất {} ảnh", format_vi_count(exported))
+                            format!("Đã trích {} ảnh", format_vi_count(exported))
                         };
                         if overwritten_labeled > 0 {
                             self.error_message = Some(format!(
-                                "{overwritten_labeled} ảnh bị ghi đè đã được xóa nhãn và gợi ý AI cũ."
+                                "{overwritten_labeled} ảnh bị ghi đè, nhãn cũ của chúng đã xóa."
                             ));
                         } else if let Some(first_err) = data
                             .get("errors")
@@ -2219,10 +2218,10 @@ impl FrameForgeApp {
                     }
                     Err(err) => {
                         if err == WORKER_CANCELLED {
-                            self.status_text = "Đã dừng trích xuất".to_owned();
+                            self.status_text = "Đã dừng trích ảnh".to_owned();
                         } else {
                             self.error_message = Some(err);
-                            self.status_text = "Trích xuất thất bại".to_owned();
+                            self.status_text = "Không trích được ảnh".to_owned();
                         }
                     }
                 }
@@ -2251,16 +2250,14 @@ impl FrameForgeApp {
                     serde_json::from_value::<DatasetExportResult>(v).map_err(|e| e.to_string())
                 }) {
                     Ok(exp) => {
-                        self.status_text = format!(
-                            "Đã xuất dataset YOLO · {} ảnh",
-                            format_vi_count(exp.image_count)
-                        );
+                        self.status_text =
+                            format!("Đã xuất dataset · {} ảnh", format_vi_count(exp.image_count));
                         self.dataset.exported = Some(exp);
                         self.dataset.error = None;
                     }
                     Err(err) => {
                         self.dataset.error = Some(err);
-                        self.status_text = "Xuất dataset thất bại".to_owned();
+                        self.status_text = "Không xuất được dataset".to_owned();
                     }
                 }
             }
@@ -2278,7 +2275,7 @@ impl FrameForgeApp {
                     ctx,
                     &mut open,
                     "Mở thư mục khác",
-                    "Tác vụ đang chạy sẽ bị hủy.",
+                    "Việc đang chạy sẽ dừng lại.",
                     "Mở thư mục",
                     "Hủy",
                     true,
@@ -2296,7 +2293,7 @@ impl FrameForgeApp {
                     ctx,
                     &mut open,
                     "Thoát FrameForge",
-                    "Tác vụ đang chạy sẽ bị hủy.",
+                    "Việc đang chạy sẽ dừng lại.",
                     "Thoát",
                     "Ở lại",
                     true,
@@ -2318,18 +2315,9 @@ impl FrameForgeApp {
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or(&image_path);
-                let body = format!(
-                    "Chuyển \"{name}\" ({box_count} box) và tệp JSON cạnh nó vào Thùng rác hệ thống?"
-                );
-                match confirm_modal(
-                    ctx,
-                    &mut open,
-                    "Xóa ảnh vào Thùng rác",
-                    &body,
-                    "Chuyển vào Thùng rác",
-                    "Hủy",
-                    true,
-                ) {
+                let body = format!("Chuyển \"{name}\" và {box_count} box của ảnh vào Thùng rác?");
+                match confirm_modal(ctx, &mut open, "Xóa ảnh", &body, "Xóa ảnh", "Hủy", true)
+                {
                     Some(true) => self.delete_image(image_path, next_path),
                     Some(false) => {}
                     None => {
@@ -2346,19 +2334,19 @@ impl FrameForgeApp {
                 empty_count,
             } => {
                 let mut body = format!(
-                    "Đánh dấu Đã review cho {} ảnh trong danh sách đang lọc?",
+                    "Duyệt {} ảnh đang hiện trong danh sách? Mọi gợi ý AI của các ảnh này được chấp nhận.",
                     format_vi_count(image_paths.len())
                 );
                 if empty_count > 0 {
                     body.push_str(&format!(
-                        "\n{} ảnh không có nhãn sẽ thành ảnh trống.",
+                        "\n{} ảnh không có box sẽ được tính là ảnh trống.",
                         format_vi_count(empty_count)
                     ));
                 }
                 match confirm_modal(
                     ctx,
                     &mut open,
-                    "Duyệt hàng loạt",
+                    "Duyệt nhiều ảnh",
                     &body,
                     "Duyệt tất cả",
                     "Hủy",
@@ -2389,7 +2377,7 @@ impl FrameForgeApp {
             }
             ActiveModal::DeleteModel { run_id, label } => {
                 let body = format!(
-                    "Xóa model \"{label}\" khỏi FrameForge? Tệp .onnx gốc và các box đã gán vẫn được giữ nguyên."
+                    "Xóa model \"{label}\" khỏi FrameForge? Tệp .onnx gốc và các box đã có vẫn còn."
                 );
                 match confirm_modal(ctx, &mut open, "Xóa model", &body, "Xóa model", "Hủy", true)
                 {
@@ -2412,12 +2400,12 @@ impl FrameForgeApp {
                 project_classes,
             } => {
                 let proj_str = if project_classes.is_empty() {
-                    "Chưa khai báo lớp".to_owned()
+                    "Chưa có lớp".to_owned()
                 } else {
                     project_classes.join(", ")
                 };
                 let body = format!(
-                    "Model {model_label} dùng lớp: {}.\nDự án đang dùng: {proj_str}.\n\nĐổi lớp dự án theo model?",
+                    "Lớp của model {model_label}: {}.\nLớp của thư mục: {proj_str}.\n\nĐổi lớp của thư mục theo model?",
                     model_classes.join(", ")
                 );
                 match confirm_modal(
@@ -2449,8 +2437,9 @@ impl FrameForgeApp {
                         }
                     }
                     Some(false) => {
-                        self.label.inference_message =
-                            Some(format!("Đã nhập {model_label} · lớp không khớp dự án"));
+                        self.label.inference_message = Some(format!(
+                            "Đã thêm model {model_label} · lớp khác với thư mục"
+                        ));
                     }
                     None => {
                         self.active_modal = Some(ActiveModal::AdoptModelClasses {
@@ -2470,12 +2459,12 @@ impl FrameForgeApp {
                 human_boxes,
             } => {
                 let body = format!(
-                    "Gợi ý AI sẽ ghi đè {human_boxes} box bạn đã vẽ hoặc duyệt trên ảnh này."
+                    "Gợi ý AI sẽ thay {human_boxes} box bạn đã vẽ hoặc duyệt trên ảnh này."
                 );
                 match confirm_modal(
                     ctx,
                     &mut open,
-                    "Ghi đè box của ảnh",
+                    "Thay box của ảnh",
                     &body,
                     "Ghi đè",
                     "Hủy",
@@ -2507,7 +2496,7 @@ impl FrameForgeApp {
                 count,
             } => {
                 let body = format!(
-                    "Gợi ý lại {} ảnh sẽ xóa mọi box hiện có của các ảnh đó.",
+                    "Mọi box hiện có của {} ảnh sẽ bị xóa và thay bằng gợi ý mới.",
                     format_vi_count(count)
                 );
                 match confirm_modal(
@@ -2539,11 +2528,11 @@ impl FrameForgeApp {
             } => {
                 let body = if box_count > 0 {
                     format!(
-                        "Xóa lớp \"{class_name}\" khỏi thư mục? Toàn bộ {} box thuộc lớp này sẽ bị xóa và mã lớp phía sau sẽ tự dồn lại.",
+                        "Xóa lớp \"{class_name}\" và {} box của lớp này? Số thứ tự các lớp phía sau sẽ giảm đi 1.",
                         format_vi_count(box_count)
                     )
                 } else {
-                    format!("Xóa lớp \"{class_name}\" khỏi thư mục?")
+                    format!("Xóa lớp \"{class_name}\"?")
                 };
                 match confirm_modal(ctx, &mut open, "Xóa lớp", &body, "Xóa lớp", "Hủy", true)
                 {
@@ -2575,14 +2564,15 @@ impl FrameForgeApp {
                 output_dir,
                 options,
             } => {
-                let body =
-                    format!("Các tệp ảnh trùng tên trong thư mục sau sẽ bị ghi đè:\n{output_dir}");
+                let body = format!(
+                    "Ảnh trùng tên trong thư mục này sẽ bị thay, nhãn cũ của chúng bị xóa:\n{output_dir}"
+                );
                 match confirm_modal(
                     ctx,
                     &mut open,
-                    "Xác nhận ghi đè",
+                    "Ghi đè ảnh cũ",
                     &body,
-                    "Ghi đè tệp trùng",
+                    "Ghi đè",
                     "Hủy",
                     true,
                 ) {
@@ -2874,44 +2864,6 @@ impl eframe::App for FrameForgeApp {
         let total_images = self.project.images.len();
         let (todo_images, reviewed_images) = self.todo_and_reviewed_counts();
 
-        egui::Panel::top("topbar_and_steps")
-            .frame(Frame::new().fill(TOPBAR_BG))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                if let Some(action) = show_toolbar(
-                    ui,
-                    self.folder(),
-                    &self.prefs.recent_folders,
-                    &self.engine_status,
-                ) {
-                    match action {
-                        ToolbarAction::OpenFolder => self.request_open_folder(None),
-                        ToolbarAction::OpenRecent(p) => self.request_open_folder(Some(p)),
-                        ToolbarAction::AutoLabel => {
-                            self.active_tab = ActiveTab::Label;
-                        }
-                        ToolbarAction::ExportDataset => {
-                            self.active_tab = ActiveTab::Dataset;
-                        }
-                        ToolbarAction::OpenKeymap => {
-                            self.keymap_modal.toggle();
-                        }
-                    }
-                }
-                show_step_bar(
-                    ui,
-                    &mut self.active_tab,
-                    total_images,
-                    todo_images,
-                    reviewed_images,
-                );
-                if let Some(err) = self.error_message.clone()
-                    && error_banner(ui, &err)
-                {
-                    self.error_message = None;
-                }
-            });
-
         let show_saved_badge = self
             .saved_notice_until
             .is_some_and(|until| Instant::now() < until);
@@ -2923,46 +2875,7 @@ impl eframe::App for FrameForgeApp {
                 self.saved_notice_until = None;
             }
         }
-
-        egui::Panel::bottom("statusbar")
-            .exact_size(STATUSBAR_HEIGHT)
-            .frame(
-                Frame::new()
-                    .fill(TOPBAR_BG)
-                    .inner_margin(Margin::symmetric(13, 0)),
-            )
-            .show(ui, |ui| {
-                let rect = ui.max_rect();
-                ui.painter().line_segment(
-                    [rect.left_top(), rect.right_top()],
-                    Stroke::new(1.0, LINE_SOFT),
-                );
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let status_color = if show_saved_badge { OK } else { TEXT_MUTED };
-                    ui.label(
-                        egui::RichText::new(&self.status_text)
-                            .size(11.0)
-                            .color(status_color),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{}%",
-                                (self.ui_scale * 100.0).round() as u32
-                            ))
-                            .size(11.0)
-                            .color(TEXT_MUTED),
-                        );
-                        ui.label(egui::RichText::new("·").size(11.0).color(TEXT_MUTED));
-                        ui.label(
-                            egui::RichText::new(&self.gpu_label)
-                                .size(11.0)
-                                .color(TEXT_MUTED),
-                        );
-                    });
-                });
-            });
+        let _ = (total_images, &self.gpu_label);
 
         let mut extract_commands = Vec::new();
         let mut label_commands = Vec::new();
@@ -2970,50 +2883,94 @@ impl eframe::App for FrameForgeApp {
         let workspace = self.workspace.clone();
         let engine_ready = matches!(self.engine_status, EngineStatus::Ready { .. });
         let modal_open = self.active_modal.is_some() || self.keymap_modal.open;
+        let mut sidebar_action = None;
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(APP_BG))
-            .show(ui, |ui| match self.active_tab {
-                ActiveTab::Extract => {
-                    extract_commands = show_extract_tab(
-                        ui,
-                        &mut self.extract,
-                        &self.project,
-                        workspace.as_ref().map(|w| w.folder.as_str()),
-                        engine_ready,
-                        &FilterModels {
-                            models: &self.label.models,
-                            importing: self.label.model_import_busy,
-                            error: self.label.model_error.as_deref(),
-                        },
-                        &mut self.preview_loader,
-                        &mut self.thumbs,
-                        modal_open,
-                    );
+            .frame(Frame::new().fill(APP_BG).inner_margin(Margin::same(8)))
+            .show(ui, |ui| {
+                let full = ui.available_rect_before_wrap();
+                let side =
+                    egui::Rect::from_min_size(full.min, egui::vec2(SIDEBAR_WIDTH, full.height()));
+                let mut side_ui = ui.new_child(egui::UiBuilder::new().max_rect(side));
+                let info = SidebarInfo {
+                    folder: workspace.as_ref().map(|w| w.folder.as_str()),
+                    recent_folders: &self.prefs.recent_folders,
+                    engine_status: &self.engine_status,
+                    status_text: &self.status_text,
+                    status_ok: show_saved_badge,
+                    project_revision: self.project_revision,
+                    image_set_revision: self.image_set_revision,
+                    todo: todo_images,
+                    reviewed: reviewed_images,
+                };
+                sidebar_action = show_sidebar(
+                    &mut side_ui,
+                    &info,
+                    &mut self.active_tab,
+                    &self.project,
+                    &mut self.label,
+                    &mut self.extract,
+                    &mut extract_commands,
+                );
+                let mut main_rect = full;
+                main_rect.min.x = side.right() + 8.0;
+                let mut main_ui = ui.new_child(egui::UiBuilder::new().max_rect(main_rect));
+                let ui = &mut main_ui;
+                if let Some(err) = self.error_message.clone()
+                    && error_banner(ui, &err)
+                {
+                    self.error_message = None;
                 }
-                ActiveTab::Label => {
-                    label_commands = show_label_tab(
-                        ui,
-                        &mut self.label,
-                        &self.project,
-                        self.project_revision,
-                        self.image_set_revision,
-                        workspace.is_some(),
-                        &mut self.textures,
-                        &self.prefs.keymap,
-                        modal_open,
-                    );
-                }
-                ActiveTab::Dataset => {
-                    dataset_commands = show_dataset_tab(
-                        ui,
-                        &mut self.dataset,
-                        &self.project,
-                        workspace.as_ref().map(|w| w.project_path.as_str()),
-                        self.project_revision,
-                        engine_ready,
-                    );
+                match self.active_tab {
+                    ActiveTab::Extract => {
+                        extract_commands = show_extract_tab(
+                            ui,
+                            &mut self.extract,
+                            &self.project,
+                            workspace.as_ref().map(|w| w.folder.as_str()),
+                            engine_ready,
+                            &FilterModels {
+                                models: &self.label.models,
+                                importing: self.label.model_import_busy,
+                                error: self.label.model_error.as_deref(),
+                            },
+                            &mut self.preview_loader,
+                            &mut self.thumbs,
+                            modal_open,
+                        );
+                    }
+                    ActiveTab::Label => {
+                        label_commands = show_label_tab(
+                            ui,
+                            &mut self.label,
+                            &self.project,
+                            self.project_revision,
+                            self.image_set_revision,
+                            workspace.is_some(),
+                            &mut self.textures,
+                            &mut self.thumbs,
+                            &self.prefs.keymap,
+                            modal_open,
+                        );
+                    }
+                    ActiveTab::Dataset => {
+                        dataset_commands = show_dataset_tab(
+                            ui,
+                            &mut self.dataset,
+                            &self.project,
+                            workspace.as_ref().map(|w| w.project_path.as_str()),
+                            self.project_revision,
+                            engine_ready,
+                        );
+                    }
                 }
             });
+        if let Some(action) = sidebar_action {
+            match action {
+                SidebarAction::Folder => self.request_open_folder(None),
+                SidebarAction::Recent(p) => self.request_open_folder(Some(p)),
+                SidebarAction::Keymap => self.keymap_modal.toggle(),
+            }
+        }
 
         if !extract_commands.is_empty() {
             self.handle_extract_commands(extract_commands);
@@ -3042,8 +2999,14 @@ fn bulk_review_summary(data: &Value) -> String {
     )];
     for (key, label) in [
         ("reviewed_empty_count", "ảnh trống"),
-        ("skipped_not_empty_count", "ảnh giữ lại vì có thể còn vật"),
-        ("skipped_changed_count", "ảnh đã đổi hoặc mất"),
+        (
+            "skipped_not_empty_count",
+            "ảnh chưa duyệt vì có thể còn đối tượng",
+        ),
+        (
+            "skipped_changed_count",
+            "ảnh chưa duyệt vì tệp đã đổi hoặc mất",
+        ),
     ] {
         let n = count(key);
         if n > 0 {
@@ -3097,9 +3060,9 @@ fn build_wgpu_config() -> WgpuConfiguration {
                 })
                 .or_else(|| compatible.first())
                 .copied();
-            chosen
-                .cloned()
-                .ok_or_else(|| "Không tìm thấy GPU hỗ trợ DirectX 12 hoặc Vulkan.".to_owned())
+            chosen.cloned().ok_or_else(|| {
+                "Không tìm thấy card đồ họa hỗ trợ DirectX 12 hoặc Vulkan.".to_owned()
+            })
         }));
     }
     cfg
@@ -3146,9 +3109,9 @@ fn main() {
     if let Err(err) = result {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("FrameForge: Lỗi khởi tạo đồ họa GPU")
+            .set_title("FrameForge không mở được")
             .set_description(format!(
-                "Không thể tạo thiết bị đồ họa DirectX 12 hoặc Vulkan để mở FrameForge.\n\nChi tiết: {err}"
+                "Card đồ họa không chạy được DirectX 12 hoặc Vulkan. Hãy cập nhật driver rồi mở lại.\n\nChi tiết: {err}"
             ))
             .set_buttons(rfd::MessageButtons::Ok)
             .show();

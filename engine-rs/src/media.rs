@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -101,12 +101,12 @@ pub fn decode_rgb_with_fingerprint(path: &Path) -> EngineResult<(u32, u32, Vec<u
         fast
     } else {
         image::load_from_memory(&bytes)
-            .map_err(|e| EngineError::msg(format!("Không giải mã được ảnh: {e}")))?
+            .map_err(|e| EngineError::msg(format!("Ảnh bị hỏng: {e}")))?
             .to_rgb8()
     };
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 {
-        return Err(EngineError::msg("Kích thước ảnh không hợp lệ."));
+        return Err(EngineError::msg("Kích thước ảnh không đúng."));
     }
     Ok((w, h, img.into_raw(), fingerprint))
 }
@@ -240,7 +240,7 @@ fn candidate_paths(selected: &[String]) -> (Vec<PathBuf>, usize) {
 pub fn probe_media(path_value: &str) -> EngineResult<Value> {
     let path = resolve_existing(path_value)?;
     if !path.is_file() {
-        return Err(EngineError::msg("Nguồn media không phải là tệp."));
+        return Err(EngineError::msg("Đây không phải là tệp video hoặc ảnh."));
     }
     let size_bytes = fs::metadata(&path)?.len();
     let name = path
@@ -249,9 +249,8 @@ pub fn probe_media(path_value: &str) -> EngineResult<Value> {
         .unwrap_or_default();
 
     if is_image_ext(&path) {
-        let img = read_rgb_image(&path).ok_or_else(|| {
-            EngineError::msg("Không đọc được ảnh hoặc định dạng ảnh không hợp lệ.")
-        })?;
+        let img = read_rgb_image(&path)
+            .ok_or_else(|| EngineError::msg("Ảnh bị hỏng hoặc không dùng được."))?;
         let (w, h) = img.dimensions();
         return Ok(json!({
             "path": path.to_string_lossy(),
@@ -271,16 +270,16 @@ pub fn probe_media(path_value: &str) -> EngineResult<Value> {
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| format!(".{e}"))
-            .unwrap_or_else(|| "không có phần mở rộng".to_string());
+            .unwrap_or_else(|| "không có đuôi tệp".to_string());
         return Err(EngineError::msg(format!(
-            "Định dạng không được hỗ trợ: {ext}"
+            "Loại tệp này không dùng được: {ext}"
         )));
     }
 
     let mut reader = VideoReader::open(&path)?;
     // One decoded sample proves the stream is readable; its pixels are not needed.
     let Some((_, w, h, _)) = reader.read_next_sample()? else {
-        return Err(EngineError::msg("Video không có frame đọc được."));
+        return Err(EngineError::msg("Không đọc được hình nào trong video."));
     };
     let meta = reader.metadata();
     require_uhd(w, h)?;
@@ -318,7 +317,7 @@ pub fn inspect_sources(selected_paths: &[String]) -> Value {
 
 fn read_frame(path: &Path, frame_index: u64) -> EngineResult<RgbImage> {
     if is_image_ext(path) {
-        return read_rgb_image(path).ok_or_else(|| EngineError::msg("Không đọc được ảnh nguồn."));
+        return read_rgb_image(path).ok_or_else(|| EngineError::msg("Không đọc được ảnh."));
     }
     read_video_frame(path, frame_index)
 }
@@ -472,14 +471,14 @@ fn padding_rgb(options: &Map<String, Value>) -> EngineResult<Rgb<u8>> {
         .and_then(Value::as_str)
         .unwrap_or("#000000");
     if val.len() != 7 || !val.starts_with('#') {
-        return Err(EngineError::msg("Màu viền phải có định dạng #RRGGBB."));
+        return Err(EngineError::msg("Màu viền phải có dạng #RRGGBB."));
     }
     let r = u8::from_str_radix(&val[1..3], 16)
-        .map_err(|_| EngineError::msg("Màu viền phải có định dạng #RRGGBB."))?;
+        .map_err(|_| EngineError::msg("Màu viền phải có dạng #RRGGBB."))?;
     let g = u8::from_str_radix(&val[3..5], 16)
-        .map_err(|_| EngineError::msg("Màu viền phải có định dạng #RRGGBB."))?;
+        .map_err(|_| EngineError::msg("Màu viền phải có dạng #RRGGBB."))?;
     let b = u8::from_str_radix(&val[5..7], 16)
-        .map_err(|_| EngineError::msg("Màu viền phải có định dạng #RRGGBB."))?;
+        .map_err(|_| EngineError::msg("Màu viền phải có dạng #RRGGBB."))?;
     Ok(Rgb([r, g, b]))
 }
 
@@ -607,21 +606,19 @@ impl CropPlan {
             .and_then(Value::as_str)
             .unwrap_or("letterbox");
         if !matches!(mode, "center" | "letterbox" | "grid") {
-            return Err(EngineError::msg("Chế độ crop chưa khả dụng."));
+            return Err(EngineError::msg("Cách cắt ảnh này không có."));
         }
         let min_size = if mode == "center" { 1 } else { 16 };
         if !(min_size..=UHD_WIDTH as i64).contains(&width)
             || !(min_size..=UHD_HEIGHT as i64).contains(&height)
         {
-            return Err(EngineError::msg(
-                "Kích thước ảnh đầu ra tối đa là 3840 × 2160 px (4K UHD).",
-            ));
+            return Err(EngineError::msg("Ảnh lớn nhất là 3840 × 2160 px (4K)."));
         }
         let overlap = |key: &str| options.get(key).and_then(Value::as_f64).unwrap_or(0.2);
         let overlap = (overlap("overlap_x"), overlap("overlap_y"));
         if mode == "grid" && !((0.0..1.0).contains(&overlap.0) && (0.0..1.0).contains(&overlap.1)) {
             return Err(EngineError::msg(
-                "Overlap phải nằm trong khoảng từ 0 đến dưới 1.",
+                "Độ chồng giữa các ô phải từ 0% đến dưới 100%.",
             ));
         }
         Ok(Self {
@@ -639,7 +636,7 @@ impl CropPlan {
             "center" => {
                 if width > source_w || height > source_h {
                     return Err(EngineError::msg(format!(
-                        "Crop {width}×{height} vượt quá khung nguồn {source_w}×{source_h}; giảm kích thước crop hoặc chọn nguồn phù hợp."
+                        "Kích thước cắt {width}×{height} lớn hơn video {source_w}×{source_h}. Hãy chọn kích thước nhỏ hơn."
                     )));
                 }
                 let (left, top) = ((source_w - width) / 2, (source_h - height) / 2);
@@ -695,7 +692,7 @@ impl Sampling {
             .and_then(Value::as_f64)
             .unwrap_or(10.0);
         if interval <= 0.0 || !interval.is_finite() {
-            return Err(EngineError::msg("Khoảng lấy mẫu phải lớn hơn 0."));
+            return Err(EngineError::msg("Khoảng cách giữa các ảnh phải lớn hơn 0."));
         }
         match options
             .get("interval_unit")
@@ -704,7 +701,9 @@ impl Sampling {
         {
             "frames" => Ok(Self::Frames((interval as u64).max(1))),
             "seconds" => Ok(Self::Seconds { interval, start }),
-            _ => Err(EngineError::msg("Đơn vị lấy mẫu không hợp lệ.")),
+            _ => Err(EngineError::msg(
+                "Khoảng cách giữa các ảnh phải tính theo frame hoặc giây.",
+            )),
         }
     }
 
@@ -947,6 +946,8 @@ struct Extraction<'a> {
     /// Pictures already taken from this video at each crop position.
     seen_pictures: BTreeMap<String, VecDeque<Vec<f32>>>,
     claimed_paths: HashSet<String>,
+    /// See `output_names`.
+    names: HashMap<PathBuf, String>,
     cancelled: bool,
     /// Why the object check stopped the run.
     failure: Option<EngineError>,
@@ -1006,12 +1007,8 @@ impl Extraction<'_> {
             return;
         }
         let info = &group.info;
-        let stem = info
-            .source
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "frame".to_string());
-        let base = format!("{stem}_frame_{:06}_{suffix}", info.frame_index);
+        let name = &self.names[&info.source];
+        let base = format!("{name}_frame_{:06}_{suffix}", info.frame_index);
         let mut target = self.output.join(format!("{base}.{}", self.ext));
         let claimed = &self.claimed_paths;
         let taken =
@@ -1159,7 +1156,7 @@ impl Extraction<'_> {
 
     fn extract_image(&mut self, source: &Path) -> EngineResult<()> {
         let image =
-            read_rgb_image(source).ok_or_else(|| EngineError::msg("Không đọc được ảnh nguồn."))?;
+            read_rgb_image(source).ok_or_else(|| EngineError::msg("Không đọc được ảnh."))?;
         let tiles = self.plan.tiles(image.width(), image.height())?;
         let info = FrameInfo {
             source: source.to_path_buf(),
@@ -1338,8 +1335,43 @@ impl Extraction<'_> {
     }
 }
 
+/// Start of the file name of every image cut from each source. Sources that share a name, here or
+/// among `others` in the same folder, get a short code of their path added, or their images would
+/// replace each other.
+fn output_names(selected: &[PathBuf], others: &[String]) -> HashMap<PathBuf, String> {
+    let stem = |path: &Path| {
+        path.file_stem()
+            .map_or_else(|| "frame".to_owned(), |s| s.to_string_lossy().into_owned())
+    };
+    let key = |path: &Path| norm_case(&path.to_string_lossy());
+    let others = others
+        .iter()
+        .map(|path| dunce::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)));
+    let mut sharing: HashMap<String, HashSet<String>> = HashMap::new();
+    for path in selected.iter().cloned().chain(others) {
+        sharing
+            .entry(norm_case(&stem(&path)))
+            .or_default()
+            .insert(key(&path));
+    }
+    selected
+        .iter()
+        .map(|path| {
+            let stem = stem(path);
+            let name = if sharing[&norm_case(&stem)].len() > 1 {
+                format!("{stem}-{}", &sha256_bytes(key(path).as_bytes())[..6])
+            } else {
+                stem
+            };
+            (path.clone(), name)
+        })
+        .collect()
+}
+
+/// `other_sources` are the videos of the folder that are not extracted now.
 pub fn extract_frames(
     source_paths: &[String],
+    other_sources: &[String],
     output_dir: &str,
     options: &Map<String, Value>,
     cancel_file: Option<PathBuf>,
@@ -1350,6 +1382,7 @@ pub fn extract_frames(
     });
     run_extraction(
         source_paths,
+        other_sources,
         output_dir,
         options,
         cancel_file,
@@ -1360,6 +1393,7 @@ pub fn extract_frames(
 
 fn run_extraction<'a>(
     source_paths: &[String],
+    other_sources: &[String],
     output_dir: &str,
     options: &Map<String, Value>,
     cancel_file: Option<PathBuf>,
@@ -1375,25 +1409,21 @@ fn run_extraction<'a>(
         .and_then(Value::as_str)
         .unwrap_or("png");
     if image_format != "jpg" && image_format != "png" {
-        return Err(EngineError::msg(
-            "Định dạng đầu ra chỉ hỗ trợ JPG hoặc PNG.",
-        ));
+        return Err(EngineError::msg("Chỉ lưu được ảnh JPG hoặc PNG."));
     }
     let quality = options
         .get("jpeg_quality")
         .and_then(Value::as_i64)
         .unwrap_or(92);
     if !(1..=100).contains(&quality) {
-        return Err(EngineError::msg(
-            "JPEG quality phải nằm trong khoảng 1–100.",
-        ));
+        return Err(EngineError::msg("Chất lượng JPG phải từ 1 đến 100."));
     }
     let file_behavior = options
         .get("existing_file_behavior")
         .and_then(Value::as_str)
         .unwrap_or("skip");
     if !matches!(file_behavior, "skip" | "overwrite" | "rename") {
-        return Err(EngineError::msg("Chính sách xử lý tệp trùng không hợp lệ."));
+        return Err(EngineError::msg("Cách xử lý ảnh trùng tên không đúng."));
     }
     let dup_threshold = similarity_threshold(options.get("similarity_threshold"))?;
     let flag = |key: &str| options.get(key).and_then(Value::as_bool).unwrap_or(false);
@@ -1457,6 +1487,7 @@ fn run_extraction<'a>(
             groups: BTreeMap::new(),
             seen_pictures: BTreeMap::new(),
             claimed_paths: HashSet::new(),
+            names: output_names(&selected_paths, other_sources),
             cancelled: false,
             failure: None,
             started,
@@ -1503,7 +1534,7 @@ fn run_extraction<'a>(
         if let Some(error) = job.failure.take() {
             errors.push(json!({
                 "path": "",
-                "message": format!("Lọc AI dừng giữa chừng: {error}"),
+                "message": format!("Lọc bằng AI bị dừng giữa chừng: {error}"),
             }));
         }
         // Dropping the job closes the queue; the scope then waits for the writer to finish.
@@ -1705,19 +1736,19 @@ mod tests {
             "filter_blurry": true, "blur_threshold": 20, "max_frames": 2,
         });
         let options = options.as_object().unwrap();
-        let first = extract_frames(&sources, &out, options, None, None).unwrap();
+        let first = extract_frames(&sources, &[], &out, options, None, None).unwrap();
         assert_eq!(first["blurry_crops"], 3);
         assert_eq!(first["exported_images"], 2);
         assert_eq!(first["cancelled"], false);
         // The same run again finds its files and adds nothing.
-        let again = extract_frames(&sources, &out, options, None, None).unwrap();
+        let again = extract_frames(&sources, &[], &out, options, None, None).unwrap();
         assert_eq!(again["exported_images"], 0);
         assert_eq!(again["skipped_files"], 2);
 
         // Pictures without an object are left out and do not use up the limit either.
         let run = |check: ObjectCheck<'_>, name: &str| {
             let out = dir.path().join(name).to_string_lossy().into_owned();
-            run_extraction(&sources, &out, options, None, Some(check), None).unwrap()
+            run_extraction(&sources, &[], &out, options, None, Some(check), None).unwrap()
         };
         let mut looked = 0;
         let second_only = Box::new(|_: &RgbImage| {
@@ -1736,8 +1767,49 @@ mod tests {
         let marker = dir.path().join("stop.cancel");
         fs::write(&marker, b"cancel").unwrap();
         let out = dir.path().join("stopped").to_string_lossy().into_owned();
-        let stopped = extract_frames(&sources, &out, options, Some(marker), None).unwrap();
+        let stopped = extract_frames(&sources, &[], &out, options, Some(marker), None).unwrap();
         assert_eq!(stopped["cancelled"], true);
         assert_eq!(stopped["exported_images"], 0);
+    }
+
+    #[test]
+    fn sources_with_the_same_name_keep_separate_images() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let sources: Vec<String> = ["a", "b"]
+            .iter()
+            .enumerate()
+            .map(|(k, folder)| {
+                fs::create_dir(root.join(folder)).unwrap();
+                let path = root.join(folder).join("clip.png");
+                RgbImage::from_fn(64, 64, |x, y| {
+                    Rgb([((x * y * (k as u32 + 3)) % 251) as u8; 3])
+                })
+                .save(&path)
+                .unwrap();
+                path.to_string_lossy().into_owned()
+            })
+            .collect();
+        let options = json!({ "output_width": 64, "output_height": 64 });
+        let options = options.as_object().unwrap();
+        let names = |selected: &[String], others: &[String], out: &str| -> Vec<String> {
+            let out = root.join(out).to_string_lossy().into_owned();
+            let report = extract_frames(selected, others, &out, options, None, None).unwrap();
+            let images = report["images"].as_array().unwrap();
+            images
+                .iter()
+                .map(|i| Path::new(i["path"].as_str().unwrap()))
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        let both = names(&sources, &[], "both");
+        assert_eq!(both.len(), 2);
+        assert_ne!(both[0], both[1]);
+        // One at a time gives the same names, so a second run finds the files of the first.
+        assert_eq!(names(&sources[1..], &sources, "one"), both[1..]);
+        assert_eq!(
+            names(&sources[..1], &[], "alone"),
+            ["clip_frame_000000_full.png"]
+        );
     }
 }

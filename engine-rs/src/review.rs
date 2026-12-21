@@ -80,7 +80,7 @@ pub fn review_images(project_value: &str, image_paths_val: &Value) -> EngineResu
     let mut image_paths = Vec::with_capacity(arr.len());
     for item in arr {
         let Some(s) = item.as_str().filter(|s| !s.is_empty()) else {
-            return Err(EngineError::msg("Đường dẫn ảnh không hợp lệ."));
+            return Err(EngineError::msg("Đường dẫn ảnh không đúng."));
         };
         image_paths.push(s.to_string());
     }
@@ -88,7 +88,7 @@ pub fn review_images(project_value: &str, image_paths_val: &Value) -> EngineResu
     let project = resolve_existing(project_value)?;
     if !has_ext(&project, ".ffproj") || !project.is_file() || !is_frameforge_project(&project)? {
         return Err(EngineError::msg(
-            "Hãy chọn một tệp dự án FrameForge .ffproj.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
 

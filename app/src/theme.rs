@@ -5,59 +5,55 @@ use egui::{
     Shadow, Stroke, TextStyle, Visuals, style::WidgetVisuals,
 };
 
-pub const APP_BG: Color32 = Color32::from_rgb(0x11, 0x13, 0x16);
-pub const TOPBAR_BG: Color32 = Color32::from_rgb(0x15, 0x18, 0x1b);
-pub const PANEL_BG: Color32 = Color32::from_rgb(0x18, 0x1b, 0x1f);
-pub const PANEL_RAISED: Color32 = Color32::from_rgb(0x1e, 0x22, 0x27);
-pub const PANEL_INSET: Color32 = Color32::from_rgb(0x0f, 0x11, 0x14);
-pub const LINE: Color32 = Color32::from_rgb(0x2c, 0x31, 0x38);
-pub const LINE_SOFT: Color32 = Color32::from_rgb(0x23, 0x27, 0x2d);
-pub const TEXT: Color32 = Color32::from_rgb(0xe8, 0xeb, 0xef);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xaa, 0xb1, 0xbb);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x8a, 0x92, 0x9d);
-pub const TEXT_DISABLED: Color32 = Color32::from_rgb(0x73, 0x79, 0x84);
+pub const APP_BG: Color32 = Color32::from_rgb(0x09, 0x09, 0x0c);
+pub const PANEL_BG: Color32 = Color32::from_rgb(0x11, 0x11, 0x16);
+pub const PANEL_RAISED: Color32 = Color32::from_rgb(0x17, 0x17, 0x1e);
+pub const PANEL_INSET: Color32 = Color32::from_rgb(0x0b, 0x0b, 0x0f);
+pub const LINE: Color32 = Color32::from_rgb(0x24, 0x24, 0x2d);
+pub const LINE_SOFT: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x24);
+pub const TEXT: Color32 = Color32::from_rgb(0xed, 0xed, 0xf2);
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xb4, 0xb4, 0xc0);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x8d, 0x8d, 0x9a);
+pub const TEXT_DISABLED: Color32 = Color32::from_rgb(0x6c, 0x6c, 0x78);
 
-pub const BLUE: Color32 = Color32::from_rgb(0x4b, 0x94, 0xf4);
-pub const BLUE_STRONG: Color32 = Color32::from_rgb(0x2a, 0x74, 0xd6);
-pub const BLUE_HOVER: Color32 = Color32::from_rgb(0x33, 0x82, 0xe6);
-pub const BLUE_SOFT: Color32 = Color32::from_rgb(0x17, 0x27, 0x39);
-pub const BLUE_BORDER: Color32 = Color32::from_rgb(0x2f, 0x5a, 0x88);
-pub const BLUE_TEXT_SOFT: Color32 = Color32::from_rgb(0xee, 0xf5, 0xff);
-pub const BLUE_ICON: Color32 = Color32::from_rgb(0x7a, 0xb6, 0xff);
+pub const BLUE: Color32 = Color32::from_rgb(0x8f, 0x80, 0xff);
+pub const BLUE_STRONG: Color32 = Color32::from_rgb(0x63, 0x52, 0xe8);
+pub const BLUE_HOVER: Color32 = Color32::from_rgb(0x74, 0x63, 0xf2);
+pub const BLUE_SOFT: Color32 = Color32::from_rgb(0x1f, 0x1c, 0x33);
+pub const BLUE_BORDER: Color32 = Color32::from_rgb(0x4a, 0x3f, 0x99);
+pub const BLUE_TEXT_SOFT: Color32 = Color32::from_rgb(0xf1, 0xef, 0xff);
+pub const BLUE_ICON: Color32 = Color32::from_rgb(0xa8, 0x9d, 0xff);
 
-pub const OK: Color32 = Color32::from_rgb(0x4f, 0xbf, 0x83);
-pub const WARN: Color32 = Color32::from_rgb(0xe3, 0xb4, 0x57);
-pub const DANGER: Color32 = Color32::from_rgb(0xf2, 0x8c, 0x83);
-pub const DANGER_BG: Color32 = Color32::from_rgb(0x2b, 0x1d, 0x1c);
-pub const DANGER_BORDER: Color32 = Color32::from_rgb(0x56, 0x3b, 0x39);
-pub const DANGER_TEXT: Color32 = Color32::from_rgb(0xff, 0xc1, 0xb9);
-pub const DANGER_BTN_BG: Color32 = Color32::from_rgb(0x6a, 0x34, 0x2f);
-pub const DANGER_BTN_HOVER: Color32 = Color32::from_rgb(0x85, 0x41, 0x39);
-pub const DANGER_BTN_BORDER: Color32 = Color32::from_rgb(0x89, 0x52, 0x49);
+pub const OK: Color32 = Color32::from_rgb(0x47, 0xc9, 0x8c);
+pub const WARN: Color32 = Color32::from_rgb(0xf4, 0xad, 0x3d);
+pub const DANGER: Color32 = Color32::from_rgb(0xff, 0x8b, 0x80);
+pub const DANGER_BG: Color32 = Color32::from_rgb(0x2a, 0x16, 0x18);
+pub const DANGER_BORDER: Color32 = Color32::from_rgb(0x5a, 0x2c, 0x30);
+pub const DANGER_TEXT: Color32 = Color32::from_rgb(0xff, 0xc4, 0xbd);
+pub const DANGER_BTN_BG: Color32 = Color32::from_rgb(0x5c, 0x24, 0x2a);
+pub const DANGER_BTN_HOVER: Color32 = Color32::from_rgb(0x74, 0x2e, 0x35);
+pub const DANGER_BTN_BORDER: Color32 = Color32::from_rgb(0x86, 0x3c, 0x43);
 
-pub const FOCUS_RING: Color32 = Color32::from_rgb(0x78, 0xb2, 0xff);
-pub const SELECTION_BG: Color32 = Color32::from_rgb(0x28, 0x6b, 0xb0);
+pub const FOCUS_RING: Color32 = Color32::from_rgb(0x9d, 0x8f, 0xff);
+pub const SELECTION_BG: Color32 = Color32::from_rgb(0x4b, 0x3f, 0xb0);
 pub const CROP_ORANGE: Color32 = Color32::from_rgb(0xff, 0xad, 0x52);
 
-pub const BUTTON_SUBTLE_BG: Color32 = Color32::from_rgb(0x24, 0x26, 0x2a);
-pub const BUTTON_SUBTLE_HOVER: Color32 = Color32::from_rgb(0x25, 0x2e, 0x39);
-pub const BUTTON_SUBTLE_BORDER: Color32 = Color32::from_rgb(0x3b, 0x3d, 0x43);
-pub const BUTTON_SUBTLE_HOVER_BORDER: Color32 = Color32::from_rgb(0x4e, 0x79, 0xac);
-pub const TOOL_HOVER_BG: Color32 = Color32::from_rgb(0x25, 0x27, 0x2b);
-pub const TOOL_HOVER_BORDER: Color32 = Color32::from_rgb(0x38, 0x3a, 0x40);
-pub const SCROLL_HANDLE: Color32 = Color32::from_rgb(0x4a, 0x51, 0x5c);
-pub const SCROLL_HANDLE_HOVER: Color32 = Color32::from_rgb(0x68, 0x71, 0x7e);
-pub const INPUT_BG: Color32 = Color32::from_rgb(0x16, 0x17, 0x19);
-pub const SPLITTER_BAR: Color32 = Color32::from_rgb(0x45, 0x48, 0x4f);
-pub const SPLITTER_BAR_ACTIVE: Color32 = Color32::from_rgb(0x65, 0xa8, 0xfb);
+pub const BUTTON_SUBTLE_BG: Color32 = Color32::from_rgb(0x1f, 0x1f, 0x28);
+pub const BUTTON_SUBTLE_HOVER: Color32 = Color32::from_rgb(0x26, 0x26, 0x31);
+pub const BUTTON_SUBTLE_BORDER: Color32 = Color32::from_rgb(0x2c, 0x2c, 0x38);
+pub const BUTTON_SUBTLE_HOVER_BORDER: Color32 = Color32::from_rgb(0x4a, 0x4a, 0x5c);
+pub const TOOL_HOVER_BG: Color32 = Color32::from_rgb(0x24, 0x24, 0x2e);
+pub const TOOL_HOVER_BORDER: Color32 = Color32::from_rgb(0x34, 0x34, 0x3f);
+pub const SCROLL_HANDLE: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x38);
+pub const SCROLL_HANDLE_HOVER: Color32 = Color32::from_rgb(0x47, 0x47, 0x55);
+pub const INPUT_BG: Color32 = Color32::from_rgb(0x0f, 0x0f, 0x14);
+pub const SPLITTER_BAR: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x38);
+pub const SPLITTER_BAR_ACTIVE: Color32 = Color32::from_rgb(0x8f, 0x80, 0xff);
 
 pub const DEFAULT_UI_SCALE: f32 = 1.12;
 pub const MIN_UI_SCALE: f32 = 0.85;
 pub const MAX_UI_SCALE: f32 = 1.50;
 
-pub const TOPBAR_HEIGHT: f32 = 52.0;
-pub const STEPBAR_HEIGHT: f32 = 42.0;
-pub const STATUSBAR_HEIGHT: f32 = 28.0;
 pub const SPLITTER_SIZE: f32 = 6.0;
 
 pub const FONT_INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
@@ -170,7 +166,7 @@ pub fn install_fonts_and_theme(ctx: &Context) {
 
         let mut visuals = Visuals::dark();
         visuals.panel_fill = APP_BG;
-        visuals.window_fill = PANEL_BG;
+        visuals.window_fill = PANEL_RAISED;
         visuals.extreme_bg_color = INPUT_BG;
         visuals.faint_bg_color = PANEL_INSET;
         visuals.code_bg_color = PANEL_INSET;
@@ -179,7 +175,7 @@ pub fn install_fonts_and_theme(ctx: &Context) {
         visuals.warn_fg_color = WARN;
         visuals.error_fg_color = DANGER;
 
-        visuals.window_corner_radius = CornerRadius::same(7);
+        visuals.window_corner_radius = CornerRadius::same(12);
         visuals.window_stroke = Stroke::new(1.0, LINE);
         visuals.window_shadow = Shadow {
             offset: [0, 8],
@@ -188,7 +184,7 @@ pub fn install_fonts_and_theme(ctx: &Context) {
             color: Color32::from_black_alpha(150),
         };
         visuals.popup_shadow = visuals.window_shadow;
-        visuals.menu_corner_radius = CornerRadius::same(7);
+        visuals.menu_corner_radius = CornerRadius::same(10);
 
         visuals.selection.bg_fill = SELECTION_BG;
         visuals.selection.stroke = Stroke::new(1.5, FOCUS_RING);
@@ -198,15 +194,15 @@ pub fn install_fonts_and_theme(ctx: &Context) {
             bg_fill: PANEL_BG,
             weak_bg_fill: PANEL_INSET,
             bg_stroke: Stroke::new(1.0, LINE_SOFT),
-            corner_radius: CornerRadius::same(6),
+            corner_radius: CornerRadius::same(8),
             fg_stroke: Stroke::new(1.0, TEXT),
             expansion: 0.0,
         };
         visuals.widgets.inactive = WidgetVisuals {
             bg_fill: SCROLL_HANDLE,
-            weak_bg_fill: INPUT_BG,
+            weak_bg_fill: BUTTON_SUBTLE_BG,
             bg_stroke: Stroke::new(1.0, BUTTON_SUBTLE_BORDER),
-            corner_radius: CornerRadius::same(5),
+            corner_radius: CornerRadius::same(8),
             fg_stroke: Stroke::new(1.0, TEXT),
             expansion: 0.0,
         };
@@ -214,7 +210,7 @@ pub fn install_fonts_and_theme(ctx: &Context) {
             bg_fill: SCROLL_HANDLE_HOVER,
             weak_bg_fill: TOOL_HOVER_BG,
             bg_stroke: Stroke::new(1.0, BUTTON_SUBTLE_HOVER_BORDER),
-            corner_radius: CornerRadius::same(5),
+            corner_radius: CornerRadius::same(8),
             fg_stroke: Stroke::new(1.0, BLUE_TEXT_SOFT),
             expansion: 0.0,
         };
@@ -222,7 +218,7 @@ pub fn install_fonts_and_theme(ctx: &Context) {
             bg_fill: BLUE,
             weak_bg_fill: BLUE_SOFT,
             bg_stroke: Stroke::new(1.0, BLUE),
-            corner_radius: CornerRadius::same(5),
+            corner_radius: CornerRadius::same(8),
             fg_stroke: Stroke::new(1.0, Color32::WHITE),
             expansion: 0.0,
         };
@@ -230,7 +226,7 @@ pub fn install_fonts_and_theme(ctx: &Context) {
             bg_fill: PANEL_RAISED,
             weak_bg_fill: PANEL_RAISED,
             bg_stroke: Stroke::new(1.0, BLUE_BORDER),
-            corner_radius: CornerRadius::same(5),
+            corner_radius: CornerRadius::same(8),
             fg_stroke: Stroke::new(1.0, TEXT),
             expansion: 0.0,
         };
@@ -354,7 +350,7 @@ mod tests {
     fn embedded_lucide_font_contains_core_icons() {
         let icons = [
             crate::icons::SCISSORS,
-            crate::icons::SETTINGS_2,
+            crate::icons::KEYBOARD,
             crate::icons::DATABASE,
             crate::icons::FOLDER_OPEN,
             crate::icons::SPARKLES,

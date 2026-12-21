@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::backend::types::{BackendEvent, JobId};
 
-pub const WORKER_CANCELLED: &str = "Đã dừng tác vụ theo yêu cầu.";
+pub const WORKER_CANCELLED: &str = "Đã dừng.";
 pub const MAX_ENGINE_DIAGNOSTIC_BYTES: usize = 256 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -59,7 +59,7 @@ impl WorkerManager {
             let map = self
                 .active
                 .lock()
-                .map_err(|_| "Không truy cập được danh sách tác vụ nền.".to_owned())?;
+                .map_err(|_| "FrameForge gặp lỗi. Hãy mở lại app.".to_owned())?;
             map.get(&job_id).map(|h| {
                 (
                     Arc::clone(&h.child),
@@ -78,11 +78,11 @@ impl WorkerManager {
         }
         let mut proc = child
             .lock()
-            .map_err(|_| "Không truy cập được tiến trình engine.".to_owned())?;
+            .map_err(|_| "FrameForge gặp lỗi. Hãy mở lại app.".to_owned())?;
         match proc.kill() {
             Ok(()) => Ok(true),
             Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => Ok(false),
-            Err(err) => Err(format!("Không hủy được tác vụ: {err}")),
+            Err(err) => Err(format!("Không dừng được: {err}")),
         }
     }
 
@@ -205,8 +205,8 @@ fn park_warm(warm: &Arc<Mutex<WarmSlot>>, process: WorkerProcess) {
 }
 
 fn spawn_process(app_data_dir: &Path) -> Result<WorkerProcess, String> {
-    let engine_exe = std::env::current_exe()
-        .map_err(|err| format!("Không xác định được tệp chạy của FrameForge: {err}"))?;
+    let engine_exe =
+        std::env::current_exe().map_err(|err| format!("Không tìm thấy frameforge.exe: {err}"))?;
     let mut cmd = Command::new(&engine_exe);
     cmd.arg("--engine-worker")
         .env("FRAMEFORGE_APP_DATA", app_data_dir)
@@ -214,24 +214,21 @@ fn spawn_process(app_data_dir: &Path) -> Result<WorkerProcess, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     configure_no_window(&mut cmd);
-    let mut child = cmd.spawn().map_err(|err| {
-        format!(
-            "Không khởi chạy được tiến trình engine ({}): {err}",
-            engine_exe.display()
-        )
-    })?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| format!("Không chạy được {}: {err}", engine_exe.display()))?;
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| "Không mở được kênh stdout của engine.".to_owned())?;
+        .ok_or_else(|| "Không bắt đầu được. Hãy thử lại.".to_owned())?;
     let stderr = child
         .stderr
         .take()
-        .ok_or_else(|| "Không mở được kênh stderr của engine.".to_owned())?;
+        .ok_or_else(|| "Không bắt đầu được. Hãy thử lại.".to_owned())?;
     let stdin = child
         .stdin
         .take()
-        .ok_or_else(|| "Không mở được kênh stdin của engine.".to_owned())?;
+        .ok_or_else(|| "Không bắt đầu được. Hãy thử lại.".to_owned())?;
     Ok(WorkerProcess {
         child: Arc::new(Mutex::new(child)),
         stdin,
@@ -267,7 +264,7 @@ fn classify_worker_line(line: &str, request_id: &str) -> WorkerLine {
 
 fn final_result(msg: Value) -> Result<Value, String> {
     let Value::Object(mut msg) = msg else {
-        return Err("Phản hồi engine không hợp lệ.".to_owned());
+        return Err("FrameForge gặp lỗi. Hãy thử lại.".to_owned());
     };
     if msg.get("ok").and_then(Value::as_bool) == Some(true) {
         return Ok(msg.remove("data").unwrap_or(Value::Null));
@@ -276,7 +273,7 @@ fn final_result(msg: Value) -> Result<Value, String> {
         .get("error")
         .and_then(|e| e.get("message"))
         .and_then(Value::as_str)
-        .unwrap_or("Tác vụ engine thất bại.")
+        .unwrap_or("Không làm được. Hãy thử lại.")
         .to_owned())
 }
 
@@ -300,7 +297,7 @@ impl WorkerManager {
         ) {
             let cancel_dir = app_data_dir.join("inference").join("cancel");
             fs::create_dir_all(&cancel_dir)
-                .map_err(|err| format!("Không tạo được thư mục điều khiển tác vụ: {err}"))?;
+                .map_err(|err| format!("Không tạo được thư mục tạm: {err}"))?;
             // Job ids restart at 1 with every app run, so a marker left by a crash must not cancel this job.
             let marker = cancel_dir.join(format!("{}-{request_id}.cancel", std::process::id()));
             let _ = fs::remove_file(&marker);
@@ -346,7 +343,7 @@ impl WorkerManager {
                 }
                 Err(_) => {
                     stop_process(process);
-                    break Err("Không đăng ký được tác vụ nền.".to_owned());
+                    break Err("Không bắt đầu được. Hãy mở lại app.".to_owned());
                 }
             }
 
@@ -407,16 +404,14 @@ impl WorkerManager {
             break if cancelled.load(Ordering::SeqCst) {
                 Err(WORKER_CANCELLED.to_owned())
             } else if let Err(err) = sent {
-                Err(format!("Không gửi được lệnh tới engine: {err}"))
+                Err(format!("Không bắt đầu được: {err}"))
             } else if status.is_some_and(|status| status.success()) {
-                Err("Engine kết thúc nhưng không trả kết quả.".to_owned())
+                Err("Tác vụ dừng giữa chừng. Hãy thử lại.".to_owned())
             } else if diag.is_empty() {
                 let code = status.and_then(|status| status.code()).unwrap_or(-1);
-                Err(format!(
-                    "Tiến trình engine dừng bất thường: mã thoát {code}"
-                ))
+                Err(format!("Tác vụ dừng giữa chừng: mã lỗi {code}"))
             } else {
-                Err(format!("Tiến trình engine dừng bất thường: {diag}"))
+                Err(format!("Tác vụ dừng giữa chừng: {diag}"))
             };
         };
 

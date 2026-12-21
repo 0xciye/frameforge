@@ -5,11 +5,11 @@ pub mod history;
 pub mod image_list;
 pub mod model_panel;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Rect, ScrollArea, Sense, Stroke,
+    Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Rect, ScrollArea, Sense, Stroke,
     StrokeKind, TextEdit, Ui, Vec2, vec2,
 };
 
@@ -19,28 +19,26 @@ use crate::icons;
 use crate::state::keymap::{KeyAction, KeyBinding, Keymap};
 use crate::state::project::{Annotation, ProjectImage, ProjectState};
 use crate::textures::ImageTextureCache;
-use crate::theme::{
-    self, BLUE_BORDER, BLUE_SOFT, DANGER_TEXT, LINE_SOFT, SPLITTER_SIZE, TEXT, TEXT_MUTED, WARN,
-};
+use crate::textures::ThumbnailTextureCache;
+use crate::theme::{self, BLUE_BORDER, BLUE_SOFT, DANGER_TEXT, LINE_SOFT, TEXT, TEXT_MUTED, WARN};
 use crate::ui::label::canvas::{
     CanvasAction, Gesture, MAX_ZOOM, MIN_ZOOM, SaveStatus, Tool, ZOOM_STEP, show_canvas_panel,
 };
 use crate::ui::label::filters::{
-    ImageFilter, class_shortcuts, filter_image_indices, shortcut_badge_for_class,
+    ImageQuery, class_shortcuts, filter_image_indices, shortcut_badge_for_class,
 };
 use crate::ui::label::geometry::{
     Point, ResizeHandle, class_color, class_name_for, move_box, resize_box,
 };
 use crate::ui::label::history::AnnotationHistoryStore;
-use crate::ui::label::image_list::{ImageListAction, build_position_map, show_image_list};
+use crate::ui::label::image_list::{
+    ImageListAction, build_position_map, list_header_height, show_list_header, show_strip,
+};
 use crate::ui::label::model_panel::{
     DEFAULT_CONFIDENCE_PERCENT, InferenceProgressState, ModelPanelAction, RegisteredModel,
     show_model_panel,
 };
-use crate::ui::widgets::{
-    ButtonTone, apply_cursor, icon_button, panel_frame, panel_heading, styled_button,
-    vertical_splitter,
-};
+use crate::ui::widgets::{ButtonTone, apply_cursor, icon_button, panel_frame, styled_button};
 
 pub enum LabelCommand {
     SaveAnnotations {
@@ -95,11 +93,16 @@ pub enum LabelCommand {
     ActiveImageChanged(String),
 }
 
+#[derive(Clone, Default)]
+pub struct ViewCounts {
+    pub views: [usize; 6],
+    pub classes: Vec<usize>,
+}
+
 pub struct LabelWorkspaceState {
     pub list_width: f32,
     pub active_path: String,
-    pub image_filter: ImageFilter,
-    pub search_query: String,
+    pub query: ImageQuery,
     pub scroll_to_row: Option<usize>,
     scroll_to_active: bool,
 
@@ -144,8 +147,10 @@ pub struct LabelWorkspaceState {
     // O(1) derived caches rebuilt only on revision / filter / search change
     cached_revision: u64,
     cached_image_set: u64,
-    cached_filter: ImageFilter,
-    cached_query: String,
+    /// Videos the images were cut from, with the number of images of each.
+    cached_sources: Vec<(String, usize)>,
+    view_counts: (Option<(u64, u64, usize)>, ViewCounts),
+    cached_query: ImageQuery,
     cached_visible_indices: Vec<usize>,
     cached_image_pos: HashMap<String, usize>,
     /// Visible row of each project image, `HIDDEN_ROW` when filtered out.
@@ -164,8 +169,7 @@ impl Default for LabelWorkspaceState {
         Self {
             list_width: 240.0,
             active_path: String::new(),
-            image_filter: ImageFilter::All,
-            search_query: String::new(),
+            query: ImageQuery::default(),
             scroll_to_row: None,
             scroll_to_active: false,
             tool: Tool::Select,
@@ -202,8 +206,9 @@ impl Default for LabelWorkspaceState {
             bulk_review_message: None,
             cached_revision: u64::MAX,
             cached_image_set: u64::MAX,
-            cached_filter: ImageFilter::All,
-            cached_query: String::new(),
+            cached_sources: Vec::new(),
+            view_counts: (None, ViewCounts::default()),
+            cached_query: ImageQuery::default(),
             cached_visible_indices: Vec::new(),
             cached_image_pos: HashMap::new(),
             cached_visible_rows: Vec::new(),
@@ -223,8 +228,7 @@ impl LabelWorkspaceState {
         self.save_states.clear();
         self.gesture = None;
         self.selected_annotation_id = None;
-        self.image_filter = ImageFilter::All;
-        self.search_query.clear();
+        self.query = ImageQuery::default();
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
         self.class_draft = None;
@@ -250,6 +254,61 @@ impl LabelWorkspaceState {
         }
     }
 
+    /// Videos the images were cut from, with how many images each.
+    pub fn cached_sources(&self) -> &[(String, usize)] {
+        &self.cached_sources
+    }
+
+    /// Counts for the sidebar views and classes, worked out again only after labels change.
+    pub fn view_counts(
+        &mut self,
+        project: &ProjectState,
+        project_revision: u64,
+        image_set_revision: u64,
+    ) -> &ViewCounts {
+        let key = (
+            project_revision,
+            image_set_revision,
+            project.class_names.len(),
+        );
+        if self.view_counts.0 != Some(key) {
+            let mut counts = ViewCounts {
+                views: [0; 6],
+                classes: vec![0; project.class_names.len()],
+            };
+            for image in &project.images {
+                let todo = image.status != "reviewed";
+                let boxes = image.active_box_count();
+                let unsure = image.annotations.iter().any(|a| {
+                    a.review_status != "rejected"
+                        && a.source == "ai"
+                        && a.confidence.is_some_and(|c| c < 0.6)
+                });
+                counts.views[0] += usize::from(todo);
+                counts.views[1] += usize::from(todo && unsure);
+                counts.views[2] += usize::from(todo && boxes > 1);
+                counts.views[3] += usize::from(image.has_pending_negative());
+                counts.views[4] += usize::from(!todo);
+                counts.views[5] += 1;
+                let mut seen = vec![false; counts.classes.len()];
+                for a in image
+                    .annotations
+                    .iter()
+                    .filter(|a| a.review_status != "rejected")
+                {
+                    if let Some(s) = seen.get_mut(a.class_id) {
+                        *s = true;
+                    }
+                }
+                for (count, s) in counts.classes.iter_mut().zip(seen) {
+                    *count += usize::from(s);
+                }
+            }
+            self.view_counts = (Some(key), counts);
+        }
+        &self.view_counts.1
+    }
+
     pub fn image_index(&self, path: &str) -> Option<usize> {
         self.cached_image_pos.get(path).copied()
     }
@@ -260,17 +319,34 @@ impl LabelWorkspaceState {
     }
 
     /// Label edits bump only `project_revision`: the path index survives, and the visible list is
-    /// rebuilt only when the active filter depends on labels.
+    /// rebuilt only when the active filter depends on labels. Returns whether the filter changed.
     pub fn ensure_caches(
         &mut self,
         project: &ProjectState,
         project_revision: u64,
         image_set_revision: u64,
-    ) {
+    ) -> bool {
+        let query_changed = self.cached_query != self.query;
         let images_changed = self.cached_image_set != image_set_revision;
         let labels_changed = self.cached_revision != project_revision;
         if images_changed {
             self.cached_image_pos = build_position_map(&project.images);
+            let mut sources: BTreeMap<&str, usize> = BTreeMap::new();
+            for source in project.images.iter().filter_map(|i| i.video_source()) {
+                *sources.entry(source).or_default() += 1;
+            }
+            self.cached_sources = sources
+                .into_iter()
+                .map(|(path, count)| (path.to_owned(), count))
+                .collect();
+            if self
+                .query
+                .source
+                .as_ref()
+                .is_some_and(|wanted| !self.cached_sources.iter().any(|(path, _)| path == wanted))
+            {
+                self.query.source = None;
+            }
         }
         if images_changed || labels_changed {
             self.cached_reviewed_count = project
@@ -279,21 +355,22 @@ impl LabelWorkspaceState {
                 .filter(|img| img.status == "reviewed")
                 .count();
         }
-        if images_changed
-            || (labels_changed && self.image_filter != ImageFilter::All)
-            || self.cached_filter != self.image_filter
-            || self.cached_query != self.search_query
+        if self
+            .query
+            .class_id
+            .is_some_and(|id| id >= project.class_names.len())
         {
-            self.cached_visible_indices =
-                filter_image_indices(&project.images, self.image_filter, &self.search_query);
+            self.query.class_id = None;
+        }
+        if images_changed || (labels_changed && self.query.depends_on_labels()) || query_changed {
+            self.cached_visible_indices = filter_image_indices(&project.images, &self.query);
             self.cached_visible_rows.clear();
             self.cached_visible_rows
                 .resize(project.images.len(), HIDDEN_ROW);
             for (row, &img_i) in self.cached_visible_indices.iter().enumerate() {
                 self.cached_visible_rows[img_i] = row as u32;
             }
-            self.cached_filter = self.image_filter;
-            self.cached_query = self.search_query.clone();
+            self.cached_query = self.query.clone();
         }
         self.cached_revision = project_revision;
         self.cached_image_set = image_set_revision;
@@ -315,6 +392,7 @@ impl LabelWorkspaceState {
         if std::mem::take(&mut self.scroll_to_active) {
             self.scroll_to_row = self.visible_row(&self.active_path);
         }
+        query_changed
     }
 
     pub fn sync_selected_model(&mut self, project_classes: &[String]) {
@@ -555,11 +633,18 @@ pub fn show_label_tab(
     image_set_revision: u64,
     has_saved_project: bool,
     textures: &mut ImageTextureCache,
+    thumbs: &mut ThumbnailTextureCache,
     keymap: &Keymap,
     modal_open: bool,
 ) -> Vec<LabelCommand> {
     let mut commands = Vec::new();
-    state.ensure_caches(project, project_revision, image_set_revision);
+    // A new filter that hides the open image opens the first image it lists.
+    if state.ensure_caches(project, project_revision, image_set_revision)
+        && state.visible_row(&state.active_path).is_none()
+        && let Some(&first) = state.cached_visible_indices.first()
+    {
+        state.select_image(project.images[first].path.clone(), &mut commands);
+    }
     state.sync_selected_model(&project.class_names);
 
     let active_img = state
@@ -610,51 +695,78 @@ pub fn show_label_tab(
         );
     }
 
-    let outer = ui.available_rect_before_wrap().shrink2(vec2(8.0, 7.0));
+    let outer = ui.available_rect_before_wrap();
     if outer.width() < 280.0 || outer.height() < 160.0 {
         return commands;
     }
-
-    let tools_w = 276.0;
-    let max_list = (outer.width() * 0.34).clamp(200.0, 420.0);
-    state.list_width = state.list_width.clamp(170.0, max_list);
-    let canvas_w = (outer.width() - state.list_width - tools_w - SPLITTER_SIZE * 2.0).max(240.0);
-
-    let list_rect = Rect::from_min_size(outer.min, vec2(state.list_width, outer.height()));
-    let split_rect = Rect::from_min_size(
-        egui::pos2(list_rect.right(), outer.top()),
-        vec2(SPLITTER_SIZE, outer.height()),
+    let tools_w = 300.0;
+    let card = Rect::from_min_max(
+        outer.min,
+        egui::pos2(outer.right() - tools_w - 8.0, outer.bottom()),
     );
-    let canvas_rect = Rect::from_min_size(
-        egui::pos2(split_rect.right(), outer.top()),
-        vec2(canvas_w, outer.height()),
-    );
-    let tools_rect = Rect::from_min_size(
-        egui::pos2(canvas_rect.right() + SPLITTER_SIZE, outer.top()),
-        vec2(
-            (outer.right() - canvas_rect.right() - SPLITTER_SIZE).max(210.0),
-            outer.height(),
-        ),
-    );
+    let tools_rect = Rect::from_min_max(egui::pos2(card.right() + 8.0, outer.top()), outer.max);
 
-    // 1. Virtualized Image List
-    if let Some(list_action) = show_image_list(
-        ui,
-        list_rect,
-        &project.images,
-        &state.cached_visible_indices,
-        state.cached_reviewed_count,
-        &state.active_path,
-        &project.class_names,
-        &mut state.image_filter,
-        &mut state.search_query,
-        state.list_width,
-        state.inference_busy,
-        state.bulk_reviewing,
-        state.bulk_review_message.as_deref(),
-        has_saved_project && !project.images.is_empty(),
-        &mut state.scroll_to_row,
-    ) {
+    // The middle card: filters on top, the image, then the listed images in a row.
+    let mut list_action = None;
+    let mut card_ui = ui.new_child(egui::UiBuilder::new().max_rect(card));
+    let (header_rect, strip_rect, canvas_rect) = {
+        let header = Rect::from_min_size(
+            card.min,
+            vec2(card.width(), list_header_height(card.width())),
+        );
+        let strip = Rect::from_min_max(egui::pos2(card.left(), card.bottom() - 88.0), card.max);
+        let canvas = Rect::from_min_max(
+            egui::pos2(card.left(), header.bottom()),
+            egui::pos2(card.right(), strip.top()),
+        );
+        (header, strip, canvas)
+    };
+    panel_frame().show(&mut card_ui, |ui| {
+        ui.set_min_size(card.size() - vec2(2.0, 2.0));
+    });
+    {
+        let mut head = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(header_rect.shrink2(vec2(14.0, 10.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        if let Some(action) = show_list_header(
+            &mut head,
+            &project.images,
+            &state.cached_visible_indices,
+            &mut state.query,
+            state.inference_busy,
+            state.bulk_reviewing,
+            state.bulk_review_message.as_deref(),
+            has_saved_project && !project.images.is_empty(),
+        ) {
+            list_action = Some(action);
+        }
+        let painter = ui.painter();
+        for y in [header_rect.bottom(), strip_rect.top()] {
+            painter.line_segment(
+                [
+                    egui::pos2(card.left() + 1.0, y),
+                    egui::pos2(card.right() - 1.0, y),
+                ],
+                Stroke::new(1.0, theme::LINE),
+            );
+        }
+        let mut strip =
+            ui.new_child(egui::UiBuilder::new().max_rect(strip_rect.shrink2(vec2(12.0, 8.0))));
+        if let Some(action) = show_strip(
+            &mut strip,
+            &project.images,
+            &state.cached_visible_indices,
+            &state.active_path,
+            state.inference_busy,
+            thumbs,
+            &mut state.scroll_to_row,
+        ) {
+            list_action = Some(action);
+        }
+    }
+    if let Some(list_action) = list_action {
         match list_action {
             ImageListAction::SelectImage(path) => state.select_image(path, &mut commands),
             ImageListAction::BulkReviewVisible => {
@@ -677,16 +789,6 @@ pub fn show_label_tab(
             }
         }
     }
-
-    // 2. Resizable Splitter
-    vertical_splitter(
-        ui,
-        Id::unique("label_list_splitter"),
-        split_rect,
-        &mut state.list_width,
-        170.0..=max_list,
-        false,
-    );
 
     // 3. GPU Canvas Panel
     let tex_lookup = active_img.map(|img| textures.get_or_request(&img.path, &neighbor_paths));
@@ -720,6 +822,11 @@ pub fn show_label_tab(
         keymap,
         state.space_held,
         &save_status,
+        (
+            active_img.is_some_and(|img| can_edit && state.history.can_undo(&img.path)),
+            active_img.is_some_and(|img| can_edit && state.history.can_redo(&img.path)),
+        ),
+        state.last_draw_class_id,
     ) {
         match canvas_action {
             CanvasAction::StepImage(dir) => {
@@ -727,7 +834,11 @@ pub fn show_label_tab(
             }
             CanvasAction::MarkReviewed => {
                 if let (Some(img), Some(fp)) = (active_img, cached_fp.as_deref()) {
-                    toggle_reviewed(state, img, &project.class_names, fp, &mut commands);
+                    if img.status == "reviewed" {
+                        toggle_reviewed(state, img, &project.class_names, fp, &mut commands);
+                    } else {
+                        review_and_next(state, project, img, fp, &mut commands);
+                    }
                 }
             }
             CanvasAction::ReviewAllSuggestions(approve) => {
@@ -770,6 +881,12 @@ pub fn show_label_tab(
             }
             CanvasAction::OpenKeymap => {
                 commands.push(LabelCommand::OpenKeymap);
+            }
+            CanvasAction::Undo | CanvasAction::Redo => {
+                let redo = matches!(canvas_action, CanvasAction::Redo);
+                if let (Some(img), Some(fp)) = (active_img, cached_fp.as_deref()) {
+                    step_history(state, img, fp, redo, &mut commands);
+                }
             }
             CanvasAction::CommitAnnotations(next, req_status) => {
                 if let (Some(img), Some(fp)) = (active_img, cached_fp.as_deref()) {
@@ -819,112 +936,241 @@ fn show_tools_panel(
     let mut tools_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     panel_frame().show(&mut tools_ui, |ui| {
         ui.set_min_size(rect.size() - vec2(2.0, 2.0));
-        panel_heading(ui, "Công cụ & Lớp", None, |_| {});
 
         ScrollArea::vertical()
             .id_salt("label_tools_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let inner_w = (ui.available_width() - 22.0).max(180.0);
+                let inner_w = (ui.available_width() - 28.0).max(180.0);
                 Frame::new()
-                    .inner_margin(Margin::symmetric(11, 9))
+                    .inner_margin(Margin::symmetric(14, 14))
                     .show(ui, |ui| {
                         ui.set_width(inner_w);
                         ui.set_max_width(inner_w);
                         ui.spacing_mut().item_spacing.y = 8.0;
 
-                        // Tool buttons: Select, Pan, Undo, Redo
-                        let can_undo = active_img
-                            .is_some_and(|img| can_edit && state.history.can_undo(&img.path));
-                        let can_redo = active_img
-                            .is_some_and(|img| can_edit && state.history.can_redo(&img.path));
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            let sel_tone = if matches!(state.tool, Tool::Select) {
-                                ButtonTone::Primary
-                            } else {
-                                ButtonTone::Secondary
-                            };
-                            if styled_button(
-                                ui,
-                                Some(icons::MOUSE_POINTER_2),
-                                "Chọn",
-                                sel_tone,
-                                true,
-                                false,
-                            )
-                            .on_hover_text(keymap.tooltip(KeyAction::ToolSelect, "Chọn / sửa box"))
-                            .clicked()
-                            {
-                                state.gesture = None;
-                                state.tool = Tool::Select;
-                            }
-                            let pan_tone = if matches!(state.tool, Tool::Pan) {
-                                ButtonTone::Primary
-                            } else {
-                                ButtonTone::Secondary
-                            };
-                            if styled_button(ui, Some(icons::HAND), "Kéo", pan_tone, true, false)
-                                .on_hover_text(keymap.tooltip(KeyAction::PanHold, "Kéo ảnh"))
-                                .clicked()
-                            {
-                                state.gesture = None;
-                                state.tool = Tool::Pan;
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icon_button(
-                                    ui,
-                                    icons::REDO_2,
-                                    &keymap.tooltip(KeyAction::Redo, "Làm lại"),
-                                    can_redo,
-                                )
-                                .clicked()
-                                    && let (Some(img), Some(fp)) = (active_img, cached_fp)
-                                    && let Some(snap) = state.history.pop_redo(
-                                        &img.path,
-                                        &img.annotations,
-                                        &img.status,
-                                    )
-                                {
-                                    state
-                                        .save_states
-                                        .insert(img.path.clone(), SaveStatus::Saving);
-                                    commands.push(LabelCommand::SaveAnnotations {
-                                        image_path: img.path.clone(),
-                                        annotations: snap.annotations,
-                                        status: snap.status,
-                                        fingerprint: fp.to_owned(),
+                        if let Some(img) = active_img {
+                            image_status_chip(ui, img);
+                        }
+
+                        // Pending negative candidate review
+                        if let Some(img) = active_img {
+                            let pending_negs: Vec<_> = img
+                                .negative_candidates
+                                .iter()
+                                .filter(|c| c.review_status == "needs_review")
+                                .collect();
+                            if !pending_negs.is_empty() {
+                                ui.separator();
+                                ui.label(theme::semibold_text(
+                                    "AI không thấy đối tượng nào",
+                                    11.5,
+                                    WARN,
+                                ));
+                                let confirmable =
+                                    cached_fp.and_then(|fp| confirmable_empty_candidate(img, fp));
+                                for cand in pending_negs {
+                                    let can_confirm = can_edit
+                                        && confirmable.as_ref() == Some(&cand.id)
+                                        && state.reviewing_candidate_id.is_none();
+                                    ui.horizontal(|ui| {
+                                        if styled_button(
+                                            ui,
+                                            Some(icons::CHECK),
+                                            "Ảnh trống",
+                                            ButtonTone::Primary,
+                                            can_confirm,
+                                            false,
+                                        )
+                                        .on_hover_text(
+                                            keymap.tooltip(
+                                                KeyAction::MarkReviewed,
+                                                "Duyệt ảnh trống",
+                                            ),
+                                        )
+                                        .clicked()
+                                        {
+                                            state.reviewing_candidate_id = Some(cand.id.clone());
+                                            commands.push(LabelCommand::ReviewNegativeCandidate {
+                                                candidate_id: cand.id.clone(),
+                                                action: "confirmed_negative".to_owned(),
+                                                fingerprint: cached_fp.map(str::to_owned),
+                                            });
+                                        }
+                                        if styled_button(
+                                            ui,
+                                            Some(icons::BAN),
+                                            "Có đối tượng",
+                                            ButtonTone::Danger,
+                                            can_edit && state.reviewing_candidate_id.is_none(),
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            state.reviewing_candidate_id = Some(cand.id.clone());
+                                            commands.push(LabelCommand::ReviewNegativeCandidate {
+                                                candidate_id: cand.id.clone(),
+                                                action: "rejected".to_owned(),
+                                                fingerprint: None,
+                                            });
+                                        }
                                     });
                                 }
-                                if icon_button(
-                                    ui,
-                                    icons::UNDO_2,
-                                    &keymap.tooltip(KeyAction::Undo, "Hoàn tác"),
-                                    can_undo,
-                                )
-                                .clicked()
-                                    && let (Some(img), Some(fp)) = (active_img, cached_fp)
-                                    && let Some(snap) = state.history.pop_undo(
-                                        &img.path,
-                                        &img.annotations,
-                                        &img.status,
-                                    )
-                                {
-                                    state
-                                        .save_states
-                                        .insert(img.path.clone(), SaveStatus::Saving);
-                                    commands.push(LabelCommand::SaveAnnotations {
-                                        image_path: img.path.clone(),
-                                        annotations: snap.annotations,
-                                        status: snap.status,
-                                        fingerprint: fp.to_owned(),
+                            }
+                        }
+
+                        // Active Boxes list
+                        if let Some(img) = active_img {
+                            let active_boxes: Vec<&Annotation> = img
+                                .annotations
+                                .iter()
+                                .filter(|a| a.review_status != "rejected")
+                                .collect();
+                            ui.separator();
+                            ui.label(theme::semibold_text(
+                                format!("Box trên ảnh ({})", active_boxes.len()),
+                                12.0,
+                                TEXT,
+                            ));
+                            if active_boxes.is_empty() {
+                                ui.label(
+                                    egui::RichText::new("Chưa có box")
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                );
+                            } else {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                for ann in active_boxes {
+                                    let selected = state.selected_annotation_id.as_deref()
+                                        == Some(ann.id.as_str());
+                                    let is_pending_ai =
+                                        ann.source == "ai" && ann.review_status == "needs_review";
+                                    let col = class_color(ann.class_id);
+                                    let bg = if selected {
+                                        BLUE_SOFT
+                                    } else {
+                                        Color32::from_rgb(0x20, 0x20, 0x2c)
+                                    };
+                                    let row_builder = egui::UiBuilder::new()
+                                        .id_salt(&ann.id)
+                                        .sense(Sense::click());
+                                    let row = ui.scope_builder(row_builder, |ui| {
+                                        Frame::new()
+                                            .fill(bg)
+                                            .stroke(Stroke::new(
+                                                1.0,
+                                                if selected { BLUE_BORDER } else { LINE_SOFT },
+                                            ))
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(Margin::symmetric(7, 4))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    let (dot_r, _) = ui.allocate_exact_size(
+                                                        vec2(8.0, 8.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    ui.painter().circle_filled(
+                                                        dot_r.center(),
+                                                        3.8,
+                                                        col,
+                                                    );
+                                                    let lbl_text = match ann.confidence {
+                                                        Some(c) if ann.source == "ai" => format!(
+                                                            "{} · {}%",
+                                                            class_name_for(
+                                                                &project.class_names,
+                                                                ann.class_id
+                                                            ),
+                                                            (c * 100.0).round() as u32
+                                                        ),
+                                                        _ => class_name_for(
+                                                            &project.class_names,
+                                                            ann.class_id,
+                                                        ),
+                                                    };
+                                                    let lbl_resp = ui.add(
+                                                        egui::Label::new(theme::medium_text(
+                                                            lbl_text,
+                                                            11.5,
+                                                            if is_pending_ai { WARN } else { TEXT },
+                                                        ))
+                                                        .truncate()
+                                                        .sense(Sense::click()),
+                                                    );
+                                                    if lbl_resp.clicked() {
+                                                        state.selected_annotation_id =
+                                                            Some(ann.id.clone());
+                                                    }
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            if icon_button(
+                                                                ui,
+                                                                icons::TRASH_2,
+                                                                "Xóa box",
+                                                                can_edit,
+                                                            )
+                                                            .clicked()
+                                                                && let Some(fp) = cached_fp
+                                                            {
+                                                                delete_annotation(
+                                                                    state,
+                                                                    img,
+                                                                    &project.class_names,
+                                                                    &ann.id,
+                                                                    fp,
+                                                                    commands,
+                                                                );
+                                                            }
+                                                            if is_pending_ai
+                                                                && icon_button(
+                                                                    ui,
+                                                                    icons::CHECK,
+                                                                    "Duyệt box này",
+                                                                    can_edit,
+                                                                )
+                                                                .clicked()
+                                                                && let Some(fp) = cached_fp
+                                                            {
+                                                                let next: Vec<Annotation> = img
+                                                                    .annotations
+                                                                    .iter()
+                                                                    .map(|a| {
+                                                                        if a.id == ann.id {
+                                                                            let mut c = a.clone();
+                                                                            c.review_status =
+                                                                                "reviewed"
+                                                                                    .to_owned();
+                                                                            c
+                                                                        } else {
+                                                                            a.clone()
+                                                                        }
+                                                                    })
+                                                                    .collect();
+                                                                state.commit_annotations(
+                                                                    img,
+                                                                    &project.class_names,
+                                                                    next,
+                                                                    None,
+                                                                    fp,
+                                                                    commands,
+                                                                );
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            });
                                     });
+                                    if row.response.clicked() {
+                                        state.selected_annotation_id = Some(ann.id.clone());
+                                    }
                                 }
-                            });
-                        });
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                            }
+                        }
 
                         ui.separator();
-
                         // Classes Section
                         let project_has_labels = project.has_any_labels_or_candidates();
                         let shortcuts = class_shortcuts(&project.class_names, keymap);
@@ -932,13 +1178,12 @@ fn show_tools_panel(
                         ui.horizontal(|ui| {
                             ui.label(theme::semibold_text("Lớp", 12.0, TEXT));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let btn_lbl = if project.class_names.is_empty() {
-                                    "Khai báo"
-                                } else if project_has_labels {
-                                    "Thêm lớp"
-                                } else {
-                                    "Sửa lớp"
-                                };
+                                let btn_lbl =
+                                    if project.class_names.is_empty() || project_has_labels {
+                                        "Thêm lớp"
+                                    } else {
+                                        "Sửa lớp"
+                                    };
                                 if styled_button(
                                     ui,
                                     Some(icons::PLUS),
@@ -963,9 +1208,9 @@ fn show_tools_panel(
 
                         if let Some(mut draft) = state.class_draft.take() {
                             let hint = if project_has_labels {
-                                "Mỗi dòng một lớp mới..."
+                                "Mỗi dòng một lớp mới"
                             } else {
-                                "Mỗi dòng một tên lớp..."
+                                "Mỗi dòng một lớp"
                             };
                             ui.add(
                                 TextEdit::multiline(&mut draft)
@@ -995,7 +1240,7 @@ fn show_tools_panel(
                                         .collect();
                                     if raw_lines.is_empty() {
                                         state.class_error =
-                                            Some("Hãy nhập ít nhất một tên lớp.".to_owned());
+                                            Some("Hãy nhập ít nhất một lớp.".to_owned());
                                     } else {
                                         let next = if project_has_labels {
                                             let mut v = project.class_names.clone();
@@ -1010,12 +1255,12 @@ fn show_tools_panel(
                                             || next.iter().any(|s| s.chars().count() > 200)
                                         {
                                             state.class_error = Some(
-                                                "Tối đa 1000 lớp, mỗi tên tối đa 200 ký tự."
+                                                "Tối đa 1000 lớp, mỗi tên không quá 200 ký tự."
                                                     .to_owned(),
                                             );
                                         } else if unique.len() != next.len() {
                                             state.class_error =
-                                                Some("Tên lớp bị trùng nhau.".to_owned());
+                                                Some("Có hai lớp trùng tên.".to_owned());
                                         } else {
                                             state.class_error = None;
                                             state.applying_classes = true;
@@ -1046,7 +1291,7 @@ fn show_tools_panel(
                             }
                         } else if project.class_names.is_empty() {
                             ui.label(
-                                egui::RichText::new("Chưa khai báo lớp")
+                                egui::RichText::new("Chưa có lớp")
                                     .size(11.5)
                                     .color(TEXT_MUTED),
                             );
@@ -1067,7 +1312,7 @@ fn show_tools_panel(
                                     let bg = if active_draw {
                                         BLUE_SOFT
                                     } else if resp.hovered() {
-                                        Color32::from_rgb(0x22, 0x26, 0x2d)
+                                        Color32::from_rgb(0x24, 0x24, 0x30)
                                     } else {
                                         Color32::TRANSPARENT
                                     };
@@ -1182,217 +1427,6 @@ fn show_tools_panel(
                                 });
                             }
                             ui.spacing_mut().item_spacing.y = 8.0;
-                        }
-
-                        // Pending negative candidate review
-                        if let Some(img) = active_img {
-                            let pending_negs: Vec<_> = img
-                                .negative_candidates
-                                .iter()
-                                .filter(|c| c.review_status == "needs_review")
-                                .collect();
-                            if !pending_negs.is_empty() {
-                                ui.separator();
-                                ui.label(theme::semibold_text(
-                                    "Ảnh trống AI chờ xác nhận",
-                                    11.5,
-                                    WARN,
-                                ));
-                                let confirmable =
-                                    cached_fp.and_then(|fp| confirmable_empty_candidate(img, fp));
-                                for cand in pending_negs {
-                                    let can_confirm = can_edit
-                                        && confirmable.as_ref() == Some(&cand.id)
-                                        && state.reviewing_candidate_id.is_none();
-                                    ui.horizontal(|ui| {
-                                        if styled_button(
-                                            ui,
-                                            Some(icons::CHECK),
-                                            "Xác nhận trống (Enter)",
-                                            ButtonTone::Primary,
-                                            can_confirm,
-                                            false,
-                                        )
-                                        .clicked()
-                                        {
-                                            state.reviewing_candidate_id = Some(cand.id.clone());
-                                            commands.push(LabelCommand::ReviewNegativeCandidate {
-                                                candidate_id: cand.id.clone(),
-                                                action: "confirmed_negative".to_owned(),
-                                                fingerprint: cached_fp.map(str::to_owned),
-                                            });
-                                        }
-                                        if styled_button(
-                                            ui,
-                                            Some(icons::BAN),
-                                            "Loại",
-                                            ButtonTone::Danger,
-                                            can_edit && state.reviewing_candidate_id.is_none(),
-                                            false,
-                                        )
-                                        .clicked()
-                                        {
-                                            state.reviewing_candidate_id = Some(cand.id.clone());
-                                            commands.push(LabelCommand::ReviewNegativeCandidate {
-                                                candidate_id: cand.id.clone(),
-                                                action: "rejected".to_owned(),
-                                                fingerprint: None,
-                                            });
-                                        }
-                                    });
-                                }
-                            }
-                        }
-
-                        // Active Boxes list
-                        if let Some(img) = active_img {
-                            let active_boxes: Vec<&Annotation> = img
-                                .annotations
-                                .iter()
-                                .filter(|a| a.review_status != "rejected")
-                                .collect();
-                            ui.separator();
-                            ui.label(theme::semibold_text(
-                                format!("Box trên ảnh ({})", active_boxes.len()),
-                                12.0,
-                                TEXT,
-                            ));
-                            if active_boxes.is_empty() {
-                                ui.label(
-                                    egui::RichText::new("Chưa có box")
-                                        .size(11.5)
-                                        .color(TEXT_MUTED),
-                                );
-                            } else {
-                                ui.spacing_mut().item_spacing.y = 3.0;
-                                for ann in active_boxes {
-                                    let selected = state.selected_annotation_id.as_deref()
-                                        == Some(ann.id.as_str());
-                                    let is_pending_ai =
-                                        ann.source == "ai" && ann.review_status == "needs_review";
-                                    let col = class_color(ann.class_id);
-                                    let bg = if selected {
-                                        BLUE_SOFT
-                                    } else {
-                                        Color32::from_rgb(0x1f, 0x22, 0x28)
-                                    };
-                                    let row_builder = egui::UiBuilder::new()
-                                        .id_salt(&ann.id)
-                                        .sense(Sense::click());
-                                    let row = ui.scope_builder(row_builder, |ui| {
-                                        Frame::new()
-                                            .fill(bg)
-                                            .stroke(Stroke::new(
-                                                1.0,
-                                                if selected { BLUE_BORDER } else { LINE_SOFT },
-                                            ))
-                                            .corner_radius(CornerRadius::same(5))
-                                            .inner_margin(Margin::symmetric(7, 4))
-                                            .show(ui, |ui| {
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                                    let (dot_r, _) = ui.allocate_exact_size(
-                                                        vec2(8.0, 8.0),
-                                                        Sense::hover(),
-                                                    );
-                                                    ui.painter().circle_filled(
-                                                        dot_r.center(),
-                                                        3.8,
-                                                        col,
-                                                    );
-                                                    let lbl_text = match ann.confidence {
-                                                        Some(c) if ann.source == "ai" => format!(
-                                                            "{} · {}%",
-                                                            class_name_for(
-                                                                &project.class_names,
-                                                                ann.class_id
-                                                            ),
-                                                            (c * 100.0).round() as u32
-                                                        ),
-                                                        _ => class_name_for(
-                                                            &project.class_names,
-                                                            ann.class_id,
-                                                        ),
-                                                    };
-                                                    let lbl_resp = ui.add(
-                                                        egui::Label::new(theme::medium_text(
-                                                            lbl_text,
-                                                            11.5,
-                                                            if is_pending_ai { WARN } else { TEXT },
-                                                        ))
-                                                        .truncate()
-                                                        .sense(Sense::click()),
-                                                    );
-                                                    if lbl_resp.clicked() {
-                                                        state.selected_annotation_id =
-                                                            Some(ann.id.clone());
-                                                    }
-                                                    ui.with_layout(
-                                                        Layout::right_to_left(Align::Center),
-                                                        |ui| {
-                                                            if icon_button(
-                                                                ui,
-                                                                icons::TRASH_2,
-                                                                "Xóa box",
-                                                                can_edit,
-                                                            )
-                                                            .clicked()
-                                                                && let Some(fp) = cached_fp
-                                                            {
-                                                                delete_annotation(
-                                                                    state,
-                                                                    img,
-                                                                    &project.class_names,
-                                                                    &ann.id,
-                                                                    fp,
-                                                                    commands,
-                                                                );
-                                                            }
-                                                            if is_pending_ai
-                                                                && icon_button(
-                                                                    ui,
-                                                                    icons::CHECK,
-                                                                    "Duyệt gợi ý",
-                                                                    can_edit,
-                                                                )
-                                                                .clicked()
-                                                                && let Some(fp) = cached_fp
-                                                            {
-                                                                let next: Vec<Annotation> = img
-                                                                    .annotations
-                                                                    .iter()
-                                                                    .map(|a| {
-                                                                        if a.id == ann.id {
-                                                                            let mut c = a.clone();
-                                                                            c.review_status =
-                                                                                "reviewed"
-                                                                                    .to_owned();
-                                                                            c
-                                                                        } else {
-                                                                            a.clone()
-                                                                        }
-                                                                    })
-                                                                    .collect();
-                                                                state.commit_annotations(
-                                                                    img,
-                                                                    &project.class_names,
-                                                                    next,
-                                                                    None,
-                                                                    fp,
-                                                                    commands,
-                                                                );
-                                                            }
-                                                        },
-                                                    );
-                                                });
-                                            });
-                                    });
-                                    if row.response.clicked() {
-                                        state.selected_annotation_id = Some(ann.id.clone());
-                                    }
-                                }
-                                ui.spacing_mut().item_spacing.y = 8.0;
-                            }
                         }
 
                         ui.separator();
@@ -1510,6 +1544,88 @@ fn show_tools_panel(
     });
 }
 
+/// One line on top of the inspector saying what is left to do on this image.
+fn image_status_chip(ui: &mut Ui, img: &ProjectImage) {
+    let pending = img
+        .annotations
+        .iter()
+        .filter(|a| a.source == "ai" && a.review_status == "needs_review")
+        .count();
+    let (icon, text, color) = if img.has_pending_negative() {
+        (
+            icons::SPARKLES,
+            "AI không thấy đối tượng".to_owned(),
+            theme::WARN,
+        )
+    } else if pending > 0 {
+        (
+            icons::SPARKLES,
+            format!("{pending} gợi ý AI chờ duyệt"),
+            theme::WARN,
+        )
+    } else if img.status == "reviewed" {
+        (icons::CIRCLE_CHECK, "Ảnh đã duyệt".to_owned(), theme::OK)
+    } else if img.active_box_count() == 0 {
+        (
+            icons::SQUARE,
+            "Chưa có box".to_owned(),
+            theme::TEXT_SECONDARY,
+        )
+    } else {
+        (icons::CHECK, "Chưa duyệt".to_owned(), theme::TEXT_SECONDARY)
+    };
+    Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(
+            color.r(),
+            color.g(),
+            color.b(),
+            20,
+        ))
+        .stroke(Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 70),
+        ))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(theme::icon_text(icon, 15.0, color));
+                ui.label(theme::medium_text(text, 13.0, color));
+            });
+        });
+}
+
+/// Undo or redo the last label change of the image.
+fn step_history(
+    state: &mut LabelWorkspaceState,
+    img: &ProjectImage,
+    fp: &str,
+    redo: bool,
+    commands: &mut Vec<LabelCommand>,
+) {
+    let snap = if redo {
+        state
+            .history
+            .pop_redo(&img.path, &img.annotations, &img.status)
+    } else {
+        state
+            .history
+            .pop_undo(&img.path, &img.annotations, &img.status)
+    };
+    if let Some(snap) = snap {
+        state
+            .save_states
+            .insert(img.path.clone(), SaveStatus::Saving);
+        commands.push(LabelCommand::SaveAnnotations {
+            image_path: img.path.clone(),
+            annotations: snap.annotations,
+            status: snap.status,
+            fingerprint: fp.to_owned(),
+        });
+    }
+}
+
 fn delete_annotation(
     state: &mut LabelWorkspaceState,
     img: &ProjectImage,
@@ -1589,6 +1705,53 @@ fn toggle_reviewed(
             commands,
         );
     }
+}
+
+/// Enter and the "Duyệt ảnh" button: approve every pending AI suggestion, or confirm the pending
+/// empty image, mark the image reviewed and move on to the next unfinished one.
+fn review_and_next(
+    state: &mut LabelWorkspaceState,
+    project: &ProjectState,
+    img: &ProjectImage,
+    fp: &str,
+    commands: &mut Vec<LabelCommand>,
+) {
+    if img.has_pending_negative() {
+        if state.reviewing_candidate_id.is_none()
+            && let Some(cid) = confirmable_empty_candidate(img, fp)
+        {
+            state.reviewing_candidate_id = Some(cid.clone());
+            commands.push(LabelCommand::ReviewNegativeCandidate {
+                candidate_id: cid,
+                action: "confirmed_negative".to_owned(),
+                fingerprint: Some(fp.to_owned()),
+            });
+            state.step_image(project, 1, true, commands);
+        }
+        return;
+    }
+    let next: Vec<Annotation> = img
+        .annotations
+        .iter()
+        .map(|a| {
+            if a.source == "ai" && a.review_status == "needs_review" {
+                let mut c = a.clone();
+                c.review_status = "reviewed".to_owned();
+                c
+            } else {
+                a.clone()
+            }
+        })
+        .collect();
+    state.commit_annotations(
+        img,
+        &project.class_names,
+        next,
+        Some("reviewed"),
+        fp,
+        commands,
+    );
+    state.step_image(project, 1, true, commands);
 }
 
 fn review_all_ai_suggestions(
@@ -1988,47 +2151,11 @@ fn handle_label_shortcuts(
         return;
     }
 
-    // MarkReviewed: approve all pending AI suggestions, or confirm the pending empty image, then step to next todo
     if pressed_review {
         if let (Some(img), Some(fp)) = (active_img, cached_fp)
             && can_edit
         {
-            if img.has_pending_negative() {
-                if state.reviewing_candidate_id.is_none()
-                    && let Some(cid) = confirmable_empty_candidate(img, fp)
-                {
-                    state.reviewing_candidate_id = Some(cid.clone());
-                    commands.push(LabelCommand::ReviewNegativeCandidate {
-                        candidate_id: cid,
-                        action: "confirmed_negative".to_owned(),
-                        fingerprint: Some(fp.to_owned()),
-                    });
-                    state.step_image(project, 1, true, commands);
-                }
-                return;
-            }
-            let next: Vec<Annotation> = img
-                .annotations
-                .iter()
-                .map(|a| {
-                    if a.source == "ai" && a.review_status == "needs_review" {
-                        let mut c = a.clone();
-                        c.review_status = "reviewed".to_owned();
-                        c
-                    } else {
-                        a.clone()
-                    }
-                })
-                .collect();
-            state.commit_annotations(
-                img,
-                &project.class_names,
-                next,
-                Some("reviewed"),
-                fp,
-                commands,
-            );
-            state.step_image(project, 1, true, commands);
+            review_and_next(state, project, img, fp, commands);
         }
         return;
     }
@@ -2256,6 +2383,7 @@ mod tests {
         state: LabelWorkspaceState,
         project: ProjectState,
         textures: ImageTextureCache,
+        thumbs: ThumbnailTextureCache,
         keymap: Keymap,
         revision: u64,
         saves: usize,
@@ -2292,6 +2420,7 @@ mod tests {
                 },
                 project,
                 textures: ImageTextureCache::new(std::sync::Arc::new(|| {})),
+                thumbs: ThumbnailTextureCache::new(std::sync::Arc::new(|| {})),
                 keymap: Keymap::default(),
                 revision: 1,
                 saves: 0,
@@ -2322,6 +2451,7 @@ mod tests {
                 state,
                 project,
                 textures,
+                thumbs,
                 keymap,
                 revision,
                 ..
@@ -2330,7 +2460,7 @@ mod tests {
                 textures.poll(ui.ctx(), Some(&state.active_path));
                 if !std::mem::replace(&mut ran, true) {
                     commands = show_label_tab(
-                        ui, state, project, *revision, 1, true, textures, keymap, false,
+                        ui, state, project, *revision, 1, true, textures, thumbs, keymap, false,
                     );
                 }
             });
@@ -2462,8 +2592,9 @@ mod tests {
         let (_, row) = b
             .texts
             .iter()
-            .filter(|(text, at)| text == "Body" && at.x > 1120.0)
-            .max_by(|x, y| x.1.y.total_cmp(&y.1.y))
+            // The box list comes before the class list in the inspector.
+            .filter(|(text, at)| text == "Body" && at.x > 1080.0)
+            .min_by(|x, y| x.1.y.total_cmp(&y.1.y))
             .cloned()
             .unwrap();
         b.drag((row.x + 90.0, row.y + 6.0), (row.x + 90.0, row.y + 6.0));
@@ -2521,6 +2652,21 @@ mod tests {
         let mut next = previous.clone();
         keep_one_box_per_object(&mut next, &previous, &classes);
         assert_eq!(ids(&next), ["high"]);
+    }
+
+    #[test]
+    fn a_filter_that_hides_the_open_image_opens_the_first_one_it_lists() {
+        let mut b = Bench::new();
+        b.project.images[1].status = "reviewed".to_owned();
+        b.state.query = ImageQuery::status(crate::ui::label::filters::ImageFilter::Reviewed);
+        b.frame(Vec::new());
+        assert_eq!(b.state.active_path, "other.png");
+
+        // Reviewing does not move the open image just because it left the list.
+        b.project.images[1].status = "ready".to_owned();
+        b.revision += 1;
+        b.frame(Vec::new());
+        assert_eq!(b.state.active_path, "other.png");
     }
 
     #[test]

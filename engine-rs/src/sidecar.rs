@@ -110,7 +110,7 @@ fn read_json_bytes(path: &Path) -> EngineResult<Option<Vec<u8>>> {
         Err(e) => return Err(EngineError::Io(e)),
     };
     if meta.len() > MAX_JSON_BYTES {
-        return Err(EngineError::msg("tệp JSON quá lớn"));
+        return Err(EngineError::msg("tệp nhãn quá lớn"));
     }
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
@@ -125,7 +125,7 @@ fn decode_json(data: &[u8]) -> EngineResult<Map<String, Value>> {
     let val: Value = serde_json::from_str(stripped)?;
     match val {
         Value::Object(map) => Ok(map),
-        _ => Err(EngineError::msg("JSON không phải object LabelMe")),
+        _ => Err(EngineError::msg("không phải tệp nhãn LabelMe")),
     }
 }
 
@@ -777,7 +777,7 @@ fn parse_doc(
         && (w != width || h != height)
     {
         return Err(EngineError::msg(format!(
-            "JSON ghi kích thước {w}×{h} nhưng ảnh là {width}×{height}"
+            "Tệp nhãn ghi kích thước {w}×{h} nhưng ảnh là {width}×{height}"
         )));
     }
 
@@ -1114,7 +1114,7 @@ fn write_one_sidecar(
     let unreadable = |err: EngineError| {
         SidecarWrite::Failed(json!({
             "path": path.to_string_lossy(),
-            "message": format!("Không đọc được JSON hiện có, không ghi đè: {err}"),
+            "message": format!("Không đọc được tệp nhãn cũ nên chưa lưu: {err}"),
         }))
     };
     let current = match read_json_bytes(path) {
@@ -1133,7 +1133,7 @@ fn write_one_sidecar(
     if written && let Err(err) = atomic_write(path, &data) {
         return Ok(SidecarWrite::Failed(json!({
             "path": path.to_string_lossy(),
-            "message": format!("Không ghi được JSON: {err}"),
+            "message": format!("Không lưu được tệp nhãn: {err}"),
         })));
     }
     Ok(SidecarWrite::Stored {
@@ -1267,7 +1267,7 @@ pub fn sync_conn(
             Err(err) => {
                 errors.push(json!({
                     "path": path.to_string_lossy(),
-                    "message": format!("Không đọc được JSON: {err}"),
+                    "message": format!("Không đọc được tệp nhãn: {err}"),
                 }));
                 continue;
             }
@@ -1290,7 +1290,7 @@ pub fn sync_conn(
             Err(err) => {
                 errors.push(json!({
                     "path": path.to_string_lossy(),
-                    "message": format!("JSON không hợp lệ, giữ nhãn hiện tại: {err}"),
+                    "message": format!("Tệp nhãn bị hỏng, giữ nhãn đang có: {err}"),
                 }));
                 continue;
             }
@@ -1329,7 +1329,7 @@ pub fn sync_conn(
             Err(err) => {
                 errors.push(json!({
                     "path": path.to_string_lossy(),
-                    "message": format!("JSON không hợp lệ, giữ nhãn hiện tại: {err}"),
+                    "message": format!("Tệp nhãn bị hỏng, giữ nhãn đang có: {err}"),
                 }));
                 continue;
             }
@@ -1408,7 +1408,7 @@ fn open_conn(project_value: &str) -> EngineResult<Connection> {
     let project = resolve_existing(project_value)?;
     if !has_ext(&project, ".ffproj") || !project.is_file() || !is_frameforge_project(&project)? {
         return Err(EngineError::msg(
-            "Hãy chọn một tệp dự án FrameForge .ffproj.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
     let conn = connect(&project)?;

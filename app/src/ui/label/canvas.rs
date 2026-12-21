@@ -7,11 +7,13 @@ use crate::icons;
 use crate::state::keymap::{KeyAction, Keymap};
 use crate::state::project::{Annotation, ProjectImage, format_vi_count};
 use crate::textures::TextureLookup;
-use crate::theme::{self, BLUE, DANGER, LINE_SOFT, OK, PANEL_INSET, TEXT_MUTED, TEXT_SECONDARY};
+use crate::theme::{self, BLUE, DANGER, LINE, OK, PANEL_INSET, TEXT, TEXT_MUTED, TEXT_SECONDARY};
 use crate::ui::label::geometry::{
     Point, ResizeHandle, boxes_at, clamp_f64, class_color, class_name_for, move_box, resize_box,
 };
-use crate::ui::widgets::{ButtonTone, empty_state, icon_button, panel_frame, styled_button};
+use crate::ui::widgets::{
+    ButtonTone, button_width, empty_state, icon_button, icon_toggle, styled_button,
+};
 
 pub const MIN_ZOOM: f32 = 0.25;
 pub const MAX_ZOOM: f32 = 32.0;
@@ -228,6 +230,8 @@ pub enum CanvasAction {
     OpenFolder,
     OpenKeymap,
     CommitAnnotations(Vec<Annotation>, Option<String>),
+    Undo,
+    Redo,
 }
 
 pub fn handle_positions(box_item: &Annotation) -> [(ResizeHandle, Point); 8] {
@@ -247,6 +251,17 @@ pub fn handle_positions(box_item: &Annotation) -> [(ResizeHandle, Point); 8] {
         (ResizeHandle::Sw, Point { x, y: y2 }),
         (ResizeHandle::W, Point { x, y: cy }),
     ]
+}
+
+fn pill_divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(13.0, 22.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            pos2(rect.center().x, rect.top()),
+            pos2(rect.center().x, rect.bottom()),
+        ],
+        Stroke::new(1.0, LINE),
+    );
 }
 
 fn draw_dashed_rect(painter: &egui::Painter, rect: Rect, stroke: Stroke, dash: f32, gap: f32) {
@@ -284,12 +299,14 @@ pub fn show_canvas_panel(
     keymap: &Keymap,
     space_held: bool,
     save_status: &SaveStatus,
+    history: (bool, bool),
+    draw_class: usize,
 ) -> Option<CanvasAction> {
     let mut action = None;
     let mut canvas_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
 
-    panel_frame().show(&mut canvas_ui, |ui| {
-        ui.set_min_size(rect.size() - vec2(2.0, 2.0));
+    egui::Frame::new().show(&mut canvas_ui, |ui| {
+        ui.set_min_size(rect.size());
         let Some(image) = image else {
             let (stage_rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
             ui.painter()
@@ -298,7 +315,7 @@ pub fn show_canvas_panel(
             if empty_state(
                 &mut empty_ui,
                 icons::CROSSHAIR,
-                "Mở thư mục ảnh hoặc trích xuất từ video để bắt đầu gán nhãn",
+                "Mở thư mục ảnh để gán nhãn",
                 Some("Mở thư mục"),
             ) {
                 action = Some(CanvasAction::OpenFolder);
@@ -311,128 +328,40 @@ pub fn show_canvas_panel(
             .iter()
             .filter(|a| a.source == "ai" && a.review_status == "needs_review")
             .count();
-        let pending_neg_count = image
-            .negative_candidates
-            .iter()
-            .filter(|c| c.review_status == "needs_review")
-            .count();
 
-        // Top canvas toolbar
-        let toolbar_h = 38.0;
-        let (tb_rect, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), toolbar_h), Sense::hover());
-        ui.painter().line_segment(
-            [tb_rect.left_bottom(), tb_rect.right_bottom()],
-            Stroke::new(1.0, LINE_SOFT),
-        );
-        let mut tb_ui = ui.new_child(
+        // Above the image: where it is in the list, which file, zoom and whether it is saved.
+        let (meta_rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+        let mut meta = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(tb_rect.shrink2(vec2(8.0, 0.0)))
+                .max_rect(meta_rect.shrink2(vec2(14.0, 0.0)))
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        tb_ui.spacing_mut().item_spacing.x = 5.0;
-
-        if icon_button(
-            &mut tb_ui,
-            icons::ARROW_LEFT,
-            &keymap.tooltip(KeyAction::PrevImage, "Ảnh trước"),
-            can_step,
-        )
-        .clicked()
-        {
-            action = Some(CanvasAction::StepImage(-1));
-        }
+        meta.spacing_mut().item_spacing.x = 8.0;
         let pos_text = match visible_index {
             Some(i) => format!(
                 "{} / {}",
                 format_vi_count(i + 1),
                 format_vi_count(visible_count)
             ),
-            None => format!("- / {}", format_vi_count(visible_count)),
+            None => format!("– / {}", format_vi_count(visible_count)),
         };
-        tb_ui.label(
-            egui::RichText::new(pos_text)
-                .size(11.5)
-                .color(TEXT_SECONDARY),
+        meta.label(theme::semibold_text(pos_text, 12.5, TEXT));
+        let where_from = match (image.video_source(), image.timestamp_seconds) {
+            (Some(video), Some(t)) => format!(
+                "{} · {}:{:02}",
+                video.rsplit(['\\', '/']).next().unwrap_or(video),
+                (t / 60.0) as u32,
+                (t % 60.0) as u32
+            ),
+            _ => image.file_name().to_owned(),
+        };
+        meta.add(
+            egui::Label::new(egui::RichText::new(where_from).size(12.0).color(TEXT_MUTED))
+                .truncate(),
         );
-        if icon_button(
-            &mut tb_ui,
-            icons::ARROW_RIGHT,
-            &keymap.tooltip(KeyAction::NextImage, "Ảnh kế tiếp"),
-            can_step,
-        )
-        .clicked()
-        {
-            action = Some(CanvasAction::StepImage(1));
-        }
-
-        tb_ui.add_space(6.0);
-        if pending_ai_count > 0 {
-            if styled_button(
-                &mut tb_ui,
-                Some(icons::CHECK),
-                &format!("Duyệt tất cả ({pending_ai_count})"),
-                ButtonTone::Primary,
-                can_edit,
-                false,
-            )
-            .clicked()
-            {
-                action = Some(CanvasAction::ReviewAllSuggestions(true));
-            }
-            if styled_button(
-                &mut tb_ui,
-                Some(icons::BAN),
-                "Loại tất cả",
-                ButtonTone::Danger,
-                can_edit,
-                false,
-            )
-            .clicked()
-            {
-                action = Some(CanvasAction::ReviewAllSuggestions(false));
-            }
-        }
-
-        let is_reviewed = image.status == "reviewed";
-        let can_mark_reviewed =
-            can_edit && (is_reviewed || (pending_ai_count == 0 && pending_neg_count == 0));
-        let rev_tone = if is_reviewed {
-            ButtonTone::Primary
-        } else {
-            ButtonTone::Secondary
-        };
-        if styled_button(
-            &mut tb_ui,
-            Some(if is_reviewed {
-                icons::CIRCLE_CHECK
-            } else {
-                icons::CHECK
-            }),
-            "Đã review",
-            rev_tone,
-            can_mark_reviewed,
-            false,
-        )
-        .on_hover_text(keymap.tooltip(KeyAction::MarkReviewed, "Đánh dấu đã review"))
-        .clicked()
-        {
-            action = Some(CanvasAction::MarkReviewed);
-        }
-
-        if icon_button(
-            &mut tb_ui,
-            icons::TRASH_2,
-            &keymap.tooltip(KeyAction::DeleteSelected, "Xóa ảnh vào Thùng rác"),
-            !inference_busy,
-        )
-        .clicked()
-        {
-            action = Some(CanvasAction::DeleteCurrentImage);
-        }
-
-        tb_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
+        meta.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
             if icon_button(ui, icons::CIRCLE_HELP, "Phím tắt (?)", true).clicked() {
                 action = Some(CanvasAction::OpenKeymap);
             }
@@ -444,9 +373,9 @@ pub fn show_canvas_panel(
                     icons::UNLOCK
                 },
                 if *zoom_locked {
-                    "Đang khóa zoom khi chuyển ảnh"
+                    "Đang giữ mức phóng khi đổi ảnh"
                 } else {
-                    "Khóa zoom khi chuyển ảnh"
+                    "Giữ mức phóng khi đổi ảnh"
                 },
                 true,
             )
@@ -457,7 +386,7 @@ pub fn show_canvas_panel(
             if icon_button(
                 ui,
                 icons::MAXIMIZE_2,
-                &keymap.tooltip(KeyAction::ZoomReset, "Vừa khung"),
+                &keymap.tooltip(KeyAction::ZoomReset, "Vừa màn hình"),
                 true,
             )
             .clicked()
@@ -477,7 +406,7 @@ pub fn show_canvas_panel(
             }
             ui.label(
                 egui::RichText::new(format!("{}%", (*zoom * 100.0).round() as u32))
-                    .size(11.5)
+                    .size(12.0)
                     .color(TEXT_SECONDARY),
             );
             if icon_button(
@@ -490,27 +419,48 @@ pub fn show_canvas_panel(
             {
                 *zoom = (*zoom / ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
             }
-            if icon_button(ui, icons::CROSSHAIR, "Đường gióng khi vẽ", true).clicked() {
+            if icon_toggle(ui, icons::CROSSHAIR, "Đường canh khi vẽ", *show_crosshair).clicked()
+            {
                 *show_crosshair = !*show_crosshair;
             }
-            if icon_button(
+            if icon_toggle(
                 ui,
                 if *show_box_labels {
                     icons::EYE
                 } else {
                     icons::EYE_OFF
                 },
-                &keymap.tooltip(KeyAction::ToggleBoxLabels, "Ẩn/hiện nhãn box"),
-                true,
+                &keymap.tooltip(KeyAction::ToggleBoxLabels, "Ẩn / hiện tên lớp"),
+                *show_box_labels,
             )
             .clicked()
             {
                 *show_box_labels = !*show_box_labels;
             }
+            ui.add_space(8.0);
+            match save_status {
+                SaveStatus::Saved => {
+                    ui.label(egui::RichText::new("Đã lưu").size(12.0).color(OK));
+                }
+                SaveStatus::Saving => {
+                    ui.label(egui::RichText::new("Đang lưu...").size(12.0).color(BLUE));
+                }
+                SaveStatus::Error(err) => {
+                    if styled_button(ui, None, "Thử lại", ButtonTone::Secondary, true, false)
+                        .clicked()
+                    {
+                        action = Some(CanvasAction::RetrySave);
+                    }
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(err).size(12.0).color(DANGER))
+                            .truncate(),
+                    );
+                }
+            }
         });
 
         // Canvas stage + bottom footer
-        let footer_h = 26.0;
+        let footer_h = 60.0;
         let stage_h = (ui.available_height() - footer_h).max(100.0);
         let (stage_rect, stage_resp) =
             ui.allocate_exact_size(vec2(ui.available_width(), stage_h), Sense::click_and_drag());
@@ -529,7 +479,7 @@ pub fn show_canvas_panel(
             }
             Some(TextureLookup::Error(err)) => {
                 let mut err_ui = ui.new_child(egui::UiBuilder::new().max_rect(stage_rect));
-                if empty_state(&mut err_ui, icons::FILE_IMAGE, err, Some("Thử tải lại")) {
+                if empty_state(&mut err_ui, icons::FILE_IMAGE, err, Some("Tải lại")) {
                     action = Some(CanvasAction::RefreshPreview);
                 }
             }
@@ -839,7 +789,7 @@ pub fn show_canvas_panel(
                             let galley = painter.layout_no_wrap(
                                 tag,
                                 egui::FontId::new(11.0, theme::font_semibold()),
-                                Color32::from_rgb(0x0f, 0x12, 0x16),
+                                Color32::from_rgb(0x0f, 0x0f, 0x17),
                             );
                             let tag_h = galley.size().y + 4.0;
                             let tag_w = galley.size().x + 10.0;
@@ -852,7 +802,7 @@ pub fn show_canvas_panel(
                             painter.galley(
                                 tag_rect.min + vec2(5.0, 2.0),
                                 galley,
-                                Color32::from_rgb(0x0f, 0x12, 0x16),
+                                Color32::from_rgb(0x0f, 0x0f, 0x17),
                             );
                         }
 
@@ -863,7 +813,7 @@ pub fn show_canvas_panel(
                                 painter.rect(
                                     hrect,
                                     CornerRadius::same(2),
-                                    Color32::from_rgb(0xf7, 0xf9, 0xfc),
+                                    Color32::from_rgb(0xf9, 0xf9, 0xff),
                                     Stroke::new(1.5, color),
                                     StrokeKind::Inside,
                                 );
@@ -920,7 +870,7 @@ pub fn show_canvas_panel(
                     painter.text(
                         stage_rect.center(),
                         Align2::CENTER_CENTER,
-                        "Kích thước ảnh trên đĩa đã đổi",
+                        "Ảnh đã bị sửa bên ngoài app",
                         egui::FontId::new(13.0, theme::font_semibold()),
                         DANGER,
                     );
@@ -928,48 +878,164 @@ pub fn show_canvas_panel(
             }
         }
 
-        // Bottom canvas footer
+        // Under the image: one floating row with the tools and the decision.
         let (foot_rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), footer_h), Sense::hover());
-        ui.painter().line_segment(
-            [foot_rect.left_top(), foot_rect.right_top()],
-            Stroke::new(1.0, LINE_SOFT),
+        let is_reviewed = image.status == "reviewed";
+        let can_mark_reviewed = can_edit;
+        let review_label = if is_reviewed {
+            "Đã duyệt"
+        } else {
+            "Duyệt ảnh"
+        };
+        let approve_all = format!("Duyệt tất cả ({pending_ai_count})");
+        let mut width = 5.0 * 32.0 + 3.0 * 13.0 + 3.0 * 27.0 + 4.0 * 7.0 + 12.0;
+        width += button_width(ui, true, review_label, ButtonTone::Primary);
+        if pending_ai_count > 0 {
+            width += button_width(ui, true, &approve_all, ButtonTone::Secondary)
+                + button_width(ui, false, "Bỏ tất cả", ButtonTone::Secondary)
+                + 8.0;
+        }
+        let pill = Rect::from_center_size(
+            pos2(foot_rect.center().x, foot_rect.center().y - 2.0),
+            vec2(width.min(foot_rect.width() - 8.0), 42.0),
         );
-        let mut foot_ui = ui.new_child(
+        ui.painter().rect(
+            pill,
+            CornerRadius::same(12),
+            Color32::from_rgb(0x1a, 0x1a, 0x22),
+            Stroke::new(1.0, LINE),
+            StrokeKind::Inside,
+        );
+        let mut bar = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(foot_rect.shrink2(vec2(10.0, 0.0)))
+                .max_rect(pill.shrink2(vec2(6.0, 5.0)))
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        foot_ui.label(
-            egui::RichText::new(format!(
-                "{} · {}×{} px · {} box",
-                image.file_name(),
-                image.width,
-                image.height,
-                image.active_box_count()
-            ))
-            .size(11.0)
-            .color(TEXT_MUTED),
-        );
-        foot_ui.with_layout(
-            Layout::right_to_left(Align::Center),
-            |ui| match save_status {
-                SaveStatus::Saved => {
-                    ui.label(egui::RichText::new("Đã lưu").size(11.0).color(OK));
-                }
-                SaveStatus::Saving => {
-                    ui.label(egui::RichText::new("Đang lưu...").size(11.0).color(BLUE));
-                }
-                SaveStatus::Error(err) => {
-                    if styled_button(ui, None, "Thử lại", ButtonTone::Secondary, true, false)
-                        .clicked()
-                    {
-                        action = Some(CanvasAction::RetrySave);
-                    }
-                    ui.label(egui::RichText::new(err).size(11.0).color(DANGER));
-                }
-            },
-        );
+        bar.spacing_mut().item_spacing.x = 2.0;
+        let draw_tool = Tool::Draw(draw_class.min(class_names.len().saturating_sub(1)));
+        for (on, glyph, tip, next) in [
+            (
+                matches!(*tool, Tool::Select),
+                icons::MOUSE_POINTER_2,
+                keymap.tooltip(KeyAction::ToolSelect, "Chọn / sửa box"),
+                Tool::Select,
+            ),
+            (
+                matches!(*tool, Tool::Draw(_)),
+                icons::SQUARE,
+                keymap.tooltip(KeyAction::ToolDraw, "Vẽ box"),
+                draw_tool,
+            ),
+            (
+                matches!(*tool, Tool::Pan),
+                icons::HAND,
+                keymap.tooltip(KeyAction::PanHold, "Kéo ảnh"),
+                Tool::Pan,
+            ),
+        ] {
+            if icon_toggle(&mut bar, glyph, &tip, on).clicked()
+                && !(next == draw_tool && class_names.is_empty())
+            {
+                *gesture = None;
+                *tool = next;
+            }
+        }
+        if icon_button(
+            &mut bar,
+            icons::UNDO_2,
+            &keymap.tooltip(KeyAction::Undo, "Hoàn tác"),
+            history.0,
+        )
+        .clicked()
+        {
+            action = Some(CanvasAction::Undo);
+        }
+        if icon_button(
+            &mut bar,
+            icons::REDO_2,
+            &keymap.tooltip(KeyAction::Redo, "Làm lại"),
+            history.1,
+        )
+        .clicked()
+        {
+            action = Some(CanvasAction::Redo);
+        }
+        pill_divider(&mut bar);
+        if icon_button(
+            &mut bar,
+            icons::ARROW_LEFT,
+            &keymap.tooltip(KeyAction::PrevImage, "Ảnh trước"),
+            can_step,
+        )
+        .clicked()
+        {
+            action = Some(CanvasAction::StepImage(-1));
+        }
+        if pending_ai_count > 0 {
+            if styled_button(
+                &mut bar,
+                Some(icons::CHECK_CHECK),
+                &approve_all,
+                ButtonTone::Secondary,
+                can_edit,
+                false,
+            )
+            .clicked()
+            {
+                action = Some(CanvasAction::ReviewAllSuggestions(true));
+            }
+            if styled_button(
+                &mut bar,
+                None,
+                "Bỏ tất cả",
+                ButtonTone::Secondary,
+                can_edit,
+                false,
+            )
+            .clicked()
+            {
+                action = Some(CanvasAction::ReviewAllSuggestions(false));
+            }
+        }
+        if styled_button(
+            &mut bar,
+            Some(if is_reviewed {
+                icons::CIRCLE_CHECK
+            } else {
+                icons::CHECK
+            }),
+            review_label,
+            ButtonTone::Primary,
+            can_mark_reviewed,
+            false,
+        )
+        .on_hover_text(keymap.tooltip(KeyAction::MarkReviewed, "Duyệt ảnh"))
+        .clicked()
+        {
+            action = Some(CanvasAction::MarkReviewed);
+        }
+        if icon_button(
+            &mut bar,
+            icons::ARROW_RIGHT,
+            &keymap.tooltip(KeyAction::NextImage, "Ảnh sau"),
+            can_step,
+        )
+        .clicked()
+        {
+            action = Some(CanvasAction::StepImage(1));
+        }
+        pill_divider(&mut bar);
+        if icon_button(
+            &mut bar,
+            icons::TRASH_2,
+            &keymap.tooltip(KeyAction::DeleteSelected, "Xóa ảnh"),
+            !inference_busy,
+        )
+        .clicked()
+        {
+            action = Some(CanvasAction::DeleteCurrentImage);
+        }
     });
 
     action

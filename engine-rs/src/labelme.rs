@@ -132,7 +132,7 @@ fn scan_inputs(path_values: &Value) -> EngineResult<Vec<PathBuf>> {
         Value::String(s) => vec![s.clone()],
         Value::Array(arr) => {
             if arr.is_empty() || arr.len() > 10_000 {
-                return Err(EngineError::msg("Hãy chọn ảnh hoặc thư mục ảnh để nhập."));
+                return Err(EngineError::msg("Hãy chọn ảnh hoặc thư mục ảnh."));
             }
             arr.iter()
                 .map(|v| {
@@ -142,7 +142,7 @@ fn scan_inputs(path_values: &Value) -> EngineResult<Vec<PathBuf>> {
                 })
                 .collect()
         }
-        _ => return Err(EngineError::msg("Hãy chọn ảnh hoặc thư mục ảnh để nhập.")),
+        _ => return Err(EngineError::msg("Hãy chọn ảnh hoặc thư mục ảnh.")),
     };
 
     let mut images = Vec::new();
@@ -164,15 +164,13 @@ fn scan_inputs(path_values: &Value) -> EngineResult<Vec<PathBuf>> {
             images.push(cand);
             if images.len() > MAX_IMAGES {
                 return Err(EngineError::msg(format!(
-                    "Có hơn {MAX_IMAGES} ảnh; hãy chia nhỏ trước khi nhập."
+                    "Có hơn {MAX_IMAGES} ảnh. Hãy chia thành nhiều thư mục."
                 )));
             }
         }
     }
     if images.is_empty() {
-        return Err(EngineError::msg(
-            "Không tìm thấy ảnh được hỗ trợ trong lựa chọn.",
-        ));
+        return Err(EngineError::msg("Không tìm thấy ảnh nào dùng được."));
     }
     Ok(images)
 }
@@ -186,12 +184,12 @@ pub fn import_images(
     let project = resolve_existing(project_value)?;
     if !has_ext(&project, ".ffproj") || !project.is_file() {
         return Err(EngineError::msg(
-            "Hãy chọn một tệp dự án FrameForge .ffproj.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
     if !is_frameforge_project(&project).unwrap_or(false) {
         return Err(EngineError::msg(
-            "Tệp đã tồn tại nhưng không phải là dự án FrameForge hợp lệ.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
 

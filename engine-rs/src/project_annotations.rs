@@ -138,37 +138,33 @@ pub fn save_annotations(
     let path = resolve_existing(path_value)?;
     if !has_ext(&path, ".ffproj") || !path.is_file() {
         return Err(EngineError::msg(
-            "Hãy chọn một tệp dự án FrameForge .ffproj.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
     if image_status != "ready" && image_status != "reviewed" {
-        return Err(EngineError::msg("Trạng thái ảnh không hợp lệ."));
+        return Err(EngineError::msg("Trạng thái ảnh không đúng."));
     }
     let Some(anns) = annotations_val.as_array() else {
-        return Err(EngineError::msg(
-            "Danh sách nhãn phải là một mảng có tối đa 10000 box.",
-        ));
+        return Err(EngineError::msg("Mỗi ảnh tối đa 10000 box."));
     };
     if anns.len() > 10_000 {
-        return Err(EngineError::msg(
-            "Danh sách nhãn phải là một mảng có tối đa 10000 box.",
-        ));
+        return Err(EngineError::msg("Mỗi ảnh tối đa 10000 box."));
     }
     let image_file = expand_user(image_path);
     if !image_file.is_file() {
         return Err(EngineError::msg("Không tìm thấy ảnh để lưu nhãn."));
     }
     if !is_valid_sha256(image_fingerprint) {
-        return Err(EngineError::msg("Thiếu fingerprint ảnh đã preview."));
+        return Err(EngineError::msg("Ảnh chưa tải xong. Hãy thử lại."));
     }
     if sha256_bytes(&fs::read(&image_file)?) != image_fingerprint {
         return Err(EngineError::msg(
-            "Ảnh đã thay đổi trên đĩa. Hãy tải lại ảnh trước khi lưu nhãn.",
+            "Ảnh đã bị sửa bên ngoài app. Hãy tải lại ảnh rồi lưu.",
         ));
     }
     if !is_frameforge_project(&path).unwrap_or(false) {
         return Err(EngineError::msg(
-            "Tệp đã tồn tại nhưng không phải là dự án FrameForge hợp lệ.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
 
@@ -181,9 +177,11 @@ pub fn save_annotations(
             params![image_path],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .map_err(|_| EngineError::msg("Ảnh không thuộc dự án hiện tại."))?;
+        .map_err(|_| EngineError::msg("Ảnh không nằm trong thư mục đang mở."))?;
     if width <= 0 || height <= 0 {
-        return Err(EngineError::msg("Kích thước ảnh trong dự án không hợp lệ."));
+        return Err(EngineError::msg(
+            "Kích thước ảnh không đúng. Hãy mở lại thư mục.",
+        ));
     }
 
     let class_names: Vec<String> = {
@@ -230,38 +228,34 @@ pub fn save_annotations(
 
     for ann in anns {
         let Some(aobj) = ann.as_object() else {
-            return Err(EngineError::msg("Mỗi nhãn phải là một object hợp lệ."));
+            return Err(EngineError::msg("Dữ liệu box không đúng."));
         };
         let raw_cid = aobj.get("class_id");
         let Some(class_id) = raw_cid.filter(|v| !v.is_boolean()).and_then(Value::as_i64) else {
-            return Err(EngineError::msg(
-                "Nhãn tham chiếu class ID không tồn tại trong dự án.",
-            ));
+            return Err(EngineError::msg("Lớp của box không có trong thư mục."));
         };
         if !class_ids.contains(&class_id) {
-            return Err(EngineError::msg(
-                "Nhãn tham chiếu class ID không tồn tại trong dự án.",
-            ));
+            return Err(EngineError::msg("Lớp của box không có trong thư mục."));
         }
 
         let x_min = aobj
             .get("x_min")
             .and_then(Value::as_f64)
-            .ok_or_else(|| EngineError::msg("Tọa độ box không hợp lệ."))?;
+            .ok_or_else(|| EngineError::msg("Vị trí box không đúng."))?;
         let y_min = aobj
             .get("y_min")
             .and_then(Value::as_f64)
-            .ok_or_else(|| EngineError::msg("Tọa độ box không hợp lệ."))?;
+            .ok_or_else(|| EngineError::msg("Vị trí box không đúng."))?;
         let x_max = aobj
             .get("x_max")
             .and_then(Value::as_f64)
-            .ok_or_else(|| EngineError::msg("Tọa độ box không hợp lệ."))?;
+            .ok_or_else(|| EngineError::msg("Vị trí box không đúng."))?;
         let y_max = aobj
             .get("y_max")
             .and_then(Value::as_f64)
-            .ok_or_else(|| EngineError::msg("Tọa độ box không hợp lệ."))?;
+            .ok_or_else(|| EngineError::msg("Vị trí box không đúng."))?;
         if ![x_min, y_min, x_max, y_max].iter().all(|v| v.is_finite()) {
-            return Err(EngineError::msg("Tọa độ box phải là số hữu hạn."));
+            return Err(EngineError::msg("Vị trí box không đúng."));
         }
         if !(0.0 <= x_min
             && x_min < x_max
@@ -271,17 +265,17 @@ pub fn save_annotations(
             && y_max <= height as f64)
         {
             return Err(EngineError::msg(
-                "Box phải có diện tích dương và nằm trong ảnh.",
+                "Box phải nằm trong ảnh và không được rỗng.",
             ));
         }
 
         let ann_id = match aobj.get("id") {
             None | Some(Value::Null) => Uuid::new_v4().to_string(),
             Some(Value::String(s)) if !s.is_empty() && s.len() <= 128 => s.clone(),
-            _ => return Err(EngineError::msg("Mã nhãn không hợp lệ.")),
+            _ => return Err(EngineError::msg("Dữ liệu box không đúng.")),
         };
         if !seen_ids.insert(ann_id.clone()) {
-            return Err(EngineError::msg("Mã nhãn bị trùng lặp."));
+            return Err(EngineError::msg("Có hai box trùng mã."));
         }
 
         let source = aobj
@@ -295,18 +289,14 @@ pub fn save_annotations(
         let confidence = match aobj.get("confidence") {
             None | Some(Value::Null) => None,
             Some(v) if v.is_boolean() => {
-                return Err(EngineError::msg(
-                    "Confidence phải nằm trong khoảng 0 đến 1.",
-                ));
+                return Err(EngineError::msg("Độ tin cậy của box phải từ 0 đến 1."));
             }
             Some(v) => {
                 let c = v
                     .as_f64()
-                    .ok_or_else(|| EngineError::msg("Confidence phải nằm trong khoảng 0 đến 1."))?;
+                    .ok_or_else(|| EngineError::msg("Độ tin cậy của box phải từ 0 đến 1."))?;
                 if !c.is_finite() || !(0.0..=1.0).contains(&c) {
-                    return Err(EngineError::msg(
-                        "Confidence phải nằm trong khoảng 0 đến 1.",
-                    ));
+                    return Err(EngineError::msg("Độ tin cậy của box phải từ 0 đến 1."));
                 }
                 Some(c)
             }
@@ -325,44 +315,30 @@ pub fn save_annotations(
                 || source_model_id.is_some()
                 || checkpoint_sha256.is_some()
             {
-                return Err(EngineError::msg(
-                    "Nguồn hoặc trạng thái review của nhãn thủ công không hợp lệ.",
-                ));
+                return Err(EngineError::msg("Dữ liệu box không đúng."));
             }
             if let Some(prev) = existing_rows.get(&ann_id)
                 && prev.source == "ai"
             {
-                return Err(EngineError::msg(
-                    "Không thể đổi nguồn của nhãn AI thành nhãn thủ công.",
-                ));
+                return Err(EngineError::msg("Không đổi được box AI thành box vẽ tay."));
             }
         } else if source == "ai" {
             if !matches!(review_status, "needs_review" | "reviewed" | "rejected") {
-                return Err(EngineError::msg(
-                    "Trạng thái review của gợi ý AI không hợp lệ.",
-                ));
+                return Err(EngineError::msg("Trạng thái duyệt của box AI không đúng."));
             }
             let Some(prev) = existing_rows.get(&ann_id).filter(|p| p.source == "ai") else {
-                return Err(EngineError::msg(
-                    "Gợi ý AI mới chỉ được ghi qua luồng lưu inference đã xác minh.",
-                ));
+                return Err(EngineError::msg("Box AI mới phải do model tạo ra."));
             };
             if source_model_id != prev.source_model_id
                 || checkpoint_sha256 != prev.checkpoint_sha256
             {
-                return Err(EngineError::msg(
-                    "Không thể thay đổi provenance của gợi ý AI.",
-                ));
+                return Err(EngineError::msg("Không sửa được model đã tạo ra box AI."));
             }
             if prev.confidence != confidence {
-                return Err(EngineError::msg(
-                    "Không thể thay đổi confidence gốc của gợi ý AI.",
-                ));
+                return Err(EngineError::msg("Không sửa được độ tin cậy của box AI."));
             }
         } else {
-            return Err(EngineError::msg(
-                "Nguồn hoặc trạng thái review của nhãn không hợp lệ.",
-            ));
+            return Err(EngineError::msg("Dữ liệu box không đúng."));
         }
 
         cleaned.push(json!({
@@ -411,7 +387,7 @@ pub fn save_annotations(
             .exists(params![image_path])?;
         if has_pending_ai || has_pending_neg {
             return Err(EngineError::msg(
-                "Hãy duyệt hoặc loại toàn bộ candidate AI trước khi đánh dấu ảnh đã review.",
+                "Hãy duyệt hoặc bỏ hết gợi ý AI trước khi duyệt ảnh.",
             ));
         }
     }
@@ -420,7 +396,7 @@ pub fn save_annotations(
     let tx = conn.transaction()?;
     if sha256_bytes(&fs::read(&image_file)?) != image_fingerprint {
         return Err(EngineError::msg(
-            "Ảnh đã thay đổi trên đĩa. Hãy tải lại ảnh trước khi lưu nhãn.",
+            "Ảnh đã bị sửa bên ngoài app. Hãy tải lại ảnh rồi lưu.",
         ));
     }
     tx.execute(
@@ -474,25 +450,25 @@ fn extract_registry_names(val: Option<&Value>) -> EngineResult<Vec<String>> {
         Some(Value::Object(map)) => {
             let mut ordered: BTreeMap<i64, String> = BTreeMap::new();
             for (k, v) in map {
-                let id: i64 = k
-                    .parse()
-                    .map_err(|_| EngineError::msg("Schema class trong registry không hợp lệ."))?;
-                let s = v
-                    .as_str()
-                    .ok_or_else(|| EngineError::msg("Schema class trong registry không hợp lệ."))?;
+                let id: i64 = k.parse().map_err(|_| {
+                    EngineError::msg("Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại.")
+                })?;
+                let s = v.as_str().ok_or_else(|| {
+                    EngineError::msg("Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại.")
+                })?;
                 ordered.insert(id, s.to_string());
             }
             let expected: Vec<i64> = (0..ordered.len() as i64).collect();
             let actual: Vec<i64> = ordered.keys().copied().collect();
             if actual != expected || ordered.is_empty() {
                 return Err(EngineError::msg(
-                    "Schema class trong registry không hợp lệ.",
+                    "Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại.",
                 ));
             }
             let names: Vec<String> = ordered.into_values().collect();
             if names.iter().any(|s| s.trim().is_empty()) {
                 return Err(EngineError::msg(
-                    "Schema class trong registry không hợp lệ.",
+                    "Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại.",
                 ));
             }
             Ok(names)
@@ -500,21 +476,20 @@ fn extract_registry_names(val: Option<&Value>) -> EngineResult<Vec<String>> {
         Some(Value::Array(arr)) => {
             if arr.is_empty() {
                 return Err(EngineError::msg(
-                    "Schema class trong registry không hợp lệ.",
+                    "Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại.",
                 ));
             }
             let mut names = Vec::with_capacity(arr.len());
             for v in arr {
-                let s = v
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| EngineError::msg("Schema class trong registry không hợp lệ."))?;
+                let s = v.as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+                    EngineError::msg("Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại.")
+                })?;
                 names.push(s.to_string());
             }
             Ok(names)
         }
         _ => Err(EngineError::msg(
-            "Checkpoint thiếu schema class hợp lệ trong registry.",
+            "Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại.",
         )),
     }
 }
@@ -529,67 +504,69 @@ pub fn save_ai_suggestions(
     replace: bool,
 ) -> EngineResult<Value> {
     let Some(preds) = predictions_val.as_array() else {
-        return Err(EngineError::msg("Danh sách gợi ý phải có tối đa 300 box."));
+        return Err(EngineError::msg(
+            "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
+        ));
     };
     if preds.len() > 300 {
-        return Err(EngineError::msg("Danh sách gợi ý phải có tối đa 300 box."));
+        return Err(EngineError::msg(
+            "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
+        ));
     }
     let skipped_large_objects = match skipped_large_objects_val {
         None => 0i64,
         Some(v) if v.is_boolean() => {
             return Err(EngineError::msg(
-                "Số box bị bỏ qua do chạm biên crop không hợp lệ.",
+                "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
             ));
         }
         Some(v) => {
             let n = v.as_i64().ok_or_else(|| {
-                EngineError::msg("Số box bị bỏ qua do chạm biên crop không hợp lệ.")
+                EngineError::msg("Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.")
             })?;
             if !(0..=300).contains(&n) {
                 return Err(EngineError::msg(
-                    "Số box bị bỏ qua do chạm biên crop không hợp lệ.",
+                    "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
                 ));
             }
             n
         }
     };
     if !is_valid_sha256(image_fingerprint) {
-        return Err(EngineError::msg("Fingerprint ảnh không hợp lệ."));
+        return Err(EngineError::msg("Ảnh chưa tải xong. Hãy thử lại."));
     }
     if checkpoint_value.is_empty() {
         return Err(EngineError::msg(
-            "Inference chỉ nhận checkpoint YOLO nội bộ đã xác minh.",
+            "Hãy thêm model vào FrameForge trước khi dùng.",
         ));
     }
-    let checkpoint = resolve_existing(checkpoint_value).map_err(|_| {
-        EngineError::msg("Checkpoint không còn được xác minh hoặc checksum đã thay đổi.")
-    })?;
+    let checkpoint = resolve_existing(checkpoint_value)
+        .map_err(|_| EngineError::msg("Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại."))?;
     if !checkpoint.is_file() || !has_ext(&checkpoint, ".onnx") {
         return Err(EngineError::msg(
-            "Inference chỉ nhận checkpoint YOLO nội bộ đã xác minh.",
+            "Hãy thêm model vào FrameForge trước khi dùng.",
         ));
     }
-    let record = verified_checkpoint_record(&checkpoint)?.ok_or_else(|| {
-        EngineError::msg("Checkpoint không còn được xác minh hoặc checksum đã thay đổi.")
-    })?;
+    let record = verified_checkpoint_record(&checkpoint)?
+        .ok_or_else(|| EngineError::msg("Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại."))?;
     let source_model_id = record
         .get("run_id")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| EngineError::msg("Registry checkpoint thiếu provenance cần lưu."))?
+        .ok_or_else(|| EngineError::msg("Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại."))?
         .to_string();
     let checkpoint_sha256 = record
         .get("checkpoint_sha256")
         .and_then(Value::as_str)
         .filter(|s| is_valid_sha256(s))
-        .ok_or_else(|| EngineError::msg("Registry checkpoint thiếu provenance cần lưu."))?
+        .ok_or_else(|| EngineError::msg("Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại."))?
         .to_string();
     let class_names = extract_registry_names(record.get("class_names"))?;
 
     let path = resolve_existing(path_value)?;
     if !has_ext(&path, ".ffproj") || !path.is_file() {
         return Err(EngineError::msg(
-            "Hãy chọn một tệp dự án FrameForge .ffproj.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
     let image_file = expand_user(image_path);
@@ -598,12 +575,12 @@ pub fn save_ai_suggestions(
     }
     if sha256_bytes(&fs::read(&image_file)?) != image_fingerprint {
         return Err(EngineError::msg(
-            "Ảnh đã thay đổi trên đĩa. Hãy tải lại ảnh trước khi lưu gợi ý.",
+            "Ảnh đã bị sửa bên ngoài app. Hãy tải lại ảnh rồi gợi ý lại.",
         ));
     }
     if !is_frameforge_project(&path).unwrap_or(false) {
         return Err(EngineError::msg(
-            "Tệp đã tồn tại nhưng không phải là dự án FrameForge hợp lệ.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
 
@@ -615,16 +592,14 @@ pub fn save_ai_suggestions(
             params![image_path],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .map_err(|_| EngineError::msg("Ảnh không thuộc dự án hiện tại."))?;
+        .map_err(|_| EngineError::msg("Ảnh không nằm trong thư mục đang mở."))?;
     let project_classes: Vec<String> = {
         let mut stmt = conn.prepare("SELECT name FROM classes ORDER BY class_id")?;
         stmt.query_map([], |r| r.get(0))?
             .collect::<Result<Vec<_>, _>>()?
     };
     if class_names != project_classes {
-        return Err(EngineError::msg(
-            "Class schema của checkpoint không khớp với dự án.",
-        ));
+        return Err(EngineError::msg("Lớp của model khác với lớp của thư mục."));
     }
     if !replace {
         let dup_ann = conn
@@ -634,9 +609,7 @@ pub fn save_ai_suggestions(
             )?
             .exists(params![image_path, source_model_id, checkpoint_sha256])?;
         if dup_ann {
-            return Err(EngineError::msg(
-                "Ảnh này đã có gợi ý chưa bị loại từ checkpoint đang chọn.",
-            ));
+            return Err(EngineError::msg("Ảnh này đã có gợi ý từ model đang chọn."));
         }
         let dup_cand = conn
             .prepare(
@@ -646,12 +619,12 @@ pub fn save_ai_suggestions(
             .exists(params![image_path, source_model_id, checkpoint_sha256])?;
         if dup_cand {
             return Err(EngineError::msg(
-                "Ảnh này đã có candidate chưa bị loại từ checkpoint đang chọn.",
+                "Model đang chọn đã xem ảnh này và không thấy đối tượng nào.",
             ));
         }
         if inference_attempted(&conn, image_path, &checkpoint_sha256, image_fingerprint)? {
             return Err(EngineError::msg(
-                "Checkpoint này đã chạy trên ảnh hiện tại và mọi box đều chạm biên crop; hãy gán nhãn thủ công.",
+                "Mọi đối tượng trong ảnh đều bị mép ảnh cắt. Hãy tự vẽ box.",
             ));
         }
     }
@@ -659,7 +632,9 @@ pub fn save_ai_suggestions(
     let mut cleaned = Vec::with_capacity(preds.len());
     for pred in preds {
         let Some(pobj) = pred.as_object() else {
-            return Err(EngineError::msg("Mỗi gợi ý phải là một object hợp lệ."));
+            return Err(EngineError::msg(
+                "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
+            ));
         };
         let Some(class_id) = pobj
             .get("class_id")
@@ -667,14 +642,18 @@ pub fn save_ai_suggestions(
             .and_then(Value::as_i64)
             .filter(|&c| c >= 0 && (c as usize) < class_names.len())
         else {
-            return Err(EngineError::msg("Gợi ý tham chiếu class ID không hợp lệ."));
+            return Err(EngineError::msg(
+                "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
+            ));
         };
         let Some(coords) = pobj
             .get("bbox_xyxy")
             .and_then(Value::as_array)
             .filter(|a| a.len() == 4)
         else {
-            return Err(EngineError::msg("Bounding box inference không hợp lệ."));
+            return Err(EngineError::msg(
+                "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
+            ));
         };
         let conf_val = pobj.get("confidence");
         let nums: Option<Vec<f64>> = coords
@@ -683,13 +662,15 @@ pub fn save_ai_suggestions(
             .map(|v| if v.is_boolean() { None } else { v.as_f64() })
             .collect();
         let Some(nums) = nums else {
-            return Err(EngineError::msg("Box và confidence inference phải là số."));
+            return Err(EngineError::msg(
+                "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
+            ));
         };
         let (x_min, y_min, x_max, y_max, confidence) =
             (nums[0], nums[1], nums[2], nums[3], nums[4]);
         if !nums.iter().all(|v| v.is_finite()) {
             return Err(EngineError::msg(
-                "Box và confidence inference phải là số hữu hạn.",
+                "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
             ));
         }
         if !(0.0 <= x_min
@@ -700,12 +681,12 @@ pub fn save_ai_suggestions(
             && y_max <= height as f64)
         {
             return Err(EngineError::msg(
-                "Box inference phải nằm trong pixel bounds của ảnh.",
+                "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
             ));
         }
         if !(0.0..=1.0).contains(&confidence) {
             return Err(EngineError::msg(
-                "Confidence inference phải nằm trong khoảng 0 đến 1.",
+                "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
             ));
         }
         cleaned.push(json!({
@@ -731,7 +712,7 @@ pub fn save_ai_suggestions(
         let tx = conn.transaction()?;
         if sha256_bytes(&fs::read(&image_file)?) != image_fingerprint {
             return Err(EngineError::msg(
-                "Ảnh đã thay đổi trên đĩa. Hãy tải lại ảnh trước khi lưu gợi ý.",
+                "Ảnh đã bị sửa bên ngoài app. Hãy tải lại ảnh rồi gợi ý lại.",
             ));
         }
         if replace {
@@ -857,13 +838,13 @@ pub fn save_ai_suggestions_batch(
 ) -> EngineResult<BatchSaveResult> {
     if items.is_empty() || items.len() > 128 {
         return Err(EngineError::msg(
-            "Một lô inference phải có từ 1 đến 128 ảnh.",
+            "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
         ));
     }
     let path = resolve_existing(path_value)?;
     if !has_ext(&path, ".ffproj") || !path.is_file() || !is_frameforge_project(&path)? {
         return Err(EngineError::msg(
-            "Hãy chọn một tệp dự án FrameForge .ffproj hợp lệ.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
     let mut conn = connect(&path)?;
@@ -874,9 +855,7 @@ pub fn save_ai_suggestions_batch(
             .collect::<Result<Vec<_>, _>>()?
     };
     if class_names != project_classes.as_slice() {
-        return Err(EngineError::msg(
-            "Class schema của checkpoint không khớp với dự án.",
-        ));
+        return Err(EngineError::msg("Lớp của model khác với lớp của thư mục."));
     }
 
     struct Prepared {
@@ -900,7 +879,7 @@ pub fn save_ai_suggestions_batch(
         let img_path = image_file.to_string_lossy().into_owned();
         if !seen.insert(img_path.clone()) {
             return Err(EngineError::msg(
-                "Một lô inference không được chứa đường dẫn ảnh trùng.",
+                "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
             ));
         }
         let (width, height): (i64, i64) = conn
@@ -909,7 +888,9 @@ pub fn save_ai_suggestions_batch(
                 params![img_path],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .map_err(|_| EngineError::msg(format!("Ảnh không thuộc dự án hiện tại: {img_path}")))?;
+            .map_err(|_| {
+                EngineError::msg(format!("Ảnh không nằm trong thư mục đang mở: {img_path}"))
+            })?;
         let Ok(bytes) = fs::read(&image_file) else {
             skipped_changed += 1;
             continue;
@@ -942,11 +923,13 @@ pub fn save_ai_suggestions_batch(
         for pred in &item.predictions {
             let cid = pred["class_id"].as_i64().unwrap_or(-1);
             if cid < 0 || (cid as usize) >= class_names.len() {
-                return Err(EngineError::msg("Gợi ý tham chiếu class ID không hợp lệ."));
+                return Err(EngineError::msg(
+                    "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
+                ));
             }
-            let coords = pred["bbox_xyxy"]
-                .as_array()
-                .ok_or_else(|| EngineError::msg("Bounding box inference không hợp lệ."))?;
+            let coords = pred["bbox_xyxy"].as_array().ok_or_else(|| {
+                EngineError::msg("Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.")
+            })?;
             let x1 = coords[0].as_f64().unwrap_or(f64::NAN);
             let y1 = coords[1].as_f64().unwrap_or(f64::NAN);
             let x2 = coords[2].as_f64().unwrap_or(f64::NAN);
@@ -954,7 +937,7 @@ pub fn save_ai_suggestions_batch(
             let conf = pred["confidence"].as_f64().unwrap_or(f64::NAN);
             if ![x1, y1, x2, y2, conf].iter().all(|v| v.is_finite()) {
                 return Err(EngineError::msg(
-                    "Box và confidence inference phải là số hữu hạn.",
+                    "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
                 ));
             }
             if !(0.0 <= x1
@@ -965,7 +948,7 @@ pub fn save_ai_suggestions_batch(
                 && y2 <= height as f64)
             {
                 return Err(EngineError::msg(
-                    "Box inference phải nằm trong pixel bounds của ảnh.",
+                    "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
                 ));
             }
             anns.push((Uuid::new_v4().to_string(), cid, x1, y1, x2, y2, conf));
@@ -1102,12 +1085,12 @@ pub fn review_ai_negative_candidate(
     image_fingerprint: Option<&str>,
 ) -> EngineResult<Value> {
     if action != "confirmed_negative" && action != "rejected" {
-        return Err(EngineError::msg("Thao tác review candidate không hợp lệ."));
+        return Err(EngineError::msg("Cách duyệt ảnh trống không đúng."));
     }
     let path = resolve_existing(path_value)?;
     if !has_ext(&path, ".ffproj") || !path.is_file() || !is_frameforge_project(&path)? {
         return Err(EngineError::msg(
-            "Hãy chọn một tệp dự án FrameForge .ffproj hợp lệ.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
     let mut conn = connect(&path)?;
@@ -1127,40 +1110,34 @@ pub fn review_ai_negative_candidate(
             params![candidate_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
-        .map_err(|_| EngineError::msg("Candidate không còn trong dự án."))?;
+        .map_err(|_| EngineError::msg("Ảnh này không còn chờ duyệt."))?;
 
     if cur_status != "needs_review" {
-        return Err(EngineError::msg("Candidate này đã được review."));
+        return Err(EngineError::msg("Ảnh này đã được duyệt."));
     }
     let image_path = resolve_existing(&img_path_str)?;
     let img_str = image_path.to_string_lossy().into_owned();
 
     if action == "confirmed_negative" {
         if image_fingerprint != Some(cand_fp.as_str()) {
-            return Err(EngineError::msg(
-                "Ảnh preview không khớp với candidate; không thể xác nhận ảnh âm tính.",
-            ));
+            return Err(EngineError::msg("Ảnh đã đổi sau khi gợi ý. Hãy gợi ý lại."));
         }
         if sha256_bytes(&fs::read(&image_path)?) != cand_fp {
-            return Err(EngineError::msg(
-                "Ảnh đã thay đổi kể từ inference. Hãy chạy lại inference trên ảnh mới.",
-            ));
+            return Err(EngineError::msg("Ảnh đã đổi sau khi gợi ý. Hãy gợi ý lại."));
         }
         let has_ann = conn
             .prepare("SELECT 1 FROM annotations WHERE image_path = ?1 AND review_status != 'rejected' LIMIT 1")?
             .exists(params![img_str])?;
         if has_ann {
             return Err(EngineError::msg(
-                "Ảnh đang có box. Không thể xác nhận ảnh này là âm tính.",
+                "Ảnh đang có box nên không phải ảnh trống.",
             ));
         }
         let has_other = conn
             .prepare("SELECT 1 FROM ai_negative_candidates WHERE image_path = ?1 AND review_status = 'needs_review' AND candidate_id != ?2 LIMIT 1")?
             .exists(params![img_str, candidate_id])?;
         if has_other {
-            return Err(EngineError::msg(
-                "Hãy review các candidate khác của ảnh trước.",
-            ));
+            return Err(EngineError::msg("Hãy duyệt các gợi ý khác của ảnh trước."));
         }
     }
 

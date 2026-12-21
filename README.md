@@ -5,16 +5,16 @@
   <p>Rust · egui + wgpu (DX12/Vulkan) · ONNX Runtime DirectML · YOLO</p>
 </div>
 
-FrameForge là ứng dụng desktop Rust thuần tạo dataset object detection bằng một pipeline duy nhất: **nhập model → nhập ảnh/video → model gắn nhãn → người dùng duyệt/gán lại → lưu dataset**. FrameForge không huấn luyện hay đánh giá model. Bản portable mở trực tiếp cửa sổ FrameForge vẽ bằng GPU.
+FrameForge là ứng dụng desktop Rust thuần, giao diện tối kiểu Studio (thanh bên trái, các thẻ bo góc; dùng được cả cửa sổ hẹp, hàng lọc tự xuống dòng), tạo dataset object detection bằng một pipeline duy nhất: **nhập model → nhập ảnh/video → model gắn nhãn → người dùng duyệt/gán lại → lưu dataset**. FrameForge không huấn luyện hay đánh giá model. Bản portable mở trực tiếp cửa sổ FrameForge vẽ bằng GPU.
 
 ## Quy trình chính
 
 | Bước | Khả năng |
 |---|---|
-| 1. Nhập model | Trong tab Gán nhãn (kể cả khi chưa có ảnh), “Nhập model .onnx” nhập model object detection xuất từ Ultralytics (YOLOv8, YOLO11, YOLO26 hoặc kiến trúc tùy biến); FrameForge đọc class, cỡ ảnh và dạng đầu ra từ metadata, kiểm tra checksum. Dự án chưa có nhãn có thể dùng class của model. |
-| 2. Nhập ảnh/video | Tab Trích xuất: preview frame thật, Exact Center Crop theo pixel, bỏ frame nhòe do kéo chuột, gộp frame gần giống (giữ ảnh nét nhất) và tùy chọn chỉ giữ ảnh AI thấy đối tượng. |
-| 3. Model gắn nhãn | Nút **Auto label** mở tab Gán nhãn; chọn ngưỡng confidence (mặc định 35%) rồi chạy gợi ý cho ảnh hiện tại hoặc cả project. Box AI ở trạng thái chờ duyệt. |
-| 4. Duyệt/gán lại | Duyệt hoặc loại từng gợi ý hoặc tất cả gợi ý của ảnh, vẽ/sửa box thủ công, xác nhận ảnh trống; **Duyệt N ảnh** duyệt mọi ảnh đang lọc, kể cả ảnh không có nhãn. **Mở thư mục** (`Ctrl+O`) là mở thư mục ảnh làm việc, quét cả thư mục con, ảnh dùng tại chỗ cùng JSON của nó; ảnh dán thêm, chuyển hoặc xóa trong thư mục tự cập nhật. Nhãn lưu trong file JSON LabelMe/X-AnyLabeling cạnh từng ảnh (`anh.png` → `anh.json`, user request 2026-10-25); thư mục ẩn `.frameforge` giữ danh sách ảnh, danh sách lớp, cài đặt và bản sao nhãn để truy vấn nhanh. FrameForge ghi JSON sau mỗi thay đổi nhãn và đọc lại khi mở dự án, kiểm tra hoặc xuất dataset, chạy auto label; file bị sửa bên ngoài (so SHA-256 với lần ghi/đọc cuối) thắng. `shapes` chỉ chứa nhãn thật (box thủ công, box AI đã duyệt); gợi ý AI chờ duyệt/bị loại, trạng thái review và candidate âm tính nằm trong khóa `frameforge`, `checked` = ảnh đã review. Shape khác loại hoặc nhãn ngoài class dự án được giữ nguyên trong file. Phím tắt class: `1`–`9` theo thứ tự class ID và chữ cái đầu tên class khi không trùng; đang chọn box thì đổi class box đó, không thì chọn class để vẽ box tiếp theo. Danh sách ảnh lọc được theo Tất cả / Chưa xong / Đã review / Có gợi ý AI chờ duyệt / Ảnh trống chờ xác nhận / Có box của từng class; phím `A`/`D` (hoặc PageUp/PageDown) ảnh trước/sau trong danh sách đang lọc, `N` ảnh chưa xong kế tiếp, `Enter` đánh dấu đã review (hoặc xác nhận ảnh trống) rồi sang ảnh chưa xong kế tiếp, `V` chọn, `W` vẽ lớp gần nhất, `H` ẩn/hiện nhãn box, kéo box đang chọn để di chuyển, `Delete`/`Backspace` xóa box đang chọn, `Delete` khi không chọn box xóa ảnh vào Thùng rác, `?` mở bảng phím tắt; toàn app dùng `Ctrl+O`; chữ `A`, `D`, `N`, `V`, `W`, `H` không dùng làm phím class. Trích xuất video mặc định ghi vào `<tên thư mục>_frames` trong thư mục đang mở, vẫn đổi được bằng nút chọn thư mục. |
+| 1. Nhập model | Trong tab Gán nhãn (kể cả khi chưa có ảnh), “Thêm model .onnx” nhập model object detection xuất từ Ultralytics (YOLOv8, YOLO11, YOLO26 hoặc kiến trúc tùy biến); FrameForge đọc class, cỡ ảnh và dạng đầu ra từ metadata, kiểm tra checksum. Dự án chưa có nhãn có thể dùng class của model. |
+| 2. Nhập ảnh/video | Tab Trích ảnh: preview frame thật, Exact Center Crop theo pixel, bỏ frame nhòe do kéo chuột, gộp frame gần giống (giữ ảnh nét nhất) và tùy chọn chỉ giữ ảnh AI thấy đối tượng. |
+| 3. Model gắn nhãn | Nút **Gợi ý AI** mở tab Gán nhãn; chọn ngưỡng confidence (mặc định 35%) rồi chạy gợi ý cho ảnh hiện tại hoặc cả project. Box AI ở trạng thái chờ duyệt. |
+| 4. Duyệt/gán lại | Duyệt hoặc loại từng gợi ý hoặc tất cả gợi ý của ảnh, vẽ/sửa box thủ công, xác nhận ảnh trống; **Duyệt N ảnh** duyệt mọi ảnh đang lọc, kể cả ảnh không có nhãn. **Mở thư mục** (`Ctrl+O`) là mở thư mục ảnh làm việc, quét cả thư mục con, ảnh dùng tại chỗ cùng JSON của nó; ảnh dán thêm, chuyển hoặc xóa trong thư mục tự cập nhật. Nhãn lưu trong file JSON LabelMe/X-AnyLabeling cạnh từng ảnh (`anh.png` → `anh.json`, user request 2026-10-25); thư mục ẩn `.frameforge` giữ danh sách ảnh, danh sách lớp, cài đặt và bản sao nhãn để truy vấn nhanh. FrameForge ghi JSON sau mỗi thay đổi nhãn và đọc lại khi mở dự án, kiểm tra hoặc xuất dataset, chạy auto label; file bị sửa bên ngoài (so SHA-256 với lần ghi/đọc cuối) thắng. `shapes` chỉ chứa nhãn thật (box thủ công, box AI đã duyệt); gợi ý AI chờ duyệt/bị loại, trạng thái review và candidate âm tính nằm trong khóa `frameforge`, `checked` = ảnh đã review. Shape khác loại hoặc nhãn ngoài class dự án được giữ nguyên trong file. Phím tắt class: `1`–`9` theo thứ tự class ID và chữ cái đầu tên class khi không trùng; đang chọn box thì đổi class box đó, không thì chọn class để vẽ box tiếp theo. Danh sách ảnh lọc được theo Tất cả / Chưa xong / Đã duyệt / Gợi ý AI chờ duyệt / Ảnh trống chờ duyệt / Có box của từng class; phím `A`/`D` (hoặc PageUp/PageDown) ảnh trước/sau trong danh sách đang lọc, `N` ảnh chưa xong kế tiếp, `Enter` đánh dấu đã review (hoặc xác nhận ảnh trống) rồi sang ảnh chưa xong kế tiếp, `V` chọn, `W` vẽ lớp gần nhất, `H` ẩn/hiện nhãn box, kéo box đang chọn để di chuyển, `Delete`/`Backspace` xóa box đang chọn, `Delete` khi không chọn box xóa ảnh vào Thùng rác, `?` mở bảng phím tắt; toàn app dùng `Ctrl+O`; chữ `A`, `D`, `N`, `V`, `W`, `H` không dùng làm phím class. Trích xuất video mặc định ghi vào `<tên thư mục>_frames` trong thư mục đang mở, vẫn đổi được bằng nút chọn thư mục. |
 | 5. Lưu dataset | Tab Dataset kiểm tra dữ liệu, chia theo video/đoạn và xuất YOLO có provenance cùng negative sampling. |
 
 ## Giới hạn và hành vi
@@ -26,11 +26,11 @@ FrameForge là ứng dụng desktop Rust thuần tạo dataset object detection 
 
 ## Lớp của dự án
 
-Trong **Gán nhãn → Khai báo lớp**, nhập mỗi tên lớp trên một dòng theo thứ tự class ID, hoặc lấy danh sách từ model. Dự án đã có box hoặc candidate AI có thể dùng **Thêm lớp** để nối vào cuối danh sách. Dự án cũ giữ danh sách lớp đã lưu. Model inference cần khớp tên và thứ tự lớp của dự án.
+Trong **Gán nhãn → Thêm lớp**, nhập mỗi tên lớp trên một dòng theo thứ tự class ID, hoặc lấy danh sách từ model. Dự án đã có box hoặc candidate AI có thể dùng **Thêm lớp** để nối vào cuối danh sách. Dự án cũ giữ danh sách lớp đã lưu. Model inference cần khớp tên và thứ tự lớp của dự án.
 
 ## Model dùng để gợi ý box
 
-FrameForge chỉ gán box: thủ công, hoặc bằng model YOLO nhập qua “Nhập model .onnx”. Việc train, tối ưu và xuất model nằm ở công cụ riêng `C:\Users\CiyE\Desktop\yolo-train` (README riêng, không thuộc repo này). Công cụ đó train YOLO26n (`train.bat`) và YOLO26s (`train_s.bat`) chỉ bằng GPU, với môi trường riêng `C:\Users\CiyE\Desktop\yolo-train\.venv-train`; kéo thư mục lần train vào `export.bat` để có tệp `.onnx` rồi nhập vào FrameForge.
+FrameForge chỉ gán box: thủ công, hoặc bằng model YOLO nhập qua “Thêm model .onnx”. Việc train, tối ưu và xuất model nằm ở công cụ riêng `C:\Users\CiyE\Desktop\yolo-train` (README riêng, không thuộc repo này). Công cụ đó train YOLO26n (`train.bat`) và YOLO26s (`train_s.bat`) chỉ bằng GPU, với môi trường riêng `C:\Users\CiyE\Desktop\yolo-train\.venv-train`; kéo thư mục lần train vào `export.bat` để có tệp `.onnx` rồi nhập vào FrameForge.
 
 ## Bắt đầu
 
@@ -58,7 +58,7 @@ frameforge-cli review D:\anh\valorant --filter pending
 frameforge-cli export D:\anh\valorant --out D:\dataset --by segment
 ```
 
-`frameforge-cli help` liệt kê mọi lệnh, `frameforge-cli help extract` liệt kê tùy chọn của một lệnh. Ngoài ra còn sửa và thêm box, xóa ảnh/lớp/model, lưu cài đặt trích xuất và nhập model. App đang mở cùng thư mục tự cập nhật theo.
+`images`, `view`, `review` và `delete` lọc thêm được bằng `--of <video>`, `--below <%>` và `--sort uncertain|blurry`. `frameforge-cli help` liệt kê mọi lệnh, `frameforge-cli help extract` liệt kê tùy chọn của một lệnh. Ngoài ra còn sửa và thêm box, xóa ảnh/lớp/model, lưu cài đặt trích xuất và nhập model. App đang mở cùng thư mục tự cập nhật theo.
 
 ### MCP server
 
@@ -91,7 +91,7 @@ Pipeline nhập model, trích xuất media, gợi ý AI, duyệt nhãn và xuấ
 
 ## Tình trạng phát hành
 
-FrameForge phiên bản `3.0.0` (2026-11-30), chỉ hỗ trợ Windows. Toàn bộ giao diện và engine viết bằng Rust thuần: thư mục portable 3 tệp khoảng **61 MiB**, RAM khi mở 4.215 ảnh ở tab Trích xuất khoảng **229 MB**, 1 tiến trình, CPU rảnh 0,00 s. Kiểm tra máy sạch và soak video thực nhiều codec vẫn là giới hạn chưa kiểm chứng. Xem [DEVELOPMENT.md](DEVELOPMENT.md).
+FrameForge phiên bản `3.0.0` (2026-11-30), chỉ hỗ trợ Windows. Toàn bộ giao diện và engine viết bằng Rust thuần: thư mục portable 3 tệp khoảng **61 MiB**, RAM khi mở 4.215 ảnh ở tab Trích ảnh khoảng **229 MB**, 1 tiến trình, CPU rảnh 0,00 s. Kiểm tra máy sạch và soak video thực nhiều codec vẫn là giới hạn chưa kiểm chứng. Xem [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Giấy phép
 

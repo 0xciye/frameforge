@@ -115,6 +115,14 @@ fn default_ready() -> String {
 }
 
 impl ProjectImage {
+    /// The video this image was cut from; `None` for pictures put into the folder by hand.
+    pub fn video_source(&self) -> Option<&str> {
+        self.source_path
+            .as_deref()
+            .filter(|source| *source != self.path)
+            .filter(|source| frameforge_engine::media::is_video_ext(std::path::Path::new(source)))
+    }
+
     pub fn file_name(&self) -> &str {
         let p = self.path.as_str();
         let sep = p.rfind(['\\', '/']);
@@ -235,6 +243,14 @@ pub struct MergedExtraction {
 }
 
 impl ProjectState {
+    pub fn video_paths(&self) -> Vec<&str> {
+        self.sources
+            .iter()
+            .filter(|s| s.kind == "video")
+            .map(|s| s.path.as_str())
+            .collect()
+    }
+
     /// Adds the images an extraction wrote. A replaced file loses the labels of its old picture.
     pub fn merge_extracted(&mut self, report: &Value) -> MergedExtraction {
         let settings = report.get("extraction_settings");
@@ -281,6 +297,18 @@ impl ProjectState {
         }
         merged
     }
+}
+
+/// File name of `path`, with its folder in front when another of `paths` has the same name.
+pub fn telling_name<'a>(path: &'a str, paths: impl Iterator<Item = &'a str>) -> &'a str {
+    let name = |path: &'a str| path.rsplit(['\\', '/']).next().unwrap_or(path);
+    let own = name(path);
+    let shared = { paths }.any(|other| other != path && name(other).eq_ignore_ascii_case(own));
+    if !shared {
+        return own;
+    }
+    let folder = path[..path.len() - own.len()].trim_end_matches(['\\', '/']);
+    &path[folder.len() - name(folder).len()..]
 }
 
 /// Where frames of the open folder's videos go unless another directory is chosen.
@@ -350,5 +378,12 @@ mod tests {
         assert_eq!(format_vi_count(4215), "4.215");
         assert_eq!(format_vi_count(100000), "100.000");
         assert_eq!(format_vi_count(95), "95");
+    }
+
+    #[test]
+    fn files_with_the_same_name_show_their_folder() {
+        let paths = [r"C:\g\a\clip.mp4", r"C:\g\b\Clip.mp4", r"C:\g\x.mp4"];
+        let names = paths.map(|path| telling_name(path, paths.into_iter()));
+        assert_eq!(names, [r"a\clip.mp4", r"b\Clip.mp4", "x.mp4"]);
     }
 }

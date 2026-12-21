@@ -67,33 +67,31 @@ fn parse_config(
     segment_seconds: f64,
     negative_ratio: f64,
 ) -> EngineResult<SplitConfig> {
-    if split_mode != "source" && split_mode != "segment" {
+    if !matches!(split_mode, "auto" | "source" | "segment") {
         return Err(EngineError::msg(
-            "Cách chia dataset phải là theo video nguồn hoặc theo đoạn video.",
+            "Hãy chọn chia theo từng video hoặc từng đoạn video.",
         ));
     }
     for v in [train_ratio, val_ratio, test_ratio] {
         if !v.is_finite() {
-            return Err(EngineError::msg("Tỷ lệ train/val/test không hợp lệ."));
+            return Err(EngineError::msg("Tỷ lệ Train / Val / Test không đúng."));
         }
         if !(0.0..=1.0).contains(&v) {
             return Err(EngineError::msg(
-                "Mỗi tỷ lệ train/val/test phải từ 0 đến 1.",
+                "Mỗi tỷ lệ Train / Val / Test phải từ 0% đến 100%.",
             ));
         }
     }
     if ((train_ratio + val_ratio + test_ratio) - 1.0).abs() > 1e-6 || train_ratio <= 0.0 {
         return Err(EngineError::msg(
-            "Tổng tỷ lệ train/val/test phải bằng 100% và train phải lớn hơn 0%.",
+            "Train, Val và Test phải cộng đủ 100%, và Train phải lớn hơn 0%.",
         ));
     }
     if !(0..=u32::MAX as i64).contains(&seed) {
-        return Err(EngineError::msg(
-            "Seed phải là số nguyên từ 0 đến 4294967295.",
-        ));
+        return Err(EngineError::msg("Số xáo trộn phải từ 0 đến 4294967295."));
     }
     if !segment_seconds.is_finite() {
-        return Err(EngineError::msg("Độ dài đoạn video không hợp lệ."));
+        return Err(EngineError::msg("Độ dài đoạn video không đúng."));
     }
     if !(1.0..=3600.0).contains(&segment_seconds) {
         return Err(EngineError::msg(
@@ -101,7 +99,7 @@ fn parse_config(
         ));
     }
     if !negative_ratio.is_finite() || !(0.0..=1.0).contains(&negative_ratio) {
-        return Err(EngineError::msg("Tỷ lệ ảnh negative phải từ 0 đến 100%."));
+        return Err(EngineError::msg("Tỷ lệ ảnh trống phải từ 0% đến 100%."));
     }
     Ok(SplitConfig {
         split_mode: split_mode.to_string(),
@@ -216,6 +214,19 @@ fn frame_time(image: &Map<String, Value>, fps_by_path: &HashMap<String, f64>) ->
     Some((fi as f64) / fps)
 }
 
+const SHORTEST_AUTO_SEGMENT: f64 = 5.0;
+
+/// Images from the same stretch of a video share a key and so a split.
+fn segment_key(sample: &Sample, frame_times: &HashMap<String, f64>, seconds: f64) -> String {
+    match frame_times.get(&sample.path) {
+        Some(time) => {
+            let piece = (time / seconds).floor() as i64;
+            format!("segment:{}:{piece}", sample.group_key)
+        }
+        None => sample.group_key.clone(),
+    }
+}
+
 fn split_groups(
     samples: &[Sample],
     config: &SplitConfig,
@@ -269,7 +280,8 @@ fn split_groups(
             (sort_hash, idxs)
         })
         .collect();
-    groups.sort_by(|a, b| a.0.cmp(&b.0));
+    // Large groups first, so the small ones can even out the ratios; the seed shuffles equals.
+    groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
 
     let active_splits: Vec<&str> = SPLITS
         .iter()
@@ -282,7 +294,12 @@ fn split_groups(
 
     if groups.len() < active_splits.len() {
         warnings.push(
-            "Không đủ nhóm độc lập để tạo mọi split đã chọn; các nhóm đầu được cấp cho train rồi val, còn split thiếu cần thêm nguồn độc lập.".to_string(),
+            if config.split_mode == "segment" {
+                "Có quá ít cảnh để chia đủ Train, Val và Test. Hãy thêm video, hoặc giảm số giây mỗi đoạn."
+            } else {
+                "Có quá ít video để chia đủ Train, Val và Test. Hãy thêm video, hoặc chia theo từng đoạn video."
+            }
+            .to_string(),
         );
         for (pos, (_, idxs)) in groups.into_iter().enumerate() {
             let dest = active_splits[pos];
@@ -297,13 +314,16 @@ fn split_groups(
             .iter()
             .map(|&s| (s, total * config.ratio_for(s)))
             .collect();
+        let group_count = groups.len();
         for (pos, (_, idxs)) in groups.into_iter().enumerate() {
             let size = idxs.len();
-            let dest = if pos < active_splits.len() {
-                active_splits[pos]
-            } else {
+            // The last groups go to splits that would otherwise stay empty.
+            let empty = active_splits.iter().filter(|s| split_counts[*s] == 0);
+            let must_fill = group_count - pos <= empty.count();
+            let dest = {
                 *active_splits
                     .iter()
+                    .filter(|s| !must_fill || split_counts[*s] == 0)
                     .min_by(|&&cand_a, &&cand_b| {
                         let score = |cand: &str| -> f64 {
                             active_splits
@@ -381,10 +401,7 @@ fn sample_negative_images(
             } else {
                 let p = Path::new(&samples[idx].path);
                 let img = read_rgb_image(p).ok_or_else(|| {
-                    EngineError::msg(format!(
-                        "Không đọc được ảnh negative để kiểm tra ảnh gần giống: {}",
-                        samples[idx].path
-                    ))
+                    EngineError::msg(format!("Không đọc được ảnh trống: {}", samples[idx].path))
                 })?;
                 let computed = dhash(&img);
                 dhash_updates.push((samples[idx].path.clone(), computed));
@@ -479,7 +496,7 @@ fn analyze(
         || class_names.len() != raw_class_len
         || class_names.iter().any(|n| n.trim().is_empty())
     {
-        errors.push("Dự án thiếu danh sách class hợp lệ.".to_string());
+        errors.push("Thư mục chưa có lớp. Hãy thêm lớp ở tab Gán nhãn.".to_string());
         class_names.clear();
     } else {
         let unique: HashSet<String> = class_names
@@ -487,7 +504,7 @@ fn analyze(
             .map(|n| n.trim().to_lowercase())
             .collect();
         if unique.len() != class_names.len() {
-            errors.push("Tên class bị trùng; hãy sửa mapping class trước khi export.".to_string());
+            errors.push("Có hai lớp trùng tên. Hãy sửa lại trước khi xuất.".to_string());
         }
     }
 
@@ -497,7 +514,7 @@ fn analyze(
         .cloned()
         .unwrap_or_default();
     if images.is_empty() {
-        errors.push("Dataset đang trống; hãy trích xuất ảnh trước.".to_string());
+        errors.push("Chưa có ảnh. Hãy trích ảnh hoặc chép ảnh vào thư mục.".to_string());
     }
 
     let valid_class_ids: HashSet<i64> = (0..class_names.len() as i64).collect();
@@ -518,16 +535,17 @@ fn analyze(
             }
             if !ok {
                 required.clear();
-                errors.push("Class bắt buộc không tồn tại trong mapping.".to_string());
+                errors.push("Lớp đã chọn không còn trong thư mục.".to_string());
             }
         } else {
-            errors.push("Class bắt buộc không tồn tại trong mapping.".to_string());
+            errors.push("Lớp đã chọn không còn trong thư mục.".to_string());
         }
     }
     config.required_class_ids = required.iter().copied().collect();
 
     let fps_by_path = source_fps_map(&project);
     let mut samples: Vec<Sample> = Vec::new();
+    let mut frame_times: HashMap<String, f64> = HashMap::new();
     let mut candidate_negative_count = 0usize;
     let mut missing_required_count = 0usize;
     let mut basename_groups: HashMap<String, Vec<String>> = HashMap::new();
@@ -750,21 +768,19 @@ fn analyze(
     for (img_val, pre) in images.iter().zip(prechecked) {
         let (image_path, ip_str, actual_width, actual_height, digest, cached_dhash) = match pre {
             Precheck::MissingPath => {
-                errors.push("Dự án có bản ghi ảnh thiếu đường dẫn.".to_string());
+                errors.push("Có ảnh bị thiếu đường dẫn. Hãy mở lại thư mục.".to_string());
                 continue;
             }
             Precheck::NotFound(raw_path) => {
-                errors.push(format!("Không tìm thấy ảnh trong dự án: {raw_path}"));
+                errors.push(format!("Không tìm thấy ảnh: {raw_path}"));
                 continue;
             }
             Precheck::Unsupported(ip_str) => {
-                errors.push(format!(
-                    "Đường dẫn ảnh không phải tệp ảnh được hỗ trợ: {ip_str}"
-                ));
+                errors.push(format!("Loại tệp ảnh này không dùng được: {ip_str}"));
                 continue;
             }
             Precheck::Corrupt(ip_str) => {
-                errors.push(format!("Ảnh hỏng hoặc không đọc được: {ip_str}"));
+                errors.push(format!("Ảnh bị hỏng: {ip_str}"));
                 continue;
             }
             Precheck::Ok {
@@ -797,7 +813,7 @@ fn analyze(
         let stored_h = img_obj.get("height").and_then(Value::as_u64);
         if stored_w != Some(actual_width as u64) || stored_h != Some(actual_height as u64) {
             errors.push(format!(
-                "Kích thước ảnh đã đổi kể từ lúc lưu dự án: {ip_str} (dự án {:?}×{:?}, tệp {actual_width}×{actual_height}).",
+                "Kích thước ảnh đã đổi: {ip_str} (trước {:?}×{:?}, nay {actual_width}×{actual_height}).",
                 stored_w.unwrap_or(0),
                 stored_h.unwrap_or(0)
             ));
@@ -805,7 +821,7 @@ fn analyze(
         }
 
         let Some(ann_arr) = img_obj.get("annotations").and_then(Value::as_array) else {
-            errors.push(format!("Danh sách nhãn không hợp lệ: {ip_str}"));
+            errors.push(format!("Nhãn của ảnh bị hỏng: {ip_str}"));
             continue;
         };
         let mut cleaned_annotations = Vec::new();
@@ -815,7 +831,7 @@ fn analyze(
 
         for ann in ann_arr {
             let Some(aobj) = ann.as_object() else {
-                errors.push(format!("Nhãn không đúng cấu trúc trong ảnh: {ip_str}"));
+                errors.push(format!("Nhãn của ảnh bị hỏng: {ip_str}"));
                 image_invalid = true;
                 continue;
             };
@@ -825,7 +841,7 @@ fn analyze(
                 .and_then(Value::as_i64)
                 .filter(|c| valid_class_ids.contains(c))
             else {
-                errors.push(format!("Class ID không tồn tại trong mapping: {ip_str}"));
+                errors.push(format!("Ảnh có box thuộc lớp không còn nữa: {ip_str}"));
                 image_invalid = true;
                 continue;
             };
@@ -844,12 +860,12 @@ fn analyze(
                 Some([x1, y1, x2, y2])
             })();
             let Some([x_min, y_min, x_max, y_max]) = coords else {
-                errors.push(format!("Tọa độ box không hợp lệ: {ip_str}"));
+                errors.push(format!("Ảnh có box sai vị trí: {ip_str}"));
                 image_invalid = true;
                 continue;
             };
             if ![x_min, y_min, x_max, y_max].iter().all(|v| v.is_finite()) {
-                errors.push(format!("Tọa độ box không hữu hạn: {ip_str}"));
+                errors.push(format!("Ảnh có box sai vị trí: {ip_str}"));
                 image_invalid = true;
                 continue;
             }
@@ -860,7 +876,7 @@ fn analyze(
                 && y_min < y_max
                 && y_max <= actual_height as f64)
             {
-                errors.push(format!("Box có diện tích bằng 0 hoặc vượt ảnh: {ip_str}"));
+                errors.push(format!("Ảnh có box rỗng hoặc tràn ra ngoài: {ip_str}"));
                 image_invalid = true;
                 continue;
             }
@@ -873,36 +889,32 @@ fn analyze(
                 .and_then(Value::as_str)
                 .unwrap_or("unreviewed");
             if source != "manual" && source != "ai" {
-                errors.push(format!("Nguồn annotation không hợp lệ: {ip_str}"));
+                errors.push(format!("Nhãn của ảnh bị hỏng: {ip_str}"));
                 image_invalid = true;
                 continue;
             }
             if source == "manual" && !matches!(review_status, "unreviewed" | "reviewed") {
-                errors.push(format!(
-                    "Trạng thái review của nhãn thủ công không hợp lệ: {ip_str}"
-                ));
+                errors.push(format!("Nhãn của ảnh bị hỏng: {ip_str}"));
                 image_invalid = true;
                 continue;
             }
             if source == "ai" && !matches!(review_status, "needs_review" | "reviewed" | "rejected")
             {
-                errors.push(format!(
-                    "Trạng thái review của gợi ý AI không hợp lệ: {ip_str}"
-                ));
+                errors.push(format!("Gợi ý AI của ảnh bị hỏng: {ip_str}"));
                 image_invalid = true;
                 continue;
             }
             let confidence = match aobj.get("confidence") {
                 None | Some(Value::Null) => None,
                 Some(v) if v.is_boolean() => {
-                    errors.push(format!("Confidence của annotation không hợp lệ: {ip_str}"));
+                    errors.push(format!("Độ tin cậy của box không đúng: {ip_str}"));
                     image_invalid = true;
                     continue;
                 }
                 Some(v) => match v.as_f64() {
                     Some(c) if c.is_finite() && (0.0..=1.0).contains(&c) => Some(c),
                     _ => {
-                        errors.push(format!("Confidence của annotation không hợp lệ: {ip_str}"));
+                        errors.push(format!("Độ tin cậy của box không đúng: {ip_str}"));
                         image_invalid = true;
                         continue;
                     }
@@ -917,9 +929,7 @@ fn analyze(
                 .and_then(Value::as_str)
                 .map(String::from);
             if source == "manual" && (source_model_id.is_some() || checkpoint_sha256.is_some()) {
-                errors.push(format!(
-                    "Nhãn thủ công không được mang provenance checkpoint: {ip_str}"
-                ));
+                errors.push(format!("Nhãn của ảnh bị hỏng: {ip_str}"));
                 image_invalid = true;
                 continue;
             }
@@ -934,7 +944,7 @@ fn analyze(
                         .unwrap_or(false);
                 if !valid_prov {
                     errors.push(format!(
-                        "Gợi ý AI đã duyệt thiếu provenance checkpoint: {ip_str}"
+                        "Box AI đã duyệt không rõ từ model nào, hãy gợi ý lại ảnh: {ip_str}"
                     ));
                     image_invalid = true;
                     continue;
@@ -1004,7 +1014,7 @@ fn analyze(
             .and_then(Value::as_str)
             .unwrap_or("ready");
         if status != "ready" && status != "reviewed" {
-            errors.push(format!("Trạng thái review của ảnh không hợp lệ: {ip_str}"));
+            errors.push(format!("Trạng thái duyệt của ảnh bị hỏng: {ip_str}"));
             continue;
         }
         if has_pending_ai {
@@ -1037,26 +1047,25 @@ fn analyze(
             });
             if bad_cand {
                 errors.push(format!(
-                    "Ảnh âm tính đã thay đổi hoặc thiếu provenance candidate: {ip_str}"
+                    "Ảnh trống đã bị sửa sau khi duyệt, hãy duyệt lại: {ip_str}"
                 ));
                 continue;
             }
         }
 
         let sk = source_key(img_obj);
-        let mut group_key = match &sk {
+        let group_key = match &sk {
             Some(k) => k.clone(),
             None => {
                 missing_source_metadata += 1;
                 format!("image:{ip_str}")
             }
         };
-        if config.split_mode == "segment"
+        if config.split_mode != "source"
             && sk.is_some()
             && let Some(ts) = frame_time(img_obj, &fps_by_path)
         {
-            let seg = (ts / config.segment_seconds).floor() as i64;
-            group_key = format!("segment:{group_key}:{seg}");
+            frame_times.insert(ip_str.clone(), ts);
         }
 
         let fname = image_path
@@ -1117,7 +1126,7 @@ fn analyze(
 
     if pending_ai_image_excluded_count > 0 {
         warnings.push(format!(
-            "Đã loại {pending_ai_image_excluded_count} ảnh còn gợi ý AI chờ duyệt; duyệt hoặc loại các gợi ý đó để đưa ảnh vào dataset."
+            "{pending_ai_image_excluded_count} ảnh chưa được xuất vì còn gợi ý AI chờ duyệt."
         ));
     }
     if missing_required_count > 0 {
@@ -1126,29 +1135,29 @@ fn analyze(
             .filter_map(|&cid| class_names.get(cid as usize).map(String::as_str))
             .collect();
         warnings.push(format!(
-            "Đã loại {missing_required_count} ảnh thiếu ít nhất một class bắt buộc ({}).",
+            "{missing_required_count} ảnh không được xuất vì thiếu một trong các lớp đã chọn: {}.",
             req_names.join(", ")
         ));
     }
     if candidate_negative_count > 0 {
         warnings.push(format!(
-            "Đã loại {candidate_negative_count} ảnh trống chưa review hoặc candidate âm tính chưa được xác nhận; ảnh AI không phát hiện chỉ vào dataset sau khi người dùng xác nhận."
+            "{candidate_negative_count} ảnh không có box chưa được xuất vì bạn chưa duyệt."
         ));
     }
     if pending_suggestion_count > 0 {
         warnings.push(format!(
-            "Đã loại {pending_suggestion_count} gợi ý AI chưa duyệt khỏi nhãn YOLO mặc định; ảnh chỉ có gợi ý đang chờ duyệt không được dùng làm negative."
+            "{pending_suggestion_count} box AI chưa duyệt không được xuất."
         ));
     }
     if missing_source_metadata > 0 {
         warnings.push(format!(
-            "{missing_source_metadata} ảnh thiếu source video; split theo source không thể bảo đảm chúng cùng phiên thu thập."
+            "{missing_source_metadata} ảnh không rõ lấy từ video nào, nên Train và Val có thể có ảnh cùng một trận."
         ));
     }
     let dup_basename_groups = basename_groups.values().filter(|v| v.len() > 1).count();
     if dup_basename_groups > 0 {
         warnings.push(format!(
-            "Có {dup_basename_groups} nhóm trùng tên file; exporter sẽ thêm hậu tố để tránh ghi đè."
+            "{dup_basename_groups} tên ảnh bị trùng, khi xuất sẽ được thêm số phía sau."
         ));
     }
     let exact_dup_before: usize = exact_hashes
@@ -1158,10 +1167,37 @@ fn analyze(
         .sum();
     if exact_dup_before > 0 {
         warnings.push(format!(
-            "Phát hiện {exact_dup_before} ảnh trùng nội dung byte; các bản trùng được giữ cùng split để tránh rò rỉ."
+            "{exact_dup_before} ảnh giống hệt nhau, được để chung một tập."
         ));
     }
 
+    if config.split_mode == "auto" {
+        // Whole videos keep a match out of both Train and Val, but need a video for each of them.
+        let videos: HashSet<&str> = samples.iter().map(|s| s.group_key.as_str()).collect();
+        let wanted = SPLITS.iter().filter(|s| config.ratio_for(s) > 0.0).count();
+        if videos.len() >= wanted {
+            config.split_mode = "source".to_owned();
+        } else {
+            config.split_mode = "segment".to_owned();
+            // Short clips need shorter pieces, down to where neighbours start to look alike.
+            let pieces = |seconds: f64| {
+                let keys = samples
+                    .iter()
+                    .map(|s| segment_key(s, &frame_times, seconds));
+                keys.collect::<HashSet<_>>().len()
+            };
+            while pieces(config.segment_seconds) < wanted
+                && config.segment_seconds / 2.0 >= SHORTEST_AUTO_SEGMENT
+            {
+                config.segment_seconds /= 2.0;
+            }
+        }
+    }
+    if config.split_mode == "segment" {
+        for sample in &mut samples {
+            sample.group_key = segment_key(sample, &frame_times, config.segment_seconds);
+        }
+    }
     let (assignments, split_warnings) = split_groups(&samples, &config);
     warnings.extend(split_warnings);
     for s in &mut samples {
@@ -1225,13 +1261,11 @@ fn analyze(
             .insert(s.group_key.clone());
     }
     if split_counts["train"] == 0 && !samples.is_empty() {
-        errors.push("Split train không có ảnh; hãy đổi seed hoặc cấu hình split.".to_string());
+        errors.push("Train không có ảnh nào. Hãy đổi tỷ lệ chia hoặc số xáo trộn.".to_string());
     }
     for sp in SPLITS {
         if config.ratio_for(sp) > 0.0 && split_counts[sp] == 0 {
-            warnings.push(format!(
-                "Split {sp} đang trống dù tỷ lệ được đặt lớn hơn 0%."
-            ));
+            warnings.push(format!("Tập {sp} không có ảnh nào."));
         }
     }
     if !samples.is_empty() {
@@ -1240,7 +1274,7 @@ fn analyze(
             let target = config.ratio_for(sp);
             if (actual - target).abs() > 0.15 {
                 warnings.push(format!(
-                    "Tỷ lệ {sp} thực tế là {:.0}%, khác đáng kể mục tiêu {:.0}% do chia theo nhóm chống rò rỉ.",
+                    "Tập {sp} được {:.0}% thay vì {:.0}%, vì ảnh cùng video phải nằm chung một tập.",
                     actual * 100.0,
                     target * 100.0
                 ));
@@ -1250,7 +1284,7 @@ fn analyze(
 
     if redundant_box_count > 0 {
         warnings.push(format!(
-            "Bỏ {redundant_box_count} box trùng trên cùng một vật, giữ box có confidence cao nhất."
+            "Đã bỏ {redundant_box_count} box trùng trên cùng một đối tượng."
         ));
     }
 
@@ -1298,7 +1332,7 @@ fn analyze(
             .map(|(_, n)| n.as_str())
             .collect();
         warnings.push(format!(
-            "Có class chưa xuất hiện trong annotation: {}.",
+            "Lớp chưa có box nào: {}.",
             missing_names.join(", ")
         ));
     } else if pos_class_counts.len() > 1 {
@@ -1306,13 +1340,12 @@ fn analyze(
         let min_c = *pos_class_counts.iter().min().unwrap();
         if max_c > 10 * min_c {
             warnings.push(
-                "Phân bố class lệch hơn 10:1; hãy kiểm tra class hiếm trước khi xuất dataset."
-                    .to_string(),
+                "Có lớp nhiều hơn lớp khác trên 10 lần. Nên thêm ảnh cho lớp ít.".to_string(),
             );
         }
     }
     if samples.is_empty() && !images.is_empty() {
-        errors.push("Không có ảnh hợp lệ để export sau khi loại negative chưa review.".to_string());
+        errors.push("Chưa có ảnh nào xuất được. Hãy vẽ box hoặc duyệt ảnh trước.".to_string());
     }
 
     let mut summary = Map::new();
@@ -1528,13 +1561,13 @@ pub fn export_yolo_dataset(
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
         return Err(EngineError::msg(format!(
-            "Dataset chưa hợp lệ:\n- {}",
+            "Chưa xuất được:\n- {}",
             errs.join("\n- ")
         )));
     }
     let destination_root = resolve_existing(output_dir)?;
     if !destination_root.is_dir() {
-        return Err(EngineError::msg("Thư mục export dataset không hợp lệ."));
+        return Err(EngineError::msg("Thư mục lưu dataset không dùng được."));
     }
 
     let dataset_id = Uuid::new_v4().to_string();
@@ -1578,7 +1611,7 @@ pub fn export_yolo_dataset(
             fs::copy(src, &img_dest)?;
             if sha256_file(&img_dest)? != sample.sha256 {
                 return Err(EngineError::msg(format!(
-                    "Ảnh nguồn thay đổi trong lúc export: {}",
+                    "Ảnh bị sửa trong lúc xuất: {}",
                     sample.path
                 )));
             }

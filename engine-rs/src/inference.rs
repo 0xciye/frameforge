@@ -66,7 +66,9 @@ pub(crate) fn cancel_path(value: Option<&Value>) -> EngineResult<Option<PathBuf>
         return Ok(None);
     }
     let Some(s) = v.as_str().filter(|s| !s.is_empty()) else {
-        return Err(EngineError::msg("Cancel marker không hợp lệ."));
+        return Err(EngineError::msg(
+            "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
+        ));
     };
     let allowed_parent = app_data_dir().join("inference").join("cancel");
     fs::create_dir_all(&allowed_parent)?;
@@ -74,7 +76,7 @@ pub(crate) fn cancel_path(value: Option<&Value>) -> EngineResult<Option<PathBuf>
     let candidate = resolve_path(s)?;
     if candidate.parent() != Some(allowed_canon.as_path()) {
         return Err(EngineError::msg(
-            "Cancel marker nằm ngoài thư mục điều khiển của FrameForge.",
+            "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
         ));
     }
     Ok(Some(candidate))
@@ -114,7 +116,7 @@ fn decode_batch(
 ) -> EngineResult<Vec<Value>> {
     if predictions.len() != paths.len() {
         return Err(EngineError::msg(
-            "Model trả về số kết quả không khớp số ảnh đầu vào.",
+            "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
         ));
     }
     let mut results = Vec::with_capacity(paths.len());
@@ -129,7 +131,7 @@ fn decode_batch(
             }
             if det.class_id < 0 || (det.class_id as usize) >= expected_names.len() {
                 return Err(EngineError::msg(
-                    "YOLO trả về class ID ngoài schema của checkpoint.",
+                    "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
                 ));
             }
             if let Some(sel) = selected_classes
@@ -142,7 +144,7 @@ fn decode_batch(
                 || !(0.0 <= x1 && x1 < x2 && x2 <= w && 0.0 <= y1 && y1 < y2 && y2 <= h)
             {
                 return Err(EngineError::msg(
-                    "YOLO trả về bounding box ngoài pixel bounds của ảnh.",
+                    "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
                 ));
             }
             if x1 <= CLIPPED_BOX_EDGE_MARGIN_PX
@@ -192,8 +194,8 @@ fn parse_confidence(value: Option<&Value>) -> EngineResult<f64> {
     parse_unit_float(
         value,
         DEFAULT_CONFIDENCE_THRESHOLD,
-        "Confidence threshold phải là số từ 0 đến 1.",
-        "Confidence threshold phải nằm trong khoảng 0–1.",
+        "Độ tin cậy phải từ 0% đến 100%.",
+        "Độ tin cậy phải từ 0% đến 100%.",
     )
 }
 
@@ -206,24 +208,21 @@ struct VerifiedModel {
 
 fn verified_model(checkpoint_value: &str) -> EngineResult<VerifiedModel> {
     if checkpoint_value.is_empty() {
-        return Err(EngineError::msg("Chọn checkpoint YOLO đã đăng ký."));
+        return Err(EngineError::msg("Hãy chọn model."));
     }
     let checkpoint = resolve_existing(checkpoint_value)
-        .map_err(|_| EngineError::msg("Checkpoint không tồn tại."))?;
+        .map_err(|_| EngineError::msg("Không tìm thấy model. Hãy thêm lại."))?;
     if !checkpoint.is_file() || !has_ext(&checkpoint, MODEL_SUFFIX) {
         return Err(EngineError::msg(
-            "Inference chỉ nhận model `.onnx` nội bộ đã xác minh.",
+            "Hãy thêm model vào FrameForge trước khi dùng.",
         ));
     }
-    let run = verified_checkpoint_record(&checkpoint)?.ok_or_else(|| {
-        EngineError::msg(
-            "Checkpoint chưa được xác minh trong registry FrameForge hoặc checksum đã thay đổi.",
-        )
-    })?;
+    let run = verified_checkpoint_record(&checkpoint)?
+        .ok_or_else(|| EngineError::msg("Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại."))?;
     let class_names = names_in_order(run.get("class_names"));
     if class_names.is_empty() {
         return Err(EngineError::msg(
-            "Checkpoint thiếu schema class hợp lệ trong registry.",
+            "Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại.",
         ));
     }
     Ok(VerifiedModel {
@@ -240,7 +239,7 @@ fn require_gpu() -> EngineResult<Value> {
         let msg = caps
             .get("gpu_error")
             .and_then(Value::as_str)
-            .unwrap_or("Không có GPU DirectML để chạy inference.");
+            .unwrap_or("Không tìm thấy GPU để chạy AI.");
         return Err(EngineError::msg(msg));
     }
     Ok(caps)
@@ -252,6 +251,8 @@ pub(crate) struct ObjectFilter {
     confidence: f64,
     /// `None` accepts every class of the model.
     class_ids: Option<Vec<i64>>,
+    /// Shorter side, in pixels of the picture; smaller boxes do not count.
+    min_size: f64,
 }
 
 impl ObjectFilter {
@@ -268,11 +269,13 @@ impl ObjectFilter {
                 .unwrap_or_default(),
         )?;
         let class_ids = wanted_classes(options.get("ai_class_names"), &model.class_names)?;
+        let min_size = options.get("ai_min_size").and_then(Value::as_f64);
         require_gpu()?;
         Ok(Some(Self {
             detector: load_verified_detector(&model.checkpoint, &model.class_names)?,
             confidence,
             class_ids,
+            min_size: min_size.unwrap_or(0.0),
         }))
     }
 
@@ -283,9 +286,12 @@ impl ObjectFilter {
             self.confidence,
             DEFAULT_IOU_THRESHOLD,
             self.class_ids.as_deref(),
-            1,
+            MAX_DETECTIONS_PER_IMAGE,
         )?;
-        Ok(!found.detections.is_empty())
+        Ok(found.detections.iter().any(|found| {
+            let [x1, y1, x2, y2] = found.bbox_xyxy;
+            (x2 - x1).min(y2 - y1) >= self.min_size
+        }))
     }
 }
 
@@ -294,7 +300,7 @@ fn wanted_classes(value: Option<&Value>, known: &[String]) -> EngineResult<Optio
     let names = match value {
         None | Some(Value::Null) => return Ok(None),
         Some(Value::Array(names)) => names,
-        Some(_) => return Err(EngineError::msg("Danh sách lớp để lọc AI không hợp lệ.")),
+        Some(_) => return Err(EngineError::msg("Danh sách lớp để lọc không đúng.")),
     };
     let ids = names
         .iter()
@@ -321,7 +327,7 @@ fn load_verified_detector(
     let detector = OnnxDetector::load(checkpoint)?;
     if detector.info.class_names != expected_names {
         return Err(EngineError::msg(
-            "Schema class trong model không khớp registry; dừng inference để tránh sai class ID.",
+            "Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại.",
         ));
     }
     Ok(detector)
@@ -368,44 +374,42 @@ pub fn predict_crops(
     let iou = parse_unit_float(
         iou_val,
         DEFAULT_IOU_THRESHOLD,
-        "NMS IoU phải là số từ 0 đến 1.",
-        "NMS IoU phải nằm trong khoảng 0–1.",
+        "IoU phải là số từ 0 đến 1.",
+        "IoU phải từ 0 đến 1.",
     )?;
 
     let Some(img_arr) = image_values.as_array() else {
         return Err(EngineError::msg(format!(
-            "Inference nhận từ 1 đến {MAX_INFERENCE_IMAGES} ảnh mỗi lượt."
+            "Mỗi lượt gợi ý từ 1 đến {MAX_INFERENCE_IMAGES} ảnh."
         )));
     };
     if img_arr.is_empty() || img_arr.len() > MAX_INFERENCE_IMAGES {
         return Err(EngineError::msg(format!(
-            "Inference nhận từ 1 đến {MAX_INFERENCE_IMAGES} ảnh mỗi lượt."
+            "Mỗi lượt gợi ý từ 1 đến {MAX_INFERENCE_IMAGES} ảnh."
         )));
     }
     let mut paths = Vec::with_capacity(img_arr.len());
     let mut seen = HashSet::new();
     for v in img_arr {
         let Some(s) = v.as_str().filter(|s| !s.is_empty()) else {
-            return Err(EngineError::msg("Đường dẫn ảnh inference không hợp lệ."));
+            return Err(EngineError::msg("Đường dẫn ảnh không đúng."));
         };
         let p = resolve_existing(s)
-            .map_err(|_| EngineError::msg(format!("Không tìm thấy ảnh inference: {s}")))?;
+            .map_err(|_| EngineError::msg(format!("Không tìm thấy ảnh: {s}")))?;
         let name = p
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         if !p.is_file() || !is_image_ext(&p) {
             return Err(EngineError::msg(format!(
-                "Inference chỉ nhận ảnh được hỗ trợ: {name}"
+                "Loại tệp ảnh này không dùng được: {name}"
             )));
         }
         if fs::metadata(&p)?.len() == 0 {
-            return Err(EngineError::msg(format!("Ảnh inference rỗng: {name}")));
+            return Err(EngineError::msg(format!("Tệp ảnh rỗng: {name}")));
         }
         if !seen.insert(p.clone()) {
-            return Err(EngineError::msg(
-                "Danh sách ảnh inference không được trùng đường dẫn.",
-            ));
+            return Err(EngineError::msg("Có ảnh bị chọn hai lần."));
         }
         paths.push(p);
     }
@@ -414,27 +418,25 @@ pub fn predict_crops(
         None | Some(Value::Null) => None,
         Some(Value::Array(arr)) => {
             if arr.len() > expected_names.len() {
-                return Err(EngineError::msg("Bộ lọc class inference không hợp lệ."));
+                return Err(EngineError::msg("Danh sách lớp cần tìm không đúng."));
             }
             let mut out = Vec::with_capacity(arr.len());
             let mut set = HashSet::new();
             for item in arr {
                 let Some(cid) = item.as_i64().filter(|_| !item.is_boolean()) else {
-                    return Err(EngineError::msg("Class ID phải là số nguyên."));
+                    return Err(EngineError::msg("Số thứ tự lớp phải là số nguyên."));
                 };
                 if cid < 0 || (cid as usize) >= expected_names.len() {
-                    return Err(EngineError::msg(
-                        "Class ID nằm ngoài schema của checkpoint.",
-                    ));
+                    return Err(EngineError::msg("Model không có lớp này."));
                 }
                 if !set.insert(cid) {
-                    return Err(EngineError::msg("Danh sách class ID không được trùng."));
+                    return Err(EngineError::msg("Có lớp bị chọn hai lần."));
                 }
                 out.push(cid);
             }
             if out.is_empty() { None } else { Some(out) }
         }
-        _ => return Err(EngineError::msg("Bộ lọc class inference không hợp lệ.")),
+        _ => return Err(EngineError::msg("Danh sách lớp cần tìm không đúng.")),
     };
 
     let cpath = cancel_path(cancel_file_val)?;
@@ -544,8 +546,8 @@ pub fn auto_label_project(
     let iou = parse_unit_float(
         iou_val,
         DEFAULT_IOU_THRESHOLD,
-        "NMS IoU phải là số từ 0 đến 1.",
-        "NMS IoU phải nằm trong khoảng 0–1.",
+        "IoU phải là số từ 0 đến 1.",
+        "IoU phải từ 0 đến 1.",
     )?;
 
     let project = project_images_for_inference(project_path, replace)?;
@@ -558,15 +560,11 @@ pub fn auto_label_project(
         })
         .unwrap_or_default();
     if proj_classes != expected_names {
-        return Err(EngineError::msg(
-            "Schema class của checkpoint không khớp với dự án.",
-        ));
+        return Err(EngineError::msg("Lớp của model khác với lớp của thư mục."));
     }
     let proj_images = project["images"].as_array().cloned().unwrap_or_default();
     if proj_images.len() > MAX_PROJECT_INFERENCE_IMAGES {
-        return Err(EngineError::msg(
-            "Dự án vượt giới hạn 100.000 ảnh cho một lượt inference.",
-        ));
+        return Err(EngineError::msg("Mỗi lượt gợi ý tối đa 100.000 ảnh."));
     }
 
     let cpath = cancel_path(cancel_file_val)?;
@@ -694,7 +692,7 @@ pub fn auto_label_project(
         () => {
             if !pending.is_empty() {
                 let cur_meta = fs::metadata(&checkpoint)
-                    .map_err(|_| EngineError::msg("Checkpoint biến mất trong lúc inference."))?;
+                    .map_err(|_| EngineError::msg("Model bị xóa trong lúc đang chạy."))?;
                 let cur_sig = (
                     cur_meta.len(),
                     cur_meta
@@ -706,7 +704,7 @@ pub fn auto_label_project(
                 );
                 if cur_sig != ckpt_sig {
                     return Err(EngineError::msg(
-                        "Checkpoint đã thay đổi trong lúc inference; dừng để tránh sai provenance.",
+                        "Model này đã bị đổi hoặc hỏng. Hãy xóa rồi thêm lại.",
                     ));
                 }
                 let saved = save_ai_suggestions_batch(

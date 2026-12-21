@@ -91,7 +91,7 @@ pub fn list_media(root: &Path) -> EngineResult<(Vec<MediaFile>, Vec<MediaFile>)>
         }
         if images.len() + videos.len() > MAX_FILES {
             return Err(EngineError::msg(format!(
-                "Thư mục có hơn {MAX_FILES} ảnh và video; hãy chọn thư mục nhỏ hơn."
+                "Thư mục có hơn {MAX_FILES} ảnh và video. Hãy chọn thư mục nhỏ hơn."
             )));
         }
         folders.reverse();
@@ -164,7 +164,7 @@ pub fn open_workspace(path_value: &str) -> EngineResult<Value> {
     if project.is_file() {
         if !is_frameforge_project(&project)? {
             return Err(EngineError::msg(
-                "Dữ liệu FrameForge trong thư mục bị hỏng (.frameforge).",
+                "Dữ liệu FrameForge của thư mục bị hỏng (.frameforge).",
             ));
         }
     } else {
@@ -174,14 +174,14 @@ pub fn open_workspace(path_value: &str) -> EngineResult<Value> {
             Some(legacy) => {
                 if !is_frameforge_project(&legacy)? {
                     return Err(EngineError::msg(
-                        "Tệp đã chọn không phải là dự án FrameForge hợp lệ.",
+                        "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
                     ));
                 }
                 // Opening once rolls back an interrupted write before the single file is moved.
                 migrate(&connect(&legacy)?)?;
                 fs::rename(&legacy, &project).map_err(|err| {
                     EngineError::msg(format!(
-                        "Không chuyển được dự án cũ {}: {err}",
+                        "Không chuyển được dữ liệu cũ {}: {err}",
                         legacy.to_string_lossy()
                     ))
                 })?;
@@ -205,10 +205,12 @@ pub fn open_workspace(path_value: &str) -> EngineResult<Value> {
 fn open_project(project_value: &str) -> EngineResult<(PathBuf, PathBuf, Connection)> {
     let project = resolve_existing(project_value)?;
     if !has_ext(&project, ".ffproj") || !project.is_file() || !is_frameforge_project(&project)? {
-        return Err(EngineError::msg("Thư mục chưa được mở bằng FrameForge."));
+        return Err(EngineError::msg(
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
+        ));
     }
     let root =
-        workspace_root(&project).ok_or_else(|| EngineError::msg("Thư mục ảnh không hợp lệ."))?;
+        workspace_root(&project).ok_or_else(|| EngineError::msg("Không mở được thư mục ảnh."))?;
     let conn = connect(&project)?;
     migrate(&conn)?;
     ensure_state(&conn)?;
@@ -422,7 +424,7 @@ pub fn save_workspace(
     sources: &Value,
 ) -> EngineResult<Value> {
     let (Some(settings), Some(sources)) = (settings.as_object(), sources.as_array()) else {
-        return Err(EngineError::msg("Cài đặt thư mục không hợp lệ."));
+        return Err(EngineError::msg("Cài đặt của thư mục bị hỏng."));
     };
     let (_, root, mut conn) = open_project(project_value)?;
     let prefix = root_prefix(&root);

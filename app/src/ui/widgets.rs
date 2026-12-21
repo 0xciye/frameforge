@@ -1,6 +1,6 @@
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Rect, Response,
-    Sense, Stroke, StrokeKind, Ui, Vec2, vec2,
+    Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, vec2,
 };
 
 use crate::icons;
@@ -43,11 +43,126 @@ pub fn apply_cursor(response: &Response, enabled: bool) {
     }
 }
 
+/// A Studio card: rounded, a hairline border and a soft shadow under it.
 pub fn panel_frame() -> Frame {
     Frame::new()
         .fill(PANEL_BG)
         .stroke(Stroke::new(1.0, LINE))
-        .corner_radius(CornerRadius::same(7))
+        .corner_radius(CornerRadius::same(CARD_RADIUS))
+        .shadow(egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(110),
+        })
+}
+
+pub const CARD_RADIUS: u8 = 12;
+
+/// One row of the sidebar: icon, label and a count on the right.
+pub fn nav_item(
+    ui: &mut Ui,
+    icon: Option<&str>,
+    dot: Option<Color32>,
+    label: &str,
+    count: Option<&str>,
+    selected: bool,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    name_button(&response, true, label);
+    apply_cursor(&response, true);
+    let hover_t = ui
+        .ctx()
+        .animate_bool_responsive(response.id.with("nav"), response.hovered());
+    let bg = if selected {
+        BUTTON_SUBTLE_HOVER
+    } else {
+        lerp_color(Color32::TRANSPARENT, BUTTON_SUBTLE_BG, hover_t)
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(7),
+        bg,
+        Stroke::new(1.0, if selected { LINE } else { Color32::TRANSPARENT }),
+        StrokeKind::Inside,
+    );
+    let cy = rect.center().y;
+    let mut x = rect.left() + 10.0;
+    if let Some(glyph) = icon {
+        ui.painter().text(
+            egui::pos2(x + 8.0, cy),
+            Align2::CENTER_CENTER,
+            glyph,
+            egui::FontId::new(15.0, theme::font_lucide()),
+            if selected { BLUE } else { TEXT_MUTED },
+        );
+        x += 26.0;
+    } else if let Some(color) = dot {
+        ui.painter()
+            .circle_filled(egui::pos2(x + 8.0, cy), 4.0, color);
+        x += 26.0;
+    }
+    let count_w = count.map_or(0.0, |c| {
+        ui.painter()
+            .layout_no_wrap(
+                c.to_owned(),
+                egui::FontId::new(12.0, theme::font_medium()),
+                TEXT,
+            )
+            .size()
+            .x
+            + 8.0
+    });
+    let text_color = if selected { TEXT } else { TEXT_SECONDARY };
+    let galley = ui.painter().layout(
+        label.to_owned(),
+        egui::FontId::new(13.0, theme::font_medium()),
+        text_color,
+        rect.right() - 10.0 - count_w - x,
+    );
+    let row = galley
+        .rows
+        .first()
+        .map(|r| r.text())
+        .unwrap_or_default()
+        .to_owned();
+    let galley = ui.painter().layout_no_wrap(
+        if galley.rows.len() > 1 {
+            format!("{}…", row.trim_end())
+        } else {
+            row
+        },
+        egui::FontId::new(13.0, theme::font_medium()),
+        text_color,
+    );
+    ui.painter().galley(
+        egui::pos2(x, cy - galley.size().y * 0.5),
+        galley,
+        text_color,
+    );
+    if let Some(c) = count {
+        ui.painter().text(
+            egui::pos2(rect.right() - 10.0, cy),
+            Align2::RIGHT_CENTER,
+            c,
+            egui::FontId::new(12.0, theme::font_medium()),
+            if selected { TEXT } else { TEXT_DISABLED },
+        );
+    }
+    if response.has_focus() {
+        draw_focus_ring(ui, rect, CornerRadius::same(7));
+    }
+    response
+}
+
+/// Small caption above a group of sidebar rows.
+pub fn side_caption(ui: &mut Ui, text: &str) {
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.label(theme::semibold_text(text, 11.5, TEXT_DISABLED));
+    });
+    ui.add_space(2.0);
 }
 
 pub fn panel_heading(
@@ -56,13 +171,13 @@ pub fn panel_heading(
     subtitle: Option<&str>,
     trailing: impl FnOnce(&mut Ui),
 ) {
-    let height = if subtitle.is_some() { 48.0 } else { 36.0 };
+    let height = if subtitle.is_some() { 52.0 } else { 44.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
         Stroke::new(1.0, LINE_SOFT),
     );
-    let inner = rect.shrink2(vec2(12.0, 0.0));
+    let inner = rect.shrink2(vec2(14.0, 0.0));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(inner)
@@ -70,10 +185,10 @@ pub fn panel_heading(
     );
     child.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.add_space(if subtitle.is_some() { 8.0 } else { 9.0 });
-        ui.label(theme::semibold_text(title, 12.5, TEXT));
+        ui.add_space(if subtitle.is_some() { 9.0 } else { 13.0 });
+        ui.label(theme::semibold_text(title, 13.5, TEXT));
         if let Some(sub) = subtitle {
-            ui.label(egui::RichText::new(sub).size(11.0).color(TEXT_MUTED));
+            ui.label(egui::RichText::new(sub).size(12.0).color(TEXT_MUTED));
         }
     });
     child.with_layout(Layout::right_to_left(Align::Center), trailing);
@@ -85,6 +200,11 @@ pub enum ButtonTone {
     Secondary,
     Ghost,
     Danger,
+}
+
+/// Tells screen readers what a button painted by hand is.
+fn name_button(response: &Response, enabled: bool, label: &str) {
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
 }
 
 pub fn styled_button(
@@ -133,6 +253,7 @@ pub fn styled_button(
             Sense::hover()
         },
     );
+    name_button(&response, enabled, label);
     apply_cursor(&response, enabled);
 
     let hover_t = ui
@@ -148,7 +269,7 @@ pub fn styled_button(
                 TEXT_DISABLED,
             ),
             _ => (
-                Color32::from_rgb(0x24, 0x26, 0x2a),
+                Color32::from_rgb(0x24, 0x24, 0x30),
                 INPUT_BORDER_DISABLED,
                 TEXT_DISABLED,
                 TEXT_DISABLED,
@@ -158,7 +279,7 @@ pub fn styled_button(
         match tone {
             ButtonTone::Primary => (
                 lerp_color(BLUE_STRONG, BLUE_HOVER, hover_t),
-                Color32::from_rgb(0x41, 0x89, 0xd7),
+                BLUE_STRONG,
                 Color32::WHITE,
                 Color32::WHITE,
             ),
@@ -171,8 +292,8 @@ pub fn styled_button(
             ButtonTone::Ghost => (
                 lerp_color(Color32::TRANSPARENT, TOOL_HOVER_BG, hover_t),
                 lerp_color(Color32::TRANSPARENT, TOOL_HOVER_BORDER, hover_t),
-                lerp_color(Color32::from_rgb(0xc4, 0xc8, 0xce), TEXT, hover_t),
-                lerp_color(Color32::from_rgb(0xae, 0xb4, 0xbe), BLUE_ICON, hover_t),
+                lerp_color(Color32::from_rgb(0xc9, 0xc9, 0xd0), TEXT, hover_t),
+                lerp_color(Color32::from_rgb(0xb5, 0xb5, 0xbc), BLUE_ICON, hover_t),
             ),
             ButtonTone::Danger => (
                 lerp_color(DANGER_BTN_BG, DANGER_BTN_HOVER, hover_t),
@@ -183,7 +304,7 @@ pub fn styled_button(
         }
     };
 
-    let radius = CornerRadius::same(5);
+    let radius = CornerRadius::same(8);
     ui.painter().rect(
         rect,
         radius,
@@ -191,6 +312,15 @@ pub fn styled_button(
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
+    if enabled && matches!(tone, ButtonTone::Primary) {
+        // The light edge on top that makes the Studio button look raised.
+        let top = Rect::from_min_max(
+            rect.min + vec2(3.0, 1.0),
+            egui::pos2(rect.right() - 3.0, rect.top() + 1.5),
+        );
+        ui.painter()
+            .rect_filled(top, CornerRadius::ZERO, Color32::from_white_alpha(46));
+    }
 
     let start_x = rect.center().x - content_w * 0.5;
     let center_y = rect.center().y;
@@ -227,7 +357,151 @@ pub fn styled_button(
     response
 }
 
-const INPUT_BORDER_DISABLED: Color32 = Color32::from_rgb(0x32, 0x35, 0x3b);
+const INPUT_BORDER_DISABLED: Color32 = Color32::from_rgb(0x33, 0x33, 0x3f);
+
+/// Width `styled_button` will take for this label, so a row of buttons can be centred.
+pub fn button_width(ui: &Ui, icon: bool, label: &str, tone: ButtonTone) -> f32 {
+    let font = match tone {
+        ButtonTone::Primary | ButtonTone::Danger => egui::FontId::new(12.5, theme::font_semibold()),
+        ButtonTone::Ghost => egui::FontId::new(12.0, theme::font_medium()),
+        ButtonTone::Secondary => egui::FontId::new(11.5, theme::font_medium()),
+    };
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, TEXT)
+        .size()
+        .x;
+    let pad = if matches!(tone, ButtonTone::Ghost) {
+        9.0
+    } else {
+        12.0
+    };
+    text + if icon { 21.0 } else { 0.0 } + pad * 2.0
+}
+
+/// A tool button that stays lit while its tool is on.
+pub fn icon_toggle(ui: &mut Ui, glyph: &str, tooltip: &str, on: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, tooltip));
+    apply_cursor(&response, true);
+    let hover_t = ui
+        .ctx()
+        .animate_bool_responsive(response.id.with("tg"), response.hovered());
+    let bg = if on {
+        BLUE_SOFT
+    } else {
+        lerp_color(Color32::TRANSPARENT, BUTTON_SUBTLE_HOVER, hover_t)
+    };
+    let radius = CornerRadius::same(8);
+    ui.painter().rect_filled(rect, radius, bg);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        glyph,
+        egui::FontId::new(15.5, theme::font_lucide()),
+        if on {
+            BLUE
+        } else {
+            lerp_color(TEXT_SECONDARY, TEXT, hover_t)
+        },
+    );
+    if response.has_focus() {
+        draw_focus_ring(ui, rect, radius);
+    }
+    response.on_hover_text(tooltip)
+}
+
+/// A filter button showing its current choice; the choices open in a menu under it.
+pub fn dropdown(
+    ui: &mut Ui,
+    icon: &str,
+    label: &str,
+    options: &[&str],
+    selected: usize,
+    set: bool,
+) -> Option<usize> {
+    let small = egui::FontId::new(12.0, theme::font_medium());
+    let value = options.get(selected).copied().unwrap_or_default();
+    let label_w = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), small.clone(), TEXT)
+        .size()
+        .x;
+    let value_w = ui
+        .painter()
+        .layout_no_wrap(value.to_owned(), small.clone(), TEXT)
+        .size()
+        .x;
+    let label_gap = if label.is_empty() { 0.0 } else { 5.0 };
+    let width = 10.0 + 16.0 + 6.0 + label_w + label_gap + value_w + 6.0 + 12.0 + 10.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+    name_button(&response, true, &format!("{label} {value}"));
+    apply_cursor(&response, true);
+    let hover_t = ui
+        .ctx()
+        .animate_bool_responsive(response.id.with("dd"), response.hovered());
+    let (bg, border) = if set {
+        (BLUE_SOFT, BLUE_BORDER)
+    } else {
+        (
+            lerp_color(Color32::TRANSPARENT, BUTTON_SUBTLE_BG, hover_t),
+            lerp_color(LINE, BUTTON_SUBTLE_HOVER_BORDER, hover_t),
+        )
+    };
+    let radius = CornerRadius::same(8);
+    ui.painter().rect(
+        rect,
+        radius,
+        bg,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let cy = rect.center().y;
+    let mut x = rect.left() + 10.0;
+    ui.painter().text(
+        egui::pos2(x + 8.0, cy),
+        Align2::CENTER_CENTER,
+        icon,
+        egui::FontId::new(14.0, theme::font_lucide()),
+        if set { BLUE } else { TEXT_MUTED },
+    );
+    x += 22.0;
+    if !label.is_empty() {
+        ui.painter().text(
+            egui::pos2(x, cy),
+            Align2::LEFT_CENTER,
+            label,
+            small.clone(),
+            TEXT_MUTED,
+        );
+        x += label_w + label_gap;
+    }
+    ui.painter()
+        .text(egui::pos2(x, cy), Align2::LEFT_CENTER, value, small, TEXT);
+    ui.painter().text(
+        egui::pos2(rect.right() - 16.0, cy),
+        Align2::CENTER_CENTER,
+        icons::CHEVRON_DOWN,
+        egui::FontId::new(13.0, theme::font_lucide()),
+        TEXT_MUTED,
+    );
+    if response.has_focus() {
+        draw_focus_ring(ui, rect, radius);
+    }
+    let mut picked = None;
+    egui::Popup::menu(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+        .show(|ui| {
+            ui.set_min_width(rect.width().max(190.0));
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (index, option) in options.iter().enumerate() {
+                if nav_item(ui, None, None, option, None, index == selected).clicked() {
+                    picked = Some(index);
+                }
+            }
+        });
+    picked
+}
 
 pub fn icon_button(ui: &mut Ui, glyph: &str, tooltip: &str, enabled: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(
@@ -238,6 +512,7 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, tooltip: &str, enabled: bool) -> Re
             Sense::hover()
         },
     );
+    name_button(&response, enabled, tooltip);
     apply_cursor(&response, enabled);
     let hover_t = ui
         .ctx()
@@ -245,14 +520,14 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, tooltip: &str, enabled: bool) -> Re
     let bg = if enabled {
         lerp_color(
             Color32::TRANSPARENT,
-            Color32::from_rgb(0x2a, 0x2c, 0x31),
+            Color32::from_rgb(0x2a, 0x2a, 0x36),
             hover_t,
         )
     } else {
         Color32::TRANSPARENT
     };
     let fg = if enabled {
-        lerp_color(Color32::from_rgb(0xa7, 0xad, 0xb7), BLUE_TEXT_SOFT, hover_t)
+        lerp_color(Color32::from_rgb(0xae, 0xae, 0xb5), BLUE_TEXT_SOFT, hover_t)
     } else {
         TEXT_DISABLED
     };
@@ -278,6 +553,7 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
         .layout_no_wrap(label.to_owned(), font_id.clone(), TEXT);
     let size = vec2(galley.size().x + 18.0, 25.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, label));
     apply_cursor(&response, true);
 
     let hover_t = ui
@@ -288,12 +564,12 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
     } else {
         (
             lerp_color(
-                Color32::from_rgb(0x20, 0x22, 0x27),
+                Color32::from_rgb(0x20, 0x20, 0x2c),
                 BUTTON_SUBTLE_HOVER,
                 hover_t,
             ),
             lerp_color(
-                Color32::from_rgb(0x38, 0x3a, 0x40),
+                Color32::from_rgb(0x38, 0x38, 0x44),
                 BUTTON_SUBTLE_HOVER_BORDER,
                 hover_t,
             ),
@@ -332,17 +608,18 @@ pub fn toggle_switch(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
             *value = !*value;
             response.mark_changed();
         }
+        response.widget_info(|| WidgetInfo::selected(Role::Switch, true, *value, label));
         let on_t = ui
             .ctx()
             .animate_bool_responsive(response.id.with("sw"), *value);
         let track_bg = lerp_color(
-            Color32::from_rgb(0x33, 0x35, 0x3a),
-            Color32::from_rgb(0x24, 0x67, 0xad),
+            Color32::from_rgb(0x33, 0x33, 0x3f),
+            Color32::from_rgb(0x63, 0x52, 0xe8),
             on_t,
         );
         let track_border = lerp_color(
-            Color32::from_rgb(0x4a, 0x4d, 0x54),
-            Color32::from_rgb(0x33, 0x7b, 0xc8),
+            Color32::from_rgb(0x4b, 0x4b, 0x57),
+            Color32::from_rgb(0x63, 0x52, 0xe8),
             on_t,
         );
         let radius = CornerRadius::same(8);
@@ -355,7 +632,7 @@ pub fn toggle_switch(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
         );
 
         let knob_x = egui::lerp((rect.left() + 8.0)..=(rect.right() - 8.0), on_t);
-        let knob_color = lerp_color(Color32::from_rgb(0xb7, 0xbc, 0xc4), Color32::WHITE, on_t);
+        let knob_color = lerp_color(Color32::from_rgb(0xbd, 0xbd, 0xc4), Color32::WHITE, on_t);
         ui.painter()
             .circle_filled(egui::pos2(knob_x, rect.center().y), 4.5, knob_color);
         if response.has_focus() {
@@ -499,7 +776,7 @@ pub fn confirm_modal(
         .frame(
             Frame::new()
                 .fill(PANEL_BG)
-                .stroke(Stroke::new(1.0, Color32::from_rgb(0x3c, 0x42, 0x4d)))
+                .stroke(Stroke::new(1.0, Color32::from_rgb(0x41, 0x41, 0x4d)))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::same(18))
                 .shadow(egui::Shadow {
@@ -596,7 +873,7 @@ pub fn styled_slider(
         ui.painter().rect_filled(
             track_rect,
             CornerRadius::same(2),
-            Color32::from_rgb(0x33, 0x35, 0x3a),
+            Color32::from_rgb(0x33, 0x33, 0x3f),
         );
         let active_rect = Rect::from_min_max(
             egui::pos2(usable_left, cy - 2.0),
@@ -611,7 +888,7 @@ pub fn styled_slider(
         );
         let radius = egui::lerp(5.5..=6.5, hover_t);
         let knob_fill = lerp_color(
-            Color32::from_rgb(0x61, 0xa5, 0xff),
+            Color32::from_rgb(0xa8, 0x9d, 0xff),
             BLUE_TEXT_SOFT,
             hover_t * 0.45,
         );
@@ -635,52 +912,6 @@ pub fn styled_slider(
         response
     })
     .inner
-}
-
-pub fn status_dot(ui: &mut Ui, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 3.5, color);
-}
-
-pub fn toolbar_divider(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(11.0, 20.0), Sense::hover());
-    ui.painter().line_segment(
-        [
-            egui::pos2(rect.center().x, rect.top()),
-            egui::pos2(rect.center().x, rect.bottom()),
-        ],
-        Stroke::new(1.0, Color32::from_rgb(0x3a, 0x3c, 0x41)),
-    );
-}
-
-pub fn draw_brand_mark(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(5),
-        Color32::from_rgb(0x19, 0x28, 0x3a),
-        Stroke::new(1.0, Color32::from_rgb(0x42, 0x86, 0xdc)),
-        StrokeKind::Inside,
-    );
-    let cy = rect.center().y;
-    let cx = rect.center().x;
-    let bars = [
-        (
-            -5.0,
-            7.0,
-            Color32::from_rgba_unmultiplied(0x61, 0xa5, 0xff, 194),
-        ),
-        (0.0, 12.0, Color32::from_rgb(0x61, 0xa5, 0xff)),
-        (
-            5.0,
-            9.0,
-            Color32::from_rgba_unmultiplied(0x61, 0xa5, 0xff, 220),
-        ),
-    ];
-    for (dx, h, col) in bars {
-        let bar = Rect::from_center_size(egui::pos2(cx + dx, cy), vec2(3.0, h));
-        ui.painter().rect_filled(bar, CornerRadius::same(1), col);
-    }
 }
 
 pub fn crop_preview_box(ui: &Ui, rect: Rect, label: &str) {
@@ -720,7 +951,7 @@ pub fn progress_bar(ui: &mut Ui, fraction: f32) {
     ui.painter().rect_filled(
         rect,
         CornerRadius::same(2),
-        Color32::from_rgb(0x36, 0x38, 0x3e),
+        Color32::from_rgb(0x36, 0x36, 0x42),
     );
     let filled = Rect::from_min_size(
         rect.min,

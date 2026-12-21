@@ -84,20 +84,38 @@ const FILTER: Param = param(
     "filter",
     Kind::Text,
     "pending",
-    "Chọn ảnh: all, todo (chưa xong), reviewed, pending (có gợi ý AI chờ duyệt), empty (ảnh trống chờ xác nhận), hoặc tên lớp",
+    "Chọn ảnh: all, todo (chưa xong), reviewed, pending (có gợi ý AI chờ duyệt), empty (ảnh trống chờ duyệt), hoặc tên lớp",
+);
+const OF_VIDEO: Param = param(
+    "of",
+    Kind::Text,
+    "clip.mp4",
+    "Với filter: chỉ ảnh lấy từ video này",
+);
+const BELOW: Param = param(
+    "below",
+    Kind::Integer,
+    "50",
+    "Với filter: chỉ ảnh có box AI dưới số phần trăm này",
+);
+const SORT: Param = param(
+    "sort",
+    Kind::Choice(&["folder", "uncertain", "blurry"]),
+    "",
+    "Với filter: thứ tự; uncertain là AI chưa chắc trước, blurry là ảnh mờ trước",
 );
 const OFFSET: Param = param("offset", Kind::Integer, "0", "Bỏ qua bao nhiêu ảnh đầu");
 const MODEL: Param = param(
     "model",
     Kind::Text,
     "tên|id",
-    "Model đã nhập; mặc định model hợp với thư mục",
+    "Model đã thêm; mặc định là model hợp với thư mục",
 );
 const CONFIDENCE: Param = param(
     "confidence",
     Kind::Integer,
     "35",
-    "Ngưỡng tin cậy, phần trăm từ 1 tới 99",
+    "Độ tin cậy tối thiểu, phần trăm từ 1 tới 99",
 );
 
 fn extraction_params() -> Vec<Param> {
@@ -138,6 +156,12 @@ fn extraction_params() -> Vec<Param> {
             "body,head",
             "Đối tượng cần tìm khi lọc AI; all là mọi lớp",
         ),
+        param(
+            "min-size",
+            Kind::Integer,
+            "20",
+            "Khi lọc AI, bỏ qua đối tượng có cạnh ngắn dưới số pixel này",
+        ),
         param("duplicates", Kind::OnOff, "", "Gộp ảnh gần giống"),
         param("blurry", Kind::OnOff, "", "Bỏ ảnh mờ"),
         param(
@@ -154,9 +178,9 @@ fn dataset_params() -> Vec<Param> {
         param("split", Kind::Text, "80/10/10", "Tỷ lệ train/val/test"),
         param(
             "by",
-            Kind::Choice(&["source", "segment"]),
+            Kind::Choice(&["auto", "source", "segment"]),
             "",
-            "Chia theo video, hoặc theo đoạn thời gian khi có ít video",
+            "Chia theo video, hoặc theo đoạn thời gian; auto chọn theo đoạn khi có ít video",
         ),
         param("segment", Kind::Integer, "30", "Số giây mỗi đoạn"),
         param(
@@ -203,7 +227,7 @@ pub fn commands() -> Vec<Spec> {
     vec![
         spec(
             "status",
-            "Số ảnh, số box, lớp, video và cài đặt trích xuất của một thư mục",
+            "Số ảnh, số box, lớp, video và cài đặt trích ảnh của một thư mục",
             Reads,
             vec![FOLDER],
         ),
@@ -214,6 +238,9 @@ pub fn commands() -> Vec<Spec> {
             vec![
                 FOLDER,
                 FILTER,
+                OF_VIDEO,
+                BELOW,
+                SORT,
                 param("limit", Kind::Integer, "50", "Số ảnh mỗi lần"),
                 OFFSET,
             ],
@@ -226,7 +253,7 @@ pub fn commands() -> Vec<Spec> {
         ),
         spec(
             "settings",
-            "Xem, hoặc lưu cài đặt trích xuất của thư mục (app dùng chung)",
+            "Xem, hoặc lưu cài đặt trích ảnh của thư mục (app dùng chung)",
             Writes,
             with(&[FOLDER], extraction_params()),
         ),
@@ -261,6 +288,9 @@ pub fn commands() -> Vec<Spec> {
                 FOLDER,
                 IMAGES,
                 FILTER,
+                OF_VIDEO,
+                BELOW,
+                SORT,
                 param("limit", Kind::Integer, "20", "Số ảnh trong bảng"),
                 OFFSET,
                 param("columns", Kind::Integer, "5", "Số cột của bảng"),
@@ -289,13 +319,13 @@ pub fn commands() -> Vec<Spec> {
                     "approve",
                     Kind::Names,
                     "all|id,...",
-                    "Duyệt gợi ý AI; all gồm cả xác nhận ảnh trống",
+                    "Duyệt gợi ý AI; all gồm cả ảnh trống",
                 ),
                 param(
                     "reject",
                     Kind::Names,
                     "all|id,...",
-                    "Loại gợi ý AI; all gồm cả gợi ý ảnh trống",
+                    "Bỏ gợi ý AI; all gồm cả gợi ý ảnh trống",
                 ),
                 param("delete", Kind::Names, "id,...", "Xóa box"),
                 param(
@@ -314,15 +344,15 @@ pub fn commands() -> Vec<Spec> {
         ),
         spec(
             "review",
-            "Duyệt cả ảnh: nhận mọi gợi ý AI và xác nhận ảnh trống",
+            "Duyệt cả ảnh: chấp nhận mọi gợi ý AI và ảnh trống",
             Writes,
-            vec![FOLDER, IMAGES, FILTER],
+            vec![FOLDER, IMAGES, FILTER, OF_VIDEO, BELOW, SORT],
         ),
         spec(
             "delete",
             "Chuyển ảnh và nhãn của nó vào Thùng rác",
             Removes,
-            vec![FOLDER, IMAGES, FILTER],
+            vec![FOLDER, IMAGES, FILTER, OF_VIDEO, BELOW, SORT],
         ),
         spec(
             "classes",
@@ -362,16 +392,16 @@ pub fn commands() -> Vec<Spec> {
                 dataset_params(),
             ),
         ),
-        spec("models", "Model đã nhập và tình trạng GPU", Reads, vec![]),
+        spec("models", "Model đã thêm và tình trạng GPU", Reads, vec![]),
         spec(
             "import-model",
-            "Nhập model YOLO .onnx xuất từ Ultralytics",
+            "Thêm model YOLO .onnx xuất từ Ultralytics",
             Writes,
             vec![required("file", Kind::Word, "tệp.onnx", "Đường dẫn model")],
         ),
         spec(
             "delete-model",
-            "Xóa hẳn bản model đã nhập; tệp gốc giữ nguyên",
+            "Xóa model khỏi FrameForge; tệp gốc vẫn còn",
             Removes,
             vec![required("model", Kind::Word, "tên|id", "Model cần xóa")],
         ),

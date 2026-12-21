@@ -248,10 +248,10 @@ fn finish(
 
 pub fn handle_delete_project_class(args: &Value) -> Value {
     let Some(path) = args.get("path").and_then(Value::as_str) else {
-        return json!({ "ok": false, "error": { "message": "Thiếu đường dẫn dự án." } });
+        return json!({ "ok": false, "error": { "message": "Chưa mở thư mục." } });
     };
     let Some(class_id) = args.get("class_id").and_then(Value::as_u64) else {
-        return json!({ "ok": false, "error": { "message": "Thiếu mã lớp cần xóa." } });
+        return json!({ "ok": false, "error": { "message": "Chưa chọn lớp cần xóa." } });
     };
     if let Err(err) = frameforge_engine::sidecar::sync_project(path, None, &[]) {
         return json!({ "ok": false, "error": { "message": err.to_string() } });
@@ -276,7 +276,7 @@ pub fn parse_engine_response(raw: Value) -> Result<Value, String> {
             .get("error")
             .and_then(|e| e.get("message"))
             .and_then(Value::as_str)
-            .unwrap_or("Lệnh engine thất bại.");
+            .unwrap_or("FrameForge gặp lỗi. Hãy thử lại.");
         Err(msg.to_owned())
     }
 }

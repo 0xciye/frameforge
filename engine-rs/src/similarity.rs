@@ -645,16 +645,14 @@ pub fn similarity_threshold(value: Option<&Value>) -> EngineResult<f64> {
     let threshold = match value {
         None => DEFAULT_SIMILARITY_THRESHOLD,
         Some(v) if v.is_boolean() => {
-            return Err(EngineError::msg("Độ khác biệt tối thiểu phải là số."));
+            return Err(EngineError::msg("Mức khác nhau phải là số."));
         }
         Some(v) => v
             .as_f64()
-            .ok_or_else(|| EngineError::msg("Độ khác biệt tối thiểu phải là số."))?,
+            .ok_or_else(|| EngineError::msg("Mức khác nhau phải là số."))?,
     };
     if !threshold.is_finite() || !(0.0..=100.0).contains(&threshold) {
-        return Err(EngineError::msg(
-            "Độ khác biệt tối thiểu phải nằm trong khoảng 0–100%.",
-        ));
+        return Err(EngineError::msg("Mức khác nhau phải từ 0% đến 100%."));
     }
     Ok(threshold)
 }

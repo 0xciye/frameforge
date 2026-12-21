@@ -95,20 +95,20 @@ fn req_val<'a>(args: &'a Map<String, Value>, key: &str) -> EngineResult<&'a Valu
 fn opt_f64(args: &Map<String, Value>, key: &str, default: f64) -> EngineResult<f64> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(default),
-        Some(v) if v.is_boolean() => Err(EngineError::msg(format!("Tham số {key} không hợp lệ."))),
+        Some(v) if v.is_boolean() => Err(EngineError::msg(format!("Giá trị {key} không đúng."))),
         Some(v) => v
             .as_f64()
-            .ok_or_else(|| EngineError::msg(format!("Tham số {key} không hợp lệ."))),
+            .ok_or_else(|| EngineError::msg(format!("Giá trị {key} không đúng."))),
     }
 }
 
 fn opt_i64(args: &Map<String, Value>, key: &str, default: i64) -> EngineResult<i64> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(default),
-        Some(v) if v.is_boolean() => Err(EngineError::msg(format!("Tham số {key} không hợp lệ."))),
+        Some(v) if v.is_boolean() => Err(EngineError::msg(format!("Giá trị {key} không đúng."))),
         Some(v) => v
             .as_i64()
-            .ok_or_else(|| EngineError::msg(format!("Tham số {key} không hợp lệ."))),
+            .ok_or_else(|| EngineError::msg(format!("Giá trị {key} không đúng."))),
     }
 }
 
@@ -116,7 +116,7 @@ fn opt_bool(args: &Map<String, Value>, key: &str, default: bool) -> EngineResult
     match args.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(Value::Bool(b)) => Ok(*b),
-        Some(_) => Err(EngineError::msg(format!("Tham số {key} không hợp lệ."))),
+        Some(_) => Err(EngineError::msg(format!("Giá trị {key} không đúng."))),
     }
 }
 
@@ -161,7 +161,11 @@ fn dispatch(
                 .cloned()
                 .unwrap_or_default();
             let cancel_file = inference::cancel_path(args.get("cancel_file"))?;
-            media::extract_frames(&paths, output_dir, &options, cancel_file, progress)
+            let others: Vec<String> = args
+                .get("other_sources")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            media::extract_frames(&paths, &others, output_dir, &options, cancel_file, progress)
         }
         "open_workspace" => workspace::open_workspace(req_str(args, "path")?),
         "sync_workspace" => {

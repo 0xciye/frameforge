@@ -5,7 +5,7 @@ pub enum EngineError {
     #[error("{0}")]
     Processing(String),
 
-    #[error("Thiếu trường bắt buộc: {0}")]
+    #[error("Thiếu thông tin: {0}")]
     MissingField(String),
 
     #[error(transparent)]

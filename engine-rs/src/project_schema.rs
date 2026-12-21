@@ -103,32 +103,28 @@ pub fn inference_attempted(
 
 pub fn validate_class_names(value: &Value) -> EngineResult<Vec<String>> {
     let Some(arr) = value.as_array() else {
-        return Err(EngineError::msg(
-            "Danh sách class phải có từ 1 đến 1000 tên.",
-        ));
+        return Err(EngineError::msg("Cần từ 1 đến 1000 lớp."));
     };
     if arr.is_empty() || arr.len() > 1000 {
-        return Err(EngineError::msg(
-            "Danh sách class phải có từ 1 đến 1000 tên.",
-        ));
+        return Err(EngineError::msg("Cần từ 1 đến 1000 lớp."));
     }
     let mut normalized = Vec::with_capacity(arr.len());
     let mut seen = HashSet::with_capacity(arr.len());
     for item in arr {
         let Some(s) = item.as_str() else {
             return Err(EngineError::msg(
-                "Tên class phải là chuỗi không rỗng, tối đa 200 ký tự.",
+                "Tên lớp không được trống và không quá 200 ký tự.",
             ));
         };
         let trimmed = s.trim();
         if trimmed.is_empty() || trimmed.chars().count() > 200 {
             return Err(EngineError::msg(
-                "Tên class phải là chuỗi không rỗng, tối đa 200 ký tự.",
+                "Tên lớp không được trống và không quá 200 ký tự.",
             ));
         }
         let lower = trimmed.to_lowercase();
         if !seen.insert(lower) {
-            return Err(EngineError::msg("Tên class bị trùng nhau."));
+            return Err(EngineError::msg("Có hai lớp trùng tên."));
         }
         normalized.push(trimmed.to_string());
     }
@@ -231,7 +227,7 @@ pub fn migrate(conn: &Connection) -> EngineResult<()> {
     }
     if !(1..=3).contains(&version) {
         return Err(EngineError::msg(
-            "Phiên bản cấu trúc dự án không được hỗ trợ.",
+            "Thư mục này được tạo bằng bản FrameForge mới hơn.",
         ));
     }
     if version == 1 {

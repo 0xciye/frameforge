@@ -47,7 +47,7 @@ pub fn move_to_trash(paths: &[PathBuf]) -> EngineResult<()> {
     let result = unsafe { SHFileOperationW(&mut op) };
     if result != 0 || op.fAnyOperationsAborted.as_bool() {
         return Err(EngineError::msg(format!(
-            "Không chuyển được tệp vào Thùng rác (mã {result})."
+            "Không chuyển được vào Thùng rác (mã {result}). Tệp có thể đang được dùng."
         )));
     }
     Ok(())
@@ -83,7 +83,7 @@ pub fn delete_images(project_value: &str, image_paths_val: &Value) -> EngineResu
     let mut image_paths = Vec::with_capacity(arr.len());
     for item in arr {
         let Some(s) = item.as_str().filter(|s| !s.is_empty()) else {
-            return Err(EngineError::msg("Đường dẫn ảnh không hợp lệ."));
+            return Err(EngineError::msg("Đường dẫn ảnh không đúng."));
         };
         image_paths.push(s.to_string());
     }
@@ -91,7 +91,7 @@ pub fn delete_images(project_value: &str, image_paths_val: &Value) -> EngineResu
     let project = resolve_existing(project_value)?;
     if !has_ext(&project, ".ffproj") || !project.is_file() || !is_frameforge_project(&project)? {
         return Err(EngineError::msg(
-            "Hãy chọn một tệp dự án FrameForge .ffproj.",
+            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
         ));
     }
 
@@ -120,7 +120,7 @@ pub fn delete_images(project_value: &str, image_paths_val: &Value) -> EngineResu
     for p in &image_paths {
         if !known.contains(p) {
             return Err(EngineError::msg(format!(
-                "Ảnh không thuộc dự án hiện tại: {p}"
+                "Ảnh không nằm trong thư mục đang mở: {p}"
             )));
         }
     }

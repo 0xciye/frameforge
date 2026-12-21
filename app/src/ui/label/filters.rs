@@ -3,8 +3,9 @@ use std::collections::HashMap;
 use crate::state::keymap::Keymap;
 use crate::state::project::ProjectImage;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ImageFilter {
+    #[default]
     All,
     Todo,
     Reviewed,
@@ -25,20 +26,6 @@ impl ImageFilter {
             class => Self::Class(class_names.iter().position(|known| known == class)?),
         })
     }
-
-    pub fn label(self, class_names: &[String]) -> String {
-        match self {
-            Self::All => "Tất cả ảnh".to_owned(),
-            Self::Todo => "Chưa xong".to_owned(),
-            Self::Reviewed => "Đã review".to_owned(),
-            Self::PendingAi => "Có gợi ý AI chờ duyệt".to_owned(),
-            Self::EmptyPending => "Ảnh trống chờ xác nhận".to_owned(),
-            Self::Class(id) => {
-                let name = class_names.get(id).map(String::as_str).unwrap_or("Lớp");
-                format!("Có box {name}")
-            }
-        }
-    }
 }
 
 pub fn matches_filter(image: &ProjectImage, filter: ImageFilter) -> bool {
@@ -55,6 +42,171 @@ pub fn matches_filter(image: &ProjectImage, filter: ImageFilter) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoxCount {
+    #[default]
+    Any,
+    None,
+    One,
+    Many,
+}
+
+impl BoxCount {
+    pub const ALL: [Self; 4] = [Self::Any, Self::None, Self::One, Self::Many];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Tất cả",
+            Self::None => "Không có box",
+            Self::One => "Một box",
+            Self::Many => "Từ hai box",
+        }
+    }
+
+    fn matches(self, count: usize) -> bool {
+        match self {
+            Self::Any => true,
+            Self::None => count == 0,
+            Self::One => count == 1,
+            Self::Many => count > 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortOrder {
+    #[default]
+    Folder,
+    /// The image with the AI's least certain box first; images without AI boxes last.
+    LeastCertain,
+    /// The blurriest first; images of unknown sharpness last.
+    LeastSharp,
+}
+
+impl SortOrder {
+    pub const ALL: [Self; 3] = [Self::Folder, Self::LeastCertain, Self::LeastSharp];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Folder => "Theo tên",
+            Self::LeastCertain => "AI chưa chắc trước",
+            Self::LeastSharp => "Ảnh mờ trước",
+        }
+    }
+}
+
+/// Everything that decides which images are listed, and in what order.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ImageQuery {
+    pub status: ImageFilter,
+    pub search: String,
+    pub class_id: Option<usize>,
+    /// Path of the video the image was cut from.
+    pub source: Option<String>,
+    pub box_count: BoxCount,
+    /// Has an AI box less certain than this many percent.
+    pub confidence_below: Option<u32>,
+    pub sort: SortOrder,
+}
+
+impl ImageQuery {
+    pub fn status(status: ImageFilter) -> Self {
+        Self {
+            status,
+            ..Self::default()
+        }
+    }
+
+    pub fn matches(&self, image: &ProjectImage) -> bool {
+        let ai_below = |percent: u32| {
+            image.annotations.iter().any(|a| {
+                a.review_status != "rejected"
+                    && a.source == "ai"
+                    && a.confidence.is_some_and(|c| c * 100.0 < percent as f64)
+            })
+        };
+        matches_filter(image, self.status)
+            && self
+                .class_id
+                .is_none_or(|id| matches_filter(image, ImageFilter::Class(id)))
+            && self
+                .source
+                .as_deref()
+                .is_none_or(|source| image.video_source() == Some(source))
+            && self.box_count.matches(image.active_box_count())
+            && self.confidence_below.is_none_or(ai_below)
+    }
+
+    /// Whether anything besides the search hides images.
+    pub fn is_filtered(&self) -> bool {
+        [
+            self.status != ImageFilter::All,
+            self.class_id.is_some(),
+            self.source.is_some(),
+            self.box_count != BoxCount::Any,
+            self.confidence_below.is_some(),
+            self.sort != SortOrder::Folder,
+        ]
+        .into_iter()
+        .any(|on| on)
+    }
+
+    /// Back to every image; the search text stays.
+    pub fn clear_filters(&mut self) {
+        *self = Self {
+            search: std::mem::take(&mut self.search),
+            ..Self::default()
+        };
+    }
+
+    /// Whether editing labels can change which images are listed.
+    pub fn depends_on_labels(&self) -> bool {
+        self.status != ImageFilter::All
+            || self.class_id.is_some()
+            || self.box_count != BoxCount::Any
+            || self.confidence_below.is_some()
+    }
+
+    fn sort(&self, images: &[ProjectImage], indices: &mut [usize]) {
+        let rank = |image: &ProjectImage| -> f64 {
+            let value = match self.sort {
+                SortOrder::Folder => None,
+                // Rejected boxes count too, or rejecting one would move the image being reviewed.
+                SortOrder::LeastCertain => image
+                    .annotations
+                    .iter()
+                    .filter(|a| a.source == "ai")
+                    .filter_map(|a| a.confidence)
+                    .min_by(f64::total_cmp),
+                SortOrder::LeastSharp => image.sharpness_score,
+            };
+            value.unwrap_or(f64::INFINITY)
+        };
+        if self.sort != SortOrder::Folder {
+            indices.sort_by_cached_key(|&i| OrderedRank(rank(&images[i])));
+        }
+    }
+}
+
+struct OrderedRank(f64);
+
+impl PartialEq for OrderedRank {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl Eq for OrderedRank {}
+impl PartialOrd for OrderedRank {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for OrderedRank {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
 /// Parses `#123` jump queries into a 0-based index, or returns `None` for normal filename searches.
 pub fn parse_image_jump_index(query: &str) -> Option<usize> {
     let trimmed = query.trim();
@@ -67,15 +219,11 @@ pub fn parse_image_jump_index(query: &str) -> Option<usize> {
 }
 
 /// Linear O(n) image filter returning indices into `images` without cloning image structs.
-pub fn filter_image_indices(
-    images: &[ProjectImage],
-    filter: ImageFilter,
-    query: &str,
-) -> Vec<usize> {
-    let trimmed = query.trim();
+pub fn filter_image_indices(images: &[ProjectImage], query: &ImageQuery) -> Vec<usize> {
+    let trimmed = query.search.trim();
     if let Some(jump_idx) = parse_image_jump_index(trimmed) {
         return match images.get(jump_idx) {
-            Some(img) if matches_filter(img, filter) => vec![jump_idx],
+            Some(img) if query.matches(img) => vec![jump_idx],
             _ => Vec::new(),
         };
     }
@@ -83,7 +231,7 @@ pub fn filter_image_indices(
     let needle = trimmed.to_lowercase();
     let mut out = Vec::new();
     for (idx, img) in images.iter().enumerate() {
-        if !matches_filter(img, filter) {
+        if !query.matches(img) {
             continue;
         }
         if !needle.is_empty() && !img.file_name().to_lowercase().contains(&needle) {
@@ -91,6 +239,7 @@ pub fn filter_image_indices(
         }
         out.push(idx);
     }
+    query.sort(images, &mut out);
     out
 }
 
@@ -262,6 +411,10 @@ mod tests {
         assert_eq!(parse_image_jump_index("#0"), None);
         assert_eq!(parse_image_jump_index("frame_123"), None);
 
+        let searching = |status, text: &str| ImageQuery {
+            search: text.to_owned(),
+            ..ImageQuery::status(status)
+        };
         let images: Vec<ProjectImage> = (0..100_000)
             .map(|i| {
                 mk_img(
@@ -271,11 +424,60 @@ mod tests {
             })
             .collect();
 
-        let jumped = filter_image_indices(&images, ImageFilter::All, "#98765");
+        let jumped = filter_image_indices(&images, &searching(ImageFilter::All, "#98765"));
         assert_eq!(jumped, vec![98_764]);
 
-        let searched = filter_image_indices(&images, ImageFilter::Todo, "05432");
+        let searched = filter_image_indices(&images, &searching(ImageFilter::Todo, "05432"));
         assert_eq!(searched.len(), 6);
         assert!(searched.iter().all(|&i| images[i].status == "ready"));
+    }
+
+    #[test]
+    fn extra_filters_combine_and_sorting_survives_a_review() {
+        let ai = |confidence: f64| Annotation {
+            id: confidence.to_string(),
+            class_id: 1,
+            x_min: 1.0,
+            y_min: 1.0,
+            x_max: 10.0,
+            y_max: 10.0,
+            confidence: Some(confidence),
+            source: "ai".into(),
+            review_status: "needs_review".into(),
+            source_model_id: None,
+            checkpoint_sha256: None,
+        };
+        let mut images: Vec<ProjectImage> = ["a.png", "b.png", "c.png"]
+            .iter()
+            .map(|name| mk_img(name, "ready"))
+            .collect();
+        images[0].annotations = vec![ai(0.9)];
+        images[1].annotations = vec![ai(0.4), ai(0.8)];
+        for (image, source) in images.iter_mut().zip(["x.mp4", "y.mp4", "y.mp4"]) {
+            image.source_path = Some(source.to_owned());
+        }
+        let found =
+            |query: &ImageQuery, images: &[ProjectImage]| filter_image_indices(images, query);
+        let mut query = ImageQuery {
+            source: Some("y.mp4".to_owned()),
+            class_id: Some(1),
+            confidence_below: Some(50),
+            box_count: BoxCount::Many,
+            ..ImageQuery::default()
+        };
+        assert_eq!(found(&query, &images), [1]);
+        assert!(query.is_filtered());
+        query.clear_filters();
+        assert!(!query.is_filtered());
+        assert_eq!(found(&query, &images), [0, 1, 2]);
+
+        query.sort = SortOrder::LeastCertain;
+        assert_eq!(found(&query, &images), [1, 0, 2]);
+        for a in &mut images[1].annotations {
+            a.review_status = "rejected".into();
+        }
+        assert_eq!(found(&query, &images), [1, 0, 2]);
+        query.box_count = BoxCount::None;
+        assert_eq!(found(&query, &images), [1, 2]);
     }
 }

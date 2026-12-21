@@ -18,14 +18,14 @@ use crate::media::read_rgb_image;
 pub const MAX_INPUT_SIDE: usize = 2048;
 pub const GPU_PROVIDER: &str = "DmlExecutionProvider";
 pub const GPU_DEVICE: &str = "directml";
-pub const NO_GPU_MESSAGE: &str = "Auto label chỉ chạy trên GPU qua DirectML (DirectX 12) nhưng không tìm thấy GPU này. Kiểm tra driver card đồ họa rồi mở lại FrameForge.";
+pub const NO_GPU_MESSAGE: &str = "Không tìm thấy GPU hỗ trợ DirectX 12 để chạy AI. Hãy cập nhật driver card đồ họa rồi mở lại FrameForge.";
 
 fn desc_model_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)^Ultralytics\s+(\S+)\s+model").unwrap())
 }
 
-pub const MISSING_DIRECTML_MESSAGE: &str = "Không nạp được DirectML.dll nên không chạy được auto label trên GPU. Hãy giải nén lại đủ thư mục FrameForge (DirectML.dll nằm cạnh frameforge-engine.exe).";
+pub const MISSING_DIRECTML_MESSAGE: &str = "Thiếu tệp DirectML.dll nên không chạy được AI. Hãy chép lại đủ thư mục FrameForge, DirectML.dll phải nằm cạnh frameforge.exe.";
 
 /// DirectML.dll is delay-loaded (build.rs): a missing DLL would otherwise crash the engine on the
 /// first DirectML call instead of returning an error, so probe it once with LoadLibrary.
@@ -89,12 +89,12 @@ fn parse_py_names(raw: &str) -> EngineResult<Vec<String>> {
             // Parse key (int or quoted int)
             let key_str = parse_py_token(&mut chars)?;
             let key: i64 = key_str.parse().map_err(|_| {
-                EngineError::msg("Tên class trong model phải dùng ID số nguyên liên tục từ 0.")
+                EngineError::msg("Model không có tên lớp. Hãy xuất lại .onnx bằng Ultralytics.")
             })?;
             skip_ws(&mut chars);
             if chars.next() != Some(':') {
                 return Err(EngineError::msg(
-                    "Model ONNX thiếu metadata names (hãy xuất model bằng Ultralytics).",
+                    "Model không có tên lớp. Hãy xuất lại .onnx bằng Ultralytics.",
                 ));
             }
             skip_ws(&mut chars);
@@ -108,7 +108,9 @@ fn parse_py_names(raw: &str) -> EngineResult<Vec<String>> {
         let expected_keys: Vec<i64> = (0..map.len() as i64).collect();
         let actual_keys: Vec<i64> = map.keys().copied().collect();
         if actual_keys != expected_keys {
-            return Err(EngineError::msg("ID class trong model phải liên tục từ 0."));
+            return Err(EngineError::msg(
+                "Model không có tên lớp. Hãy xuất lại .onnx bằng Ultralytics.",
+            ));
         }
         let names: Vec<String> = map.into_values().collect();
         return normalize_model_names(names);
@@ -133,7 +135,7 @@ fn parse_py_names(raw: &str) -> EngineResult<Vec<String>> {
         return normalize_model_names(names);
     }
     Err(EngineError::msg(
-        "Model ONNX thiếu metadata names (hãy xuất model bằng Ultralytics).",
+        "Model không có tên lớp. Hãy xuất lại .onnx bằng Ultralytics.",
     ))
 }
 
@@ -169,7 +171,7 @@ fn parse_py_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Engi
         Some(q @ ('\'' | '"')) => q,
         _ => {
             return Err(EngineError::msg(
-                "Danh sách names trong model phải có ít nhất một tên class hợp lệ.",
+                "Model không có tên lớp. Hãy xuất lại .onnx bằng Ultralytics.",
             ));
         }
     };
@@ -198,7 +200,7 @@ fn parse_py_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Engi
         }
     }
     Err(EngineError::msg(
-        "Danh sách names trong model phải có ít nhất một tên class hợp lệ.",
+        "Model không có tên lớp. Hãy xuất lại .onnx bằng Ultralytics.",
     ))
 }
 
@@ -208,19 +210,19 @@ fn names_from_json(v: &Value) -> EngineResult<Vec<String>> {
             let mut indexed: BTreeMap<i64, String> = BTreeMap::new();
             for (k, val) in map {
                 let id: i64 = k.parse().map_err(|_| {
-                    EngineError::msg("Tên class trong model phải dùng ID số nguyên liên tục từ 0.")
+                    EngineError::msg("Model không có tên lớp. Hãy xuất lại .onnx bằng Ultralytics.")
                 })?;
                 let s = val.as_str().ok_or_else(|| {
-                    EngineError::msg(
-                        "Danh sách names trong model phải có ít nhất một tên class hợp lệ.",
-                    )
+                    EngineError::msg("Model không có tên lớp. Hãy xuất lại .onnx bằng Ultralytics.")
                 })?;
                 indexed.insert(id, s.to_string());
             }
             let expected: Vec<i64> = (0..indexed.len() as i64).collect();
             let actual: Vec<i64> = indexed.keys().copied().collect();
             if actual != expected {
-                return Err(EngineError::msg("ID class trong model phải liên tục từ 0."));
+                return Err(EngineError::msg(
+                    "Model không có tên lớp. Hãy xuất lại .onnx bằng Ultralytics.",
+                ));
             }
             normalize_model_names(indexed.into_values().collect())
         }
@@ -228,16 +230,14 @@ fn names_from_json(v: &Value) -> EngineResult<Vec<String>> {
             let mut names = Vec::with_capacity(arr.len());
             for item in arr {
                 let s = item.as_str().ok_or_else(|| {
-                    EngineError::msg(
-                        "Danh sách names trong model phải có ít nhất một tên class hợp lệ.",
-                    )
+                    EngineError::msg("Model không có tên lớp. Hãy xuất lại .onnx bằng Ultralytics.")
                 })?;
                 names.push(s.to_string());
             }
             normalize_model_names(names)
         }
         _ => Err(EngineError::msg(
-            "Model ONNX thiếu metadata names (hãy xuất model bằng Ultralytics).",
+            "Model không có tên lớp. Hãy xuất lại .onnx bằng Ultralytics.",
         )),
     }
 }
@@ -245,7 +245,7 @@ fn names_from_json(v: &Value) -> EngineResult<Vec<String>> {
 fn normalize_model_names(names: Vec<String>) -> EngineResult<Vec<String>> {
     if names.is_empty() {
         return Err(EngineError::msg(
-            "Danh sách names trong model phải có ít nhất một tên class hợp lệ.",
+            "Model không có tên lớp. Hãy xuất lại .onnx bằng Ultralytics.",
         ));
     }
     let mut normalized = Vec::with_capacity(names.len());
@@ -254,11 +254,11 @@ fn normalize_model_names(names: Vec<String>) -> EngineResult<Vec<String>> {
         let t = n.trim();
         if t.is_empty() {
             return Err(EngineError::msg(
-                "Danh sách names trong model phải có ít nhất một tên class hợp lệ.",
+                "Model không có tên lớp. Hãy xuất lại .onnx bằng Ultralytics.",
             ));
         }
         if !seen.insert(t.to_lowercase()) {
-            return Err(EngineError::msg("Tên class trong model bị trùng nhau."));
+            return Err(EngineError::msg("Model có hai lớp trùng tên."));
         }
         normalized.push(t.to_string());
     }
@@ -282,9 +282,7 @@ fn ort_env() -> EngineResult<&'static ort::environment::Environment> {
     static ENV: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
     match ENV.get_or_init(|| ort::init().build().map_err(|e| e.to_string())) {
         Ok(env) => Ok(env),
-        Err(msg) => Err(EngineError::msg(format!(
-            "Không khởi tạo được ONNX Runtime: {msg}"
-        ))),
+        Err(msg) => Err(EngineError::msg(format!("Không chạy được AI: {msg}"))),
     }
 }
 
@@ -294,28 +292,24 @@ fn open_gpu_session(path: &Path) -> EngineResult<Session> {
     }
     let env = ort_env()?;
     let mut builder = Session::builder(env)
-        .map_err(|e| EngineError::msg(format!("Không tạo được phiên ONNX Runtime: {e}")))?
+        .map_err(|e| EngineError::msg(format!("Không mở được model: {e}")))?
         .with_memory_pattern(false)
-        .map_err(|e| EngineError::msg(format!("Không cấu hình được DirectML: {e}")))?
+        .map_err(|e| EngineError::msg(format!("Không dùng được GPU: {e}")))?
         .with_parallel_execution(false)
-        .map_err(|e| {
-            EngineError::msg(format!("Không cấu hình được chế độ thực thi DirectML: {e}"))
-        })?
+        .map_err(|e| EngineError::msg(format!("Không dùng được GPU: {e}")))?
         .with_config_entry("session.disable_cpu_ep_fallback", "1")
-        .map_err(|e| EngineError::msg(format!("Không tắt được CPU fallback: {e}")))?
+        .map_err(|e| EngineError::msg(format!("Không dùng được GPU: {e}")))?
         .with_execution_providers([DirectML::default().build().error_on_failure()])
-        .map_err(|e| EngineError::msg(format!("Không bật được DirectML: {e}")))?;
+        .map_err(|e| EngineError::msg(format!("Không dùng được GPU: {e}")))?;
 
     builder.commit_from_file(path).map_err(|err| {
         let msg = err.to_string();
         if msg.contains("fallback to CPU EP has been explicitly disabled") {
             EngineError::msg(
-                "Model có phần không chạy được trên GPU (DirectML) và FrameForge không chạy model bằng CPU. \
-                 Hãy xuất lại ONNX không dùng end2end (Ultralytics `end2end=False`), ví dụ `best_320.onnx` \
-                 thay cho `best_320_end2end.onnx`.",
+                "GPU không chạy được model này. Hãy xuất lại .onnx từ Ultralytics với end2end=False.",
             )
         } else {
-            EngineError::msg(format!("GPU (DirectML) không chạy được model ONNX này: {msg}"))
+            EngineError::msg(format!("GPU không chạy được model này: {msg}"))
         }
     })
 }
@@ -323,7 +317,7 @@ fn open_gpu_session(path: &Path) -> EngineResult<Session> {
 pub fn inspect_session(session: &Session) -> EngineResult<ModelInfo> {
     let meta = session
         .metadata()
-        .map_err(|e| EngineError::msg(format!("Không đọc được metadata model ONNX: {e}")))?;
+        .map_err(|e| EngineError::msg(format!("Không đọc được thông tin model: {e}")))?;
 
     let task_raw = meta.custom("task").unwrap_or_default();
     let task = task_raw.trim().trim_matches('\'').trim_matches('"');

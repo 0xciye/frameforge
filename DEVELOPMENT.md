@@ -4,7 +4,7 @@
 
 | Khả năng | Trạng thái | Ghi chú |
 |---|---|---|
-| Ứng dụng desktop Rust thuần (`eframe/egui 0.37 + wgpu`) | TESTED_WINDOWS_LOCAL | Giao diện tiếng Việt vẽ trực tiếp bằng GPU (DX12 ưu tiên, fallback Vulkan, không OpenGL), nhúng Inter v4.1 + Lucide; 3 tab (1 Trích xuất · 2 Gán nhãn · 3 Dataset). |
+| Ứng dụng desktop Rust thuần (`eframe/egui 0.37 + wgpu`) | TESTED_WINDOWS_LOCAL | Giao diện tiếng Việt vẽ trực tiếp bằng GPU (DX12 ưu tiên, fallback Vulkan, không OpenGL), nhúng Inter v4.1 + Lucide; 3 tab (1 Trích ảnh · 2 Gán nhãn · 3 Dataset). |
 | Phạm vi pipeline | IMPLEMENTED | Nhập model → nhập ảnh/video → model gắn nhãn → người dùng duyệt/gán lại → lưu dataset. |
 | Windows portable Rust thuần (`cargo xtask build`) | TESTED_WINDOWS_LOCAL | Thư mục `target/release/FrameForge/` gồm đúng 3 tệp (`frameforge.exe`, `frameforge-cli.exe`, `DirectML.dll`, ~61,6 MiB); `cargo xtask smoke` xác nhận `health=ok` + GPU DirectML trên RX 6600. Chưa kiểm chứng máy sạch. |
 | Backend in-process & worker tách tiến trình | TESTED_WINDOWS_LOCAL | Lệnh ngắn gọi trực tiếp thư viện `frameforge-engine` trên thread pool 3 luồng + hàng đợi ghi tuần tự FIFO; 3 lệnh dài có hủy chạy trên tiến trình con `frameforge.exe --engine-worker` (`CREATE_NO_WINDOW`, `cancel_file`, giới hạn stderr 256 KiB). |
@@ -17,7 +17,7 @@
 | Dự án SQLite `.ffproj` & sidecar JSON | TESTED_ENGINE | Create/save/load; schema v1/v2/v3 migrate lên v4 khi ghi; đồng bộ 2 chiều với JSON LabelMe cạnh ảnh (`sidecar.rs`); annotation và negative candidate AI lưu provenance/fingerprint. |
 | Inference ONNX GPU-only (`onnx_detector.rs`) | TESTED_WINDOWS_LOCAL | `ort` DirectML: chỉ chạy GPU (`disable_cpu_ep_fallback=1`), delay-load `DirectML.dll`, letterbox như Ultralytics, đầu ra thô NMS IoU 0,7; mặc định confidence 35%. Đã chạy thật trên RX 6600 với YOLO26n/s và `VALORANT_HEAVY_640_FP16_FRAMEFORGE.onnx`. |
 | Auto-label, Gán nhãn thủ công & lớp dự án | TESTED_WINDOWS_LOCAL | Texture GPU mượt (`TextureFilter::Linear` theo X-AnyLabeling), zoom lăn chuột `1,15×`, vẽ box liên tiếp, 8 tay nắm, undo/redo giữ tombstone `rejected`, thêm & xóa lớp (`delete_project_class`), xóa ảnh vào Thùng rác (`Delete`), duyệt/loại AI và xác nhận ảnh trống (`Enter`). Người dùng đã chạy thử trực tiếp trên dự án `valorant` (4.215 ảnh). |
-| Dataset validation, negative sampling & YOLO export | TESTED_WINDOWS_LOCAL | Tự chạy `validate_dataset` debounce 250 ms, đối chiếu khớp 100% `data.yaml` + YOLO `.txt` + sidecar `.json` (kiểm chứng 2026-11-30); negative sampling theo seed + dHash ≤1; mục `Không xuất` nhảy thẳng sang bộ lọc tab Gán nhãn. |
+| Dataset validation, negative sampling & YOLO export | TESTED_WINDOWS_LOCAL | Tự chạy `validate_dataset` debounce 250 ms, đối chiếu khớp 100% `data.yaml` + YOLO `.txt` + sidecar `.json` (kiểm chứng 2026-11-30); negative sampling theo seed + dHash ≤1; mục `Ảnh không được xuất` nhảy thẳng sang bộ lọc tab Gán nhãn. |
 | Thư mục làm việc tự cập nhật & tùy chọn cục bộ | TESTED_WINDOWS_LOCAL | Mở lại thư mục gần nhất; `notify` theo dõi thêm/chuyển/xóa ảnh; tùy chọn UI (`ui-prefs.json`) ghi nguyên tử theo thư mục. |
 | CI GitHub Actions (`windows-latest`) | IMPLEMENTED | `cargo xtask check`, `cargo xtask build`, `FRAMEFORGE_ALLOW_NO_GPU=1 cargo xtask smoke`. |
 | Ký executable Windows | NOT_REQUIRED | Chưa ký; chỉ nhắm chạy trên máy Windows phát triển này. |
@@ -93,6 +93,30 @@ i3-12100F, RAM 15,9 GB, RX 6600, Windows 11, dự án `valorant` 4.215 ảnh:
 - Trích video VP9 4K60: đoạn 3 s ở giây 150 mất 1,9 s; cả video 3,7 phút lấy 1 crop/giây mất 88 s.
 
 ## Nhật ký
+
+### 2026-12-21 — Bấm thử giao diện Studio
+
+- Bấm tay cả ba tab trên bản release (2 clip VALORANT, 40 ảnh), cửa sổ toàn màn hình và cửa sổ hẹp (khoảng 1030 điểm ở tỷ lệ 132%). Sửa: nút **Duyệt ảnh** bị tắt khi ảnh còn gợi ý AI dù `Enter` vẫn duyệt được, giờ nút làm đúng như `Enter`; gõ `#5` rồi `Enter` không mở ảnh 5 (ô một dòng mất focus ngay khi nhấn `Enter`); **Bỏ lọc** chỉ bỏ ô lọc mà giữ lối tắt, giờ về Tất cả ảnh; đổi bộ lọc mà ảnh đang mở không còn trong danh sách thì mở ảnh đầu danh sách (duyệt ảnh thì không nhảy); hàng lọc tab Gán nhãn xuống hai dòng khi thẻ giữa hẹp hơn 820 px; tên lớp viết hoa chữ đầu ở cả thanh bên và tab Dataset.
+- **Kiểm chứng:** `cargo xtask check` (app 55 test, engine 36), bấm thử menu thư mục, nhóm ảnh trích theo video, mọi lối tắt và ô lọc, tìm `#N`, vẽ box, hoàn tác/làm lại, duyệt tất cả, bảng phím tắt, ẩn nhãn, lọc theo video, tab Dataset và nút nhảy sang ảnh bị loại. Chưa thử tỷ lệ giao diện khác, trình đọc màn hình, nút xóa ảnh và xuất dataset thật trong lần này.
+
+### 2026-12-21 — Giao diện Studio
+
+- Người dùng chê ba bản nháp đầu, chọn **Studio** trong ba bản nháp vòng hai. Đổi bảng màu, nút, ô chọn, thẻ bo góc; thanh bên mới thay thanh trên, thanh bước và thanh trạng thái; dựng lại tab Gán nhãn (bỏ danh sách ảnh bên trái, thêm thanh nút nổi và dải ảnh ngang); tab Trích ảnh tách Video nguồn, Ảnh tự thêm và Ảnh trích theo từng video.
+- **Kiểm chứng:** `cargo xtask check` (app 54 test), chụp cửa sổ thật cả ba tab với 2 clip VALORANT, 39 ảnh trích và một ảnh tự thêm. Bấm thử tay ở mục kế trên.
+
+### 2026-12-21 — Audit pipeline và bộ lọc
+
+- **Mất ảnh:** hai video trùng tên ở hai thư mục con dùng chung tên ảnh, nên ảnh bị bỏ hoặc ghi đè. Mẫu thử 2 clip 10 giây: 15/16 ảnh trước khi sửa, 16/16 sau khi sửa.
+- **Chia tập:** một clip 30 giây từng ra 12/0/0; nay 9/1/2 với mức 80/10/10. Trước đó ba nhóm đầu luôn chia mỗi tập một nhóm bất kể to nhỏ.
+- **Lỗi khác đã sửa:** lớp bắt buộc còn giữ khi đổi thư mục; “Tất cả” chọn luôn ảnh đã trích; hàng nút dưới video bị che; nút không có tên cho trình đọc màn hình.
+- **Thêm:** bộ lọc và sắp xếp ảnh, lọc danh sách video và ảnh, bỏ đối tượng nhỏ khi lọc AI. Cùng seed, bản này chia tập khác bản cũ.
+- **Kiểm chứng:** `cargo xtask check` (app 54 test, engine 36). Chạy thật qua CLI trên clip VALORANT và CS2; xem ảnh chụp cửa sổ app. Chưa bấm tay các ô lọc, chưa thử với trình đọc màn hình.
+
+### 2026-12-20 — Viết lại câu chữ
+
+- Viết lại khoảng 180 câu trong giao diện và hơn 200 câu lỗi, lưu ý của engine theo một bộ từ thống nhất (xem `AGENTS.md`). Tên lệnh và tham số CLI giữ nguyên.
+- Ô “Đến” và “Tối đa” hiện “Hết video” và “Không giới hạn” thay vì số 0. Nút duyệt ghi “Duyệt ảnh” khi chưa duyệt và “Đã duyệt” khi đã duyệt. Ảnh AI không thấy đối tượng ghi “AI không thấy gì” trong danh sách thay vì “1 AI”.
+- **Kiểm chứng:** xem ảnh chụp cửa sổ thật của ba tab và bảng phím tắt với 12 ảnh trích từ clip VALORANT. Chưa xem từng hộp thoại xác nhận và từng câu lỗi trong app, chưa xem ở cửa sổ hẹp.
 
 ### 2026-12-20 — Bảng phím tắt và CI
 

@@ -17,7 +17,7 @@ pub struct VideoMetadata {
 pub fn require_uhd(width: u32, height: u32) -> EngineResult<()> {
     if width > UHD_WIDTH || height > UHD_HEIGHT {
         return Err(EngineError::msg(format!(
-            "Video {width}×{height} vượt giới hạn 4K UHD 3840 × 2160 px; chỉ nhận video tối đa 4K UHD."
+            "Video {width}×{height} quá lớn. Chỉ dùng được video tới 4K (3840 × 2160)."
         )));
     }
     Ok(())
@@ -272,7 +272,7 @@ mod win_mf {
         let res = INIT.get_or_init(|| unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)
-                .map_err(|e| format!("Không khởi tạo được Windows Media Foundation: {e}"))
+                .map_err(|e| format!("Windows không đọc được video: {e}"))
         });
         match res {
             Ok(()) => Ok(()),
@@ -476,13 +476,13 @@ mod win_mf {
         fn open_with(path: &Path, gpu: Option<GpuCopy>) -> EngineResult<Self> {
             let unreadable = || {
                 EngineError::msg(
-                    "Không mở được video. Tệp có thể hỏng hoặc codec chưa được hỗ trợ.",
+                    "Không mở được video. Tệp bị hỏng hoặc Windows không đọc được loại này.",
                 )
             };
             unsafe {
                 let mut attrs: Option<IMFAttributes> = None;
                 MFCreateAttributes(&mut attrs, 3)
-                    .map_err(|e| EngineError::msg(format!("Không mở được video nguồn ({e}).")))?;
+                    .map_err(|e| EngineError::msg(format!("Không mở được video ({e}).")))?;
                 let attrs = attrs.ok_or_else(unreadable)?;
                 let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
                 match &gpu {
@@ -539,7 +539,7 @@ mod win_mf {
                 let mut width = (frame_size >> 32) as u32;
                 let mut height = (frame_size & 0xFFFF_FFFF) as u32;
                 if width == 0 || height == 0 {
-                    return Err(EngineError::msg("Video không có kích thước hợp lệ."));
+                    return Err(EngineError::msg("Không đọc được kích thước video."));
                 }
                 let default_stride = match pixel_format {
                     PixelFormat::Nv12 => width as i32,
@@ -702,7 +702,7 @@ mod win_mf {
                             Some(&mut timestamp_100ns),
                             Some(&mut sample),
                         )
-                        .map_err(|e| EngineError::msg(format!("Lỗi đọc frame video: {e}")))?;
+                        .map_err(|e| EngineError::msg(format!("Không đọc tiếp được video: {e}")))?;
 
                     if (flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32)) != 0 {
                         return Ok(None);
@@ -747,7 +747,7 @@ mod win_mf {
         pub fn copy_sample(&self, sample: &IMFSample, roi: Rect) -> EngineResult<RawFrame> {
             if roi.0 + roi.2 > self.width || roi.1 + roi.3 > self.height || roi.2 == 0 || roi.3 == 0
             {
-                return Err(EngineError::msg("Vùng cắt nằm ngoài frame video."));
+                return Err(EngineError::msg("Phần cắt nằm ngoài video."));
             }
             match self.pixel_format {
                 PixelFormat::Nv12 => {

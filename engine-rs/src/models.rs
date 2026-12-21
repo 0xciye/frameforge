@@ -102,7 +102,7 @@ fn sha256_file_bounded(path: &Path, max_bytes: Option<u64>) -> EngineResult<Stri
         if let Some(limit) = max_bytes
             && total > limit
         {
-            return Err(EngineError::msg("Tệp vượt giới hạn kích thước cho phép."));
+            return Err(EngineError::msg("Tệp quá lớn."));
         }
         hasher.update(&buf[..n]);
     }
@@ -238,25 +238,21 @@ pub fn import_yolo_checkpoint(
     trust_source: Option<bool>,
 ) -> EngineResult<Value> {
     if trust_source != Some(true) {
-        return Err(EngineError::msg(
-            "Hãy xác nhận bạn tin cậy nguồn model trước khi nạp tệp `.onnx`.",
-        ));
+        return Err(EngineError::msg("Hãy xác nhận bạn tin cậy model này."));
     }
     let Some(pv) = path_value.filter(|s| !s.is_empty()) else {
-        return Err(EngineError::msg("Chọn tệp model YOLO `.onnx`."));
+        return Err(EngineError::msg("Hãy chọn tệp model .onnx."));
     };
     let source =
         resolve_existing(pv).map_err(|_| EngineError::msg("Không tìm thấy model đã chọn."))?;
     if !source.is_file() || !has_ext(&source, MODEL_SUFFIX) {
         return Err(EngineError::msg(
-            "Chỉ nhận model YOLO detection dạng `.onnx` (xuất từ Ultralytics).",
+            "Chỉ dùng được model YOLO phát hiện đối tượng, dạng .onnx xuất từ Ultralytics.",
         ));
     }
     let source_size = fs::metadata(&source)?.len();
     if source_size == 0 || source_size > MAX_IMPORTED_CHECKPOINT_BYTES {
-        return Err(EngineError::msg(
-            "Model phải có kích thước lớn hơn 0 và không vượt quá 2 GiB.",
-        ));
+        return Err(EngineError::msg("Tệp model rỗng hoặc lớn hơn 2 GB."));
     }
     let source_sha256 = sha256_file_bounded(&source, Some(MAX_IMPORTED_CHECKPOINT_BYTES))?;
     let run_id = Uuid::new_v4().to_string();
@@ -297,9 +293,7 @@ pub fn import_yolo_checkpoint(
                 }
                 copied += n as u64;
                 if copied > MAX_IMPORTED_CHECKPOINT_BYTES {
-                    return Err(EngineError::msg(
-                        "Model vượt quá giới hạn 2 GiB trong khi sao chép.",
-                    ));
+                    return Err(EngineError::msg("Tệp model lớn hơn 2 GB."));
                 }
                 hasher.update(&buf[..n]);
                 output.write_all(&buf[..n])?;
@@ -311,18 +305,14 @@ pub fn import_yolo_checkpoint(
                 || sha256_file_bounded(&source, Some(MAX_IMPORTED_CHECKPOINT_BYTES))?
                     != source_sha256
             {
-                return Err(EngineError::msg(
-                    "Checksum nguồn hoặc bản sao model không khớp.",
-                ));
+                return Err(EngineError::msg("Chép model bị lỗi. Hãy thêm lại."));
             }
         }
 
         let info = inspect_model(&temporary)?;
 
         if sha256_file_bounded(&temporary, Some(MAX_IMPORTED_CHECKPOINT_BYTES))? != source_sha256 {
-            return Err(EngineError::msg(
-                "Bản sao model thay đổi trong khi xác minh; hãy nhập lại tệp.",
-            ));
+            return Err(EngineError::msg("Chép model bị lỗi. Hãy thêm lại."));
         }
         fs::rename(&temporary, &checkpoint)?;
         let imgsz = info.input_height.max(info.input_width) as i64;
@@ -462,7 +452,7 @@ pub fn list_models() -> EngineResult<Value> {
 
 pub fn delete_model(run_id: Option<&str>) -> EngineResult<Value> {
     let Some(rid) = run_id.filter(|s| !s.is_empty() && s.len() <= 128) else {
-        return Err(EngineError::msg("Mã model không hợp lệ."));
+        return Err(EngineError::msg("Không tìm thấy model này."));
     };
     let conn = registry_connection()?;
     let rec_json: String = conn

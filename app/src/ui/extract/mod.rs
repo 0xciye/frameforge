@@ -12,7 +12,8 @@ use egui::{
 
 use crate::icons;
 use crate::state::project::{
-    MediaSource, ProjectState, default_frames_dir, format_vi_count, is_inside,
+    MediaSource, ProjectImage, ProjectState, default_frames_dir, format_vi_count, is_inside,
+    telling_name,
 };
 use crate::textures::{PreviewTextureLoader, ThumbnailTextureCache};
 use crate::theme::{
@@ -55,6 +56,9 @@ pub enum ExtractCommand {
 }
 
 pub struct ExtractWorkspaceState {
+    /// Video whose cut images the bottom strip shows; `None` shows pictures added by hand.
+    pub gallery_video: Option<String>,
+    pub media_search: String,
     pub source_width: f32,
     pub settings_width: f32,
     pub gallery_height: f32,
@@ -76,8 +80,10 @@ pub struct ExtractWorkspaceState {
 impl Default for ExtractWorkspaceState {
     fn default() -> Self {
         Self {
+            gallery_video: None,
+            media_search: String::new(),
             source_width: 236.0,
-            settings_width: 320.0,
+            settings_width: 316.0,
             gallery_height: 174.0,
             options: ExtractionOptions::default(),
             selected_paths: HashSet::new(),
@@ -104,7 +110,10 @@ impl ExtractWorkspaceState {
             .filter(|s| s.kind == "video" || !is_inside(folder, &s.path))
             .map(|s| s.path.clone())
             .collect();
-        self.active_source_path = project.sources.first().map(|s| s.path.clone());
+        let video = project.sources.iter().find(|s| s.kind == "video");
+        self.active_source_path = video.or(project.sources.first()).map(|s| s.path.clone());
+        self.gallery_video = video.map(|v| v.path.clone());
+        self.media_search.clear();
         self.frame_index = 0;
         self.playing = false;
         self.last_requested_preview = None;
@@ -239,7 +248,7 @@ pub fn show_extract_tab(
         state.last_requested_preview = None;
     }
 
-    let outer = ui.available_rect_before_wrap().shrink2(vec2(8.0, 7.0));
+    let outer = ui.available_rect_before_wrap();
     if outer.width() < 260.0 || outer.height() < 200.0 {
         return commands;
     }
@@ -248,21 +257,10 @@ pub fn show_extract_tab(
     state.gallery_height = state.gallery_height.clamp(110.0, max_gallery);
     let top_h = (outer.height() - state.gallery_height - SPLITTER_SIZE).max(190.0);
 
-    let max_left = (outer.width() * 0.28).max(190.0);
-    let max_right = (outer.width() * 0.36).max(270.0);
-    state.source_width = state.source_width.clamp(190.0, max_left);
-    state.settings_width = state.settings_width.clamp(270.0, max_right);
-    let center_w =
-        (outer.width() - state.source_width - state.settings_width - SPLITTER_SIZE * 2.0)
-            .max(240.0);
-
-    let left_rect = Rect::from_min_size(outer.min, vec2(state.source_width, top_h));
-    let split_l = Rect::from_min_size(
-        pos2(left_rect.right(), outer.top()),
-        vec2(SPLITTER_SIZE, top_h),
-    );
-    let center_rect =
-        Rect::from_min_size(pos2(split_l.right(), outer.top()), vec2(center_w, top_h));
+    let max_right = (outer.width() * 0.4).max(290.0);
+    state.settings_width = state.settings_width.clamp(290.0, max_right);
+    let center_w = (outer.width() - state.settings_width - SPLITTER_SIZE).max(240.0);
+    let center_rect = Rect::from_min_size(outer.min, vec2(center_w, top_h));
     let split_r = Rect::from_min_size(
         pos2(center_rect.right(), outer.top()),
         vec2(SPLITTER_SIZE, top_h),
@@ -280,18 +278,6 @@ pub fn show_extract_tab(
         vec2(outer.width(), (outer.bottom() - split_h.bottom()).max(90.0)),
     );
 
-    // 1. Left: Sources Panel
-    show_sources_panel(ui, left_rect, state, project, folder, &mut commands);
-
-    vertical_splitter(
-        ui,
-        Id::unique("extract_left_splitter"),
-        split_l,
-        &mut state.source_width,
-        190.0..=max_left,
-        false,
-    );
-
     // 2. Center: Video/Image Preview + Exact Crop/Grid Overlay + Timeline
     show_preview_panel(
         ui,
@@ -307,7 +293,7 @@ pub fn show_extract_tab(
         Id::unique("extract_right_splitter"),
         split_r,
         &mut state.settings_width,
-        270.0..=max_right,
+        290.0..=max_right,
         true,
     );
 
@@ -349,81 +335,103 @@ pub fn show_extract_tab(
 
 const SOURCE_ROW_HEIGHT: f32 = 46.0;
 
-fn show_sources_panel(
+/// Media of the folder with filters and selection, drawn into the sidebar.
+pub fn show_media_list(
     ui: &mut Ui,
-    rect: Rect,
     state: &mut ExtractWorkspaceState,
     project: &ProjectState,
     folder: Option<&str>,
     commands: &mut Vec<ExtractCommand>,
 ) {
-    let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    panel_frame().show(&mut left_ui, |ui| {
-        ui.set_min_size(rect.size() - vec2(2.0, 2.0));
+    {
         let selected_count = project
             .sources
             .iter()
             .filter(|s| state.selected_paths.contains(&s.path))
             .count();
-        let all_selected = !project.sources.is_empty() && selected_count == project.sources.len();
-        let subtitle = format!(
-            "{} nguồn · {} đã chọn",
-            format_vi_count(project.sources.len()),
-            format_vi_count(selected_count)
-        );
-        panel_heading(ui, "Nguồn media", Some(&subtitle), |_| {});
-
+        // Cut images are listed under their video in the strip below, not here.
+        let cut: HashSet<&str> = project
+            .images
+            .iter()
+            .filter(|img| img.video_source().is_some())
+            .map(|img| img.path.as_str())
+            .collect();
+        let needle = state.media_search.trim().to_lowercase();
+        let wanted = |i: &usize| {
+            let source = &project.sources[*i];
+            !cut.contains(source.path.as_str())
+                && (needle.is_empty() || source.name.to_lowercase().contains(&needle))
+        };
+        let videos: Vec<usize> = (0..project.sources.len())
+            .filter(|&i| project.sources[i].kind == "video")
+            .filter(wanted)
+            .collect();
+        let pictures: Vec<usize> = (0..project.sources.len())
+            .filter(|&i| project.sources[i].kind != "video")
+            .filter(wanted)
+            .collect();
+        let listed: Vec<usize> = videos.iter().chain(&pictures).copied().collect();
+        let all_selected = !listed.is_empty()
+            && listed
+                .iter()
+                .all(|&i| state.selected_paths.contains(&project.sources[i].path));
+        let _ = selected_count;
         Frame::new()
-            .inner_margin(Margin::symmetric(8, 5))
+            .inner_margin(Margin::symmetric(2, 2))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if icon_button(
                         ui,
                         icons::FILE_VIDEO_2,
-                        "Thêm video / ảnh",
+                        "Thêm video hoặc ảnh",
                         !state.extracting,
                     )
                     .clicked()
                     {
                         commands.push(ExtractCommand::AddMediaFiles);
                     }
-                    if icon_button(
-                        ui,
-                        icons::FOLDER_PLUS,
-                        "Thêm thư mục media",
-                        !state.extracting,
-                    )
-                    .clicked()
+                    if icon_button(ui, icons::FOLDER_PLUS, "Thêm cả thư mục", !state.extracting)
+                        .clicked()
                     {
                         commands.push(ExtractCommand::AddMediaFolder);
                     }
-                    if !project.sources.is_empty() {
+                    if !listed.is_empty() {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if styled_button(
                                 ui,
                                 None,
-                                "Tất cả",
                                 if all_selected {
-                                    ButtonTone::Primary
+                                    "Bỏ chọn"
                                 } else {
-                                    ButtonTone::Secondary
+                                    "Chọn hết"
                                 },
+                                ButtonTone::Secondary,
                                 !state.extracting,
                                 false,
                             )
                             .clicked()
                             {
-                                if all_selected {
-                                    state.selected_paths.clear();
-                                } else {
-                                    state.selected_paths =
-                                        project.sources.iter().map(|s| s.path.clone()).collect();
+                                for &i in &listed {
+                                    let path = &project.sources[i].path;
+                                    if all_selected {
+                                        state.selected_paths.remove(path);
+                                    } else {
+                                        state.selected_paths.insert(path.clone());
+                                    }
                                 }
                             }
                         });
                     }
                 });
+                if project.sources.len() > 1 {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.media_search)
+                            .id(Id::unique("extract_media_search"))
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Tìm tên tệp"),
+                    );
+                }
             });
 
         let sep = ui.available_rect_before_wrap();
@@ -436,7 +444,7 @@ fn show_sources_panel(
             if empty_state(
                 ui,
                 icons::FILE_VIDEO,
-                "Thêm video hoặc thư mục ảnh để trích xuất",
+                "Thêm video để trích ảnh",
                 Some("Thêm tệp"),
             ) {
                 commands.push(ExtractCommand::AddMediaFiles);
@@ -444,23 +452,68 @@ fn show_sources_panel(
             return;
         }
 
+        // One list, virtualised: a caption row before the videos and before the pictures.
+        enum Row {
+            Caption(&'static str, usize),
+            Source(usize),
+        }
+        let mut rows = Vec::with_capacity(listed.len() + 2);
+        if !videos.is_empty() {
+            rows.push(Row::Caption("Video nguồn", videos.len()));
+            rows.extend(videos.iter().map(|&i| Row::Source(i)));
+        }
+        if !pictures.is_empty() {
+            rows.push(Row::Caption("Ảnh tự thêm", pictures.len()));
+            rows.extend(pictures.iter().map(|&i| Row::Source(i)));
+        }
+        if rows.is_empty() {
+            ui.label(
+                egui::RichText::new("Không có tệp nào phù hợp")
+                    .size(12.0)
+                    .color(TEXT_MUTED),
+            );
+            return;
+        }
         ui.spacing_mut().item_spacing.y = 0.0;
         ScrollArea::vertical()
             .id_salt("extract_sources_scroll")
             .auto_shrink([false, false])
-            .show_rows(ui, SOURCE_ROW_HEIGHT, project.sources.len(), |ui, range| {
-                for idx in range {
-                    let src = &project.sources[idx];
-                    let removable = !folder.is_some_and(|f| is_inside(f, &src.path));
-                    show_source_row(ui, src, removable, state, commands);
+            .show_rows(ui, SOURCE_ROW_HEIGHT, rows.len(), |ui, range| {
+                for row in &rows[range] {
+                    match *row {
+                        Row::Caption(text, count) => {
+                            let (rect, _) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), SOURCE_ROW_HEIGHT),
+                                Sense::hover(),
+                            );
+                            ui.painter().text(
+                                pos2(rect.left() + 8.0, rect.bottom() - 10.0),
+                                Align2::LEFT_BOTTOM,
+                                format!("{text} · {}", format_vi_count(count)),
+                                egui::FontId::new(11.5, theme::font_semibold()),
+                                TEXT_MUTED,
+                            );
+                        }
+                        Row::Source(i) => {
+                            let src = &project.sources[i];
+                            let removable = !folder.is_some_and(|f| is_inside(f, &src.path));
+                            let name = if src.kind == "video" {
+                                telling_name(&src.path, project.video_paths().into_iter())
+                            } else {
+                                &src.name
+                            };
+                            show_source_row(ui, src, name, removable, state, commands);
+                        }
+                    }
                 }
             });
-    });
+    }
 }
 
 fn show_source_row(
     ui: &mut Ui,
     src: &MediaSource,
+    name: &str,
     removable: bool,
     state: &mut ExtractWorkspaceState,
     commands: &mut Vec<ExtractCommand>,
@@ -469,7 +522,7 @@ fn show_source_row(
     let (bg, border) = if is_active {
         (BLUE_SOFT, BLUE_BORDER)
     } else {
-        (Color32::from_rgb(0x1e, 0x20, 0x25), LINE_SOFT)
+        (Color32::from_rgb(0x1e, 0x1e, 0x2a), LINE_SOFT)
     };
     let (row_rect, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), SOURCE_ROW_HEIGHT),
@@ -517,7 +570,8 @@ fn show_source_row(
     row.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
         // Media inside the folder is listed for as long as the file is there.
-        if removable && icon_button(ui, icons::X, "Gỡ nguồn", !state.extracting).clicked() {
+        if removable && icon_button(ui, icons::X, "Bỏ khỏi danh sách", !state.extracting).clicked()
+        {
             commands.push(ExtractCommand::RemoveSource(src.path.clone()));
         }
         ui.vertical(|ui| {
@@ -526,7 +580,7 @@ fn show_source_row(
             let max_chars = ((ui.available_width() / 6.6) as usize).max(12);
             let title = ui.add(
                 egui::Label::new(theme::medium_text(
-                    shorten_middle_text(&src.name, max_chars),
+                    shorten_middle_text(name, max_chars),
                     11.5,
                     TEXT,
                 ))
@@ -597,10 +651,10 @@ fn show_preview_panel(
                 )
             }
         });
-        panel_heading(ui, "Xem trước khung cắt", heading_sub.as_deref(), |_| {});
+        panel_heading(ui, "Xem trước", heading_sub.as_deref(), |_| {});
 
         let timeline_h = if active_source.is_some_and(|s| s.kind == "video") {
-            58.0
+            72.0
         } else {
             0.0
         };
@@ -615,7 +669,7 @@ fn show_preview_panel(
             empty_state(
                 &mut empty_ui,
                 icons::SCISSORS,
-                "Chọn nguồn media bên trái để xem khung cắt thật",
+                "Chọn một video hoặc ảnh ở bên trái",
                 None,
             );
             return;
@@ -657,7 +711,7 @@ fn show_preview_panel(
                             pos2(img_rect.left() + x * scale, img_rect.top() + y * scale),
                             vec2(cw as f32 * scale, ch as f32 * scale),
                         );
-                        let label = format!("Tâm {cw}×{ch}");
+                        let label = format!("Ảnh cắt {cw}×{ch}");
                         crop_preview_box(ui, crop_rect, &label);
                     }
                 } else if state.options.crop_mode == "grid" {
@@ -692,7 +746,7 @@ fn show_preview_panel(
             ui.painter().text(
                 stage_rect.center(),
                 Align2::CENTER_CENTER,
-                "Đang giải mã frame...",
+                "Đang tải hình...",
                 egui::FontId::new(12.5, theme::font_medium()),
                 TEXT_MUTED,
             );
@@ -833,7 +887,7 @@ fn show_settings_panel(
     let mut right_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     panel_frame().show(&mut right_ui, |ui| {
         ui.set_min_size(rect.size() - vec2(2.0, 2.0));
-        panel_heading(ui, "Thiết lập trích xuất", None, |_| {});
+        panel_heading(ui, "Cài đặt trích ảnh", None, |_| {});
 
         let mut changed = false;
 
@@ -850,7 +904,7 @@ fn show_settings_panel(
                         ui.spacing_mut().item_spacing.y = 8.0;
 
                         // Sampling
-                        ui.label(theme::semibold_text("Lấy mẫu", 12.0, TEXT));
+                        ui.label(theme::semibold_text("Lấy một ảnh", 12.0, TEXT));
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new("Mỗi").size(11.5).color(TEXT_SECONDARY));
                             let mut iv = state.options.interval.max(0.1);
@@ -906,7 +960,10 @@ fn show_settings_panel(
                                     DragValue::new(&mut end_val)
                                         .range(0.0..=86_400.0)
                                         .speed(0.5)
-                                        .suffix(" s"),
+                                        .custom_formatter(|n, _| {
+                                            zero_as(n, "Hết video", || format!("{n:.1} s"))
+                                        })
+                                        .custom_parser(leading_number),
                                 )
                                 .changed()
                             {
@@ -927,7 +984,12 @@ fn show_settings_panel(
                                     !state.extracting,
                                     DragValue::new(&mut state.options.max_frames)
                                         .range(0..=1_000_000)
-                                        .suffix(" ảnh"),
+                                        .custom_formatter(|n, _| {
+                                            zero_as(n, "Không giới hạn", || {
+                                                format!("{n:.0} ảnh")
+                                            })
+                                        })
+                                        .custom_parser(leading_number),
                                 )
                                 .changed()
                             {
@@ -938,13 +1000,13 @@ fn show_settings_panel(
                         ui.separator();
 
                         // Crop mode & size
-                        ui.label(theme::semibold_text("Khung cắt", 12.0, TEXT));
+                        ui.label(theme::semibold_text("Cắt ảnh", 12.0, TEXT));
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             for (mode, label) in [
-                                ("center", "Cắt tâm"),
-                                ("letterbox", "Letterbox"),
-                                ("grid", "Lưới"),
+                                ("center", "Giữa hình"),
+                                ("letterbox", "Cả hình"),
+                                ("grid", "Chia ô"),
                             ] {
                                 if chip(ui, label, state.options.crop_mode == mode).clicked()
                                     && !state.extracting
@@ -1002,7 +1064,7 @@ fn show_settings_panel(
                             let mut oy = (state.options.overlap_y * 100.0).round() as u32;
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    egui::RichText::new("Chồng X")
+                                    egui::RichText::new("Chồng ngang")
                                         .size(11.5)
                                         .color(TEXT_SECONDARY),
                                 );
@@ -1013,7 +1075,7 @@ fn show_settings_panel(
                             });
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    egui::RichText::new("Chồng Y")
+                                    egui::RichText::new("Chồng dọc")
                                         .size(11.5)
                                         .color(TEXT_SECONDARY),
                                 );
@@ -1034,7 +1096,7 @@ fn show_settings_panel(
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(format!(
-                                        "Kích thước phải trong {}..{UHD_WIDTH} × {UHD_HEIGHT} px",
+                                        "Kích thước phải từ {} đến {UHD_WIDTH} × {UHD_HEIGHT} px",
                                         state.options.min_output_size()
                                     ))
                                     .size(11.0)
@@ -1045,7 +1107,7 @@ fn show_settings_panel(
                         } else if !crop_fits {
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new("Ô cắt tâm lớn hơn kích thước nguồn")
+                                    egui::RichText::new("Kích thước cắt lớn hơn video")
                                         .size(11.0)
                                         .color(WARN),
                                 )
@@ -1056,11 +1118,11 @@ fn show_settings_panel(
                         ui.separator();
 
                         // Duplicate & blur filtering
-                        ui.label(theme::semibold_text("Lọc trùng & mờ", 12.0, TEXT));
+                        ui.label(theme::semibold_text("Bỏ ảnh trùng và mờ", 12.0, TEXT));
                         if toggle_switch(
                             ui,
                             &mut state.options.filter_duplicates,
-                            "Gộp ảnh gần giống",
+                            "Bỏ ảnh gần giống nhau",
                         )
                         .changed()
                         {
@@ -1070,7 +1132,7 @@ fn show_settings_panel(
                             let mut sim = state.options.similarity_threshold.round() as u32;
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    egui::RichText::new("Ngưỡng khác")
+                                    egui::RichText::new("Khác ít nhất")
                                         .size(11.5)
                                         .color(TEXT_SECONDARY),
                                 );
@@ -1084,7 +1146,7 @@ fn show_settings_panel(
                         if toggle_switch(
                             ui,
                             &mut state.options.pick_sharpest_in_window,
-                            "Chọn frame nét nhất",
+                            "Lấy hình nét nhất",
                         )
                         .changed()
                         {
@@ -1119,7 +1181,7 @@ fn show_settings_panel(
                         ui.separator();
 
                         // Output format & directory
-                        ui.label(theme::semibold_text("Đầu ra", 12.0, TEXT));
+                        ui.label(theme::semibold_text("Lưu ảnh", 12.0, TEXT));
                         ui.horizontal(|ui| {
                             if chip(ui, "PNG", state.options.image_format == "png").clicked()
                                 && !state.extracting
@@ -1151,7 +1213,7 @@ fn show_settings_panel(
 
                         ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new("Tệp trùng")
+                                egui::RichText::new("Nếu trùng tên")
                                     .size(11.5)
                                     .color(TEXT_SECONDARY),
                             );
@@ -1201,7 +1263,7 @@ fn show_settings_panel(
                         let dest_display = dest
                             .as_deref()
                             .map(|d| shorten_middle_path(d, 30))
-                            .unwrap_or_else(|| "Chọn khi trích xuất".to_owned());
+                            .unwrap_or_else(|| "Chưa có thư mục lưu".to_owned());
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::Label::new(
@@ -1217,7 +1279,7 @@ fn show_settings_panel(
                                     && icon_button(
                                         ui,
                                         icons::ARROW_UP_RIGHT,
-                                        "Mở thư mục đầu ra",
+                                        "Mở thư mục lưu ảnh",
                                         true,
                                     )
                                     .clicked()
@@ -1255,7 +1317,7 @@ fn show_settings_panel(
                             if styled_button(
                                 ui,
                                 Some(icons::X),
-                                "Dừng trích xuất",
+                                "Dừng trích ảnh",
                                 ButtonTone::Danger,
                                 true,
                                 true,
@@ -1272,7 +1334,7 @@ fn show_settings_panel(
                                     format!(" ({})", shorten_middle_text(&prog.source_name, 20))
                                 };
                                 let txt = format!(
-                                    "Nguồn {}/{}{name_part} · {} ảnh · trùng {} · mờ {}{}",
+                                    "Tệp {}/{}{name_part} · được {} ảnh · bỏ {} trùng · {} mờ{}",
                                     prog.source_index,
                                     prog.source_total,
                                     format_vi_count(prog.exported_images),
@@ -1289,9 +1351,9 @@ fn show_settings_panel(
                             }
                         } else {
                             let label = if selected_sources.is_empty() {
-                                "Trích xuất".to_owned()
+                                "Trích ảnh".to_owned()
                             } else {
-                                format!("Trích xuất {} nguồn", selected_sources.len())
+                                format!("Trích ảnh từ {} tệp", selected_sources.len())
                             };
                             if styled_button(
                                 ui,
@@ -1311,7 +1373,7 @@ fn show_settings_panel(
                             }
                             if let Some(ref prog) = state.progress {
                                 let summary = format!(
-                                    "Đã ghi {} ảnh · trùng {} · mờ {}{} · bỏ qua {}",
+                                    "Được {} ảnh · bỏ {} trùng · {} mờ{} · {} đã có sẵn",
                                     format_vi_count(prog.exported_images),
                                     format_vi_count(prog.duplicate_crops),
                                     format_vi_count(prog.blurry_crops),
@@ -1335,10 +1397,32 @@ fn show_settings_panel(
     });
 }
 
+/// Zero in a limit field means there is no limit; say so instead of showing 0.
+fn zero_as(value: f64, zero: &str, text: impl FnOnce() -> String) -> String {
+    if value <= 0.0 {
+        zero.to_owned()
+    } else {
+        text()
+    }
+}
+
+/// Reads what is typed in a limit field: the number before any unit, or nothing for no limit.
+fn leading_number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(0.0);
+    }
+    let digits: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+        .collect();
+    digits.replace(',', ".").parse().ok()
+}
+
 fn empty_part(progress: &ExtractionProgress) -> String {
     match progress.empty_crops {
         0 => String::new(),
-        count => format!(" · trống {}", format_vi_count(count)),
+        count => format!(" · {} không có đối tượng", format_vi_count(count)),
     }
 }
 
@@ -1359,9 +1443,9 @@ fn show_ai_filter(
     }
     let Some(model) = options.ai_model(filter.models) else {
         let label = if filter.importing {
-            "Đang xác minh model..."
+            "Đang thêm model..."
         } else {
-            "Nhập model .onnx"
+            "Thêm model .onnx"
         };
         if styled_button(
             ui,
@@ -1409,13 +1493,28 @@ fn show_ai_filter(
     let mut confidence = (options.ai_confidence * 100.0).round() as u32;
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("Ngưỡng tin cậy")
+            egui::RichText::new("Tin cậy từ")
                 .size(11.5)
                 .color(TEXT_SECONDARY),
         );
         ui.add_enabled_ui(enabled, |ui| {
             if styled_slider(ui, &mut confidence, 1..=99, "%").changed() {
                 options.ai_confidence = confidence as f64 / 100.0;
+                *changed = true;
+            }
+        });
+    });
+
+    let mut min_size = options.ai_min_size.min(100);
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("Lớn hơn")
+                .size(11.5)
+                .color(TEXT_SECONDARY),
+        );
+        ui.add_enabled_ui(enabled, |ui| {
+            if styled_slider(ui, &mut min_size, 0..=100, " px").changed() {
+                options.ai_min_size = min_size;
                 *changed = true;
             }
         });
@@ -1454,12 +1553,39 @@ fn show_gallery_panel(
     let mut gal_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     panel_frame().show(&mut gal_ui, |ui| {
         ui.set_min_size(rect.size() - vec2(2.0, 2.0));
-        let heading = format!(
-            "Ảnh trong thư mục ({})",
-            format_vi_count(project.images.len())
-        );
+        // Pick the group: images cut from one video, or pictures added by hand.
+        let videos: Vec<(&str, usize)> = {
+            let mut counts: Vec<(&str, usize)> = Vec::new();
+            for img in &project.images {
+                if let Some(video) = img.video_source() {
+                    match counts.iter_mut().find(|(v, _)| *v == video) {
+                        Some(entry) => entry.1 += 1,
+                        None => counts.push((video, 1)),
+                    }
+                }
+            }
+            counts
+        };
+        let by_hand = project.images.len() - videos.iter().map(|(_, n)| n).sum::<usize>();
+        if state
+            .gallery_video
+            .as_deref()
+            .is_some_and(|v| !videos.iter().any(|(p, _)| *p == v))
+            || (state.gallery_video.is_none() && by_hand == 0)
+        {
+            state.gallery_video = videos.first().map(|(v, _)| (*v).to_owned());
+        }
+        let shown: Vec<&ProjectImage> = project
+            .images
+            .iter()
+            .filter(|img| img.video_source() == state.gallery_video.as_deref())
+            .collect();
+        let heading = match state.gallery_video.as_deref() {
+            Some(_) => "Ảnh trích từ video",
+            None => "Ảnh tự thêm",
+        };
         let open_dir = state.default_output_dir(folder);
-        panel_heading(ui, &heading, None, |ui| {
+        panel_heading(ui, heading, None, |ui| {
             if let Some(ref d) = open_dir
                 && Path::new(d).is_dir()
                 && styled_button(
@@ -1476,13 +1602,30 @@ fn show_gallery_panel(
             }
         });
 
-        if project.images.is_empty() {
-            empty_state(
-                ui,
-                icons::FILE_IMAGE,
-                "Ảnh đã trích xuất hoặc đã nhập sẽ hiển thị tại đây",
-                None,
-            );
+        let paths = || videos.iter().map(|(p, _)| *p);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.add_space(10.0);
+            for (video, count) in &videos {
+                let label = format!(
+                    "{} · {}",
+                    telling_name(video, paths()),
+                    format_vi_count(*count)
+                );
+                if chip(ui, &label, state.gallery_video.as_deref() == Some(*video)).clicked() {
+                    state.gallery_video = Some((*video).to_owned());
+                }
+            }
+            if by_hand > 0 {
+                let label = format!("Ảnh tự thêm · {}", format_vi_count(by_hand));
+                if chip(ui, &label, state.gallery_video.is_none()).clicked() {
+                    state.gallery_video = None;
+                }
+            }
+        });
+        ui.add_space(6.0);
+        if shown.is_empty() {
+            empty_state(ui, icons::FILE_IMAGE, "Chưa có ảnh", None);
             return;
         }
 
@@ -1491,7 +1634,7 @@ fn show_gallery_panel(
         let gap = 8.0_f32;
         let avail_w = (rect.width() - 24.0).max(card_w);
         let cols = (((avail_w + gap) / (card_w + gap)).floor() as usize).max(1);
-        let total_rows = project.images.len().div_ceil(cols);
+        let total_rows = shown.len().div_ceil(cols);
 
         ui.spacing_mut().item_spacing.y = gap;
         ScrollArea::vertical()
@@ -1500,11 +1643,11 @@ fn show_gallery_panel(
             .show_rows(ui, card_h, total_rows, |ui, row_range| {
                 for row in row_range {
                     let start_idx = row * cols;
-                    let end_idx = (start_idx + cols).min(project.images.len());
+                    let end_idx = (start_idx + cols).min(shown.len());
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
                         ui.spacing_mut().item_spacing.x = gap;
-                        for img in &project.images[start_idx..end_idx] {
+                        for img in &shown[start_idx..end_idx] {
                             let (card_rect, resp) =
                                 ui.allocate_exact_size(vec2(card_w, card_h), Sense::click());
                             apply_cursor(&resp, true);
@@ -1516,7 +1659,7 @@ fn show_gallery_panel(
                             ui.painter().rect(
                                 card_rect,
                                 CornerRadius::same(6),
-                                Color32::from_rgb(0x1b, 0x1d, 0x22),
+                                Color32::from_rgb(0x1b, 0x1b, 0x26),
                                 Stroke::new(1.0, border),
                                 StrokeKind::Inside,
                             );
@@ -1582,4 +1725,23 @@ fn show_gallery_panel(
                 }
             });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limit_fields_say_when_there_is_no_limit() {
+        let shown = |n: f64| zero_as(n, "Không giới hạn", || format!("{n:.0} ảnh"));
+        assert_eq!(shown(0.0), "Không giới hạn");
+        assert_eq!(leading_number(&shown(250.0)), Some(250.0));
+        assert_eq!(leading_number("12,5 s"), Some(12.5));
+        assert_eq!(leading_number(" "), Some(0.0));
+        assert_eq!(
+            leading_number(&shown(0.0)),
+            None,
+            "typing nothing new keeps it"
+        );
+    }
 }
