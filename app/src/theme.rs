@@ -47,8 +47,15 @@ pub const TOOL_HOVER_BORDER: Color32 = Color32::from_rgb(0x34, 0x34, 0x3f);
 pub const SCROLL_HANDLE: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x38);
 pub const SCROLL_HANDLE_HOVER: Color32 = Color32::from_rgb(0x47, 0x47, 0x55);
 pub const INPUT_BG: Color32 = Color32::from_rgb(0x0f, 0x0f, 0x14);
-pub const SPLITTER_BAR: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x38);
-pub const SPLITTER_BAR_ACTIVE: Color32 = Color32::from_rgb(0x8f, 0x80, 0xff);
+pub const SPLITTER_BAR: Color32 = SCROLL_HANDLE;
+pub const SPLITTER_BAR_ACTIVE: Color32 = BLUE;
+
+/// Rows of lists inside a card.
+pub const ROW_BG: Color32 = Color32::from_rgb(0x20, 0x20, 0x2c);
+pub const MODAL_BORDER: Color32 = Color32::from_rgb(0x41, 0x41, 0x4d);
+pub const WARN_TEXT: Color32 = Color32::from_rgb(0xff, 0xe0, 0xb8);
+/// Dark text on the coloured name tag of a box.
+pub const BOX_TAG_TEXT: Color32 = Color32::from_rgb(0x0f, 0x0f, 0x17);
 
 pub const DEFAULT_UI_SCALE: f32 = 1.12;
 pub const MIN_UI_SCALE: f32 = 0.85;

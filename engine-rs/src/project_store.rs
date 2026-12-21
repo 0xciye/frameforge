@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use crate::error::{EngineError, EngineResult};
 use crate::project_schema::{
-    SCHEMA_VERSION, SETTINGS_VERSION, connect, connect_readonly, initialize, is_frameforge_project,
-    migrate, validate_class_names,
+    INSERT_ANNOTATION, SCHEMA_VERSION, SETTINGS_VERSION, connect, connect_readonly, initialize,
+    is_frameforge_project, migrate, resolve_project, unreadable_project, validate_class_names,
 };
 use crate::util::{has_ext, resolve_existing, resolve_path, utc_now_iso};
 
@@ -210,13 +210,7 @@ fn save_inner(conn: &mut Connection, project: &Map<String, Value>) -> EngineResu
                     let source_model_id = aobj.get("source_model_id").and_then(Value::as_str);
                     let checkpoint_sha256 = aobj.get("checkpoint_sha256").and_then(Value::as_str);
 
-                    tx.prepare_cached(
-                        "INSERT INTO annotations(
-                            annotation_id, image_path, class_id, x_min, y_min, x_max, y_max,
-                            confidence, source, review_status, source_model_id, checkpoint_sha256
-                        ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                    )?
-                    .execute(params![
+                    tx.prepare_cached(INSERT_ANNOTATION)?.execute(params![
                         ann_id,
                         img_path,
                         class_id,
@@ -353,9 +347,7 @@ pub fn create_project(path_value: &str, name: &str) -> EngineResult<Value> {
 
 pub fn save_project(path_value: &str, project: &Value) -> EngineResult<Value> {
     let Some(project_obj) = project.as_object() else {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
+        return Err(unreadable_project());
     };
     let path = resolve_path(path_value)?;
     if !has_ext(&path, ".ffproj") {
@@ -375,9 +367,7 @@ pub fn save_project(path_value: &str, project: &Value) -> EngineResult<Value> {
         }
         let valid = is_frameforge_project(&path).unwrap_or(false);
         if !valid {
-            return Err(EngineError::msg(
-                "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-            ));
+            return Err(unreadable_project());
         }
     } else {
         match OpenOptions::new().write(true).create_new(true).open(&path) {
@@ -385,9 +375,7 @@ pub fn save_project(path_value: &str, project: &Value) -> EngineResult<Value> {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let valid = path.is_file() && is_frameforge_project(&path).unwrap_or(false);
                 if !valid {
-                    return Err(EngineError::msg(
-                        "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-                    ));
+                    return Err(unreadable_project());
                 }
             }
             Err(e) => return Err(EngineError::Io(e)),
@@ -414,12 +402,7 @@ pub fn project_images_for_inference(
     path_value: &str,
     include_labeled: bool,
 ) -> EngineResult<Value> {
-    let path = resolve_existing(path_value)?;
-    if !has_ext(&path, ".ffproj") || !path.is_file() || !is_frameforge_project(&path)? {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
-    }
+    let path = resolve_project(path_value)?;
     let conn = connect(&path)?;
     migrate(&conn)?;
     let class_names: Vec<String> = {
@@ -490,9 +473,7 @@ pub fn project_images_for_inference(
 pub fn load_project(path_value: &str) -> EngineResult<Value> {
     let path = resolve_existing(path_value)?;
     if !has_ext(&path, ".ffproj") || !path.is_file() {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
+        return Err(unreadable_project());
     }
     let conn = connect_readonly(&path)
         .map_err(|e| EngineError::msg(format!("Không đọc được dữ liệu của thư mục: {e}")))?;
@@ -501,9 +482,7 @@ pub fn load_project(path_value: &str) -> EngineResult<Value> {
         .query_row("PRAGMA quick_check", [], |row| row.get(0))
         .map_err(|e| EngineError::msg(format!("Không đọc được dữ liệu của thư mục: {e}")))?;
     if check != "ok" {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
+        return Err(unreadable_project());
     }
 
     let meta: HashMap<String, String> = {
@@ -776,12 +755,7 @@ pub fn load_project(path_value: &str) -> EngineResult<Value> {
 
 pub fn set_project_classes(path_value: &str, class_names: &Value) -> EngineResult<Value> {
     let normalized = validate_class_names(class_names)?;
-    let path = resolve_existing(path_value)?;
-    if !has_ext(&path, ".ffproj") || !path.is_file() || !is_frameforge_project(&path)? {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
-    }
+    let path = resolve_project(path_value)?;
     let mut conn = connect(&path)?;
     migrate(&conn)?;
     let now = utc_now_iso();
@@ -848,12 +822,7 @@ pub fn set_project_classes(path_value: &str, class_names: &Value) -> EngineResul
 }
 
 pub fn delete_project_class(path_value: &str, class_id: usize) -> EngineResult<Value> {
-    let path = resolve_existing(path_value)?;
-    if !has_ext(&path, ".ffproj") || !path.is_file() || !is_frameforge_project(&path)? {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
-    }
+    let path = resolve_project(path_value)?;
     let mut conn = connect(&path)?;
     migrate(&conn)?;
     let now = utc_now_iso();

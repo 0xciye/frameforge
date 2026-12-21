@@ -94,6 +94,11 @@ i3-12100F, RAM 15,9 GB, RX 6600, Windows 11, dự án `valorant` 4.215 ảnh:
 
 ## Nhật ký
 
+### 2026-12-21 — Dọn mã lần hai
+
+- Không đổi cách app chạy. Engine chỉ còn mở những module app cần (`box_rules`, `media`, `project_store`, `sidecar`, `util`, `workspace`), nên trình biên dịch tự báo hàm không ai dùng. Gộp phần lặp: đọc cài đặt xuất dataset (`DatasetOptions`), đọc ảnh và nhãn từ cơ sở dữ liệu (`load_images`), kiểm tra tệp dữ liệu (`resolve_project`), câu lệnh thêm box (`INSERT_ANNOTATION`), hoàn tác/làm lại, duyệt gợi ý (`settle_suggestions`), tên phím tắt. Bỏ một nhánh không bao giờ chạy của nút Duyệt ảnh; màu lặp chuyển vào `theme.rs`.
+- **Kiểm chứng:** `cargo xtask check` (app 55 test, engine 36). Chưa build lại bản portable.
+
 ### 2026-12-21 — Tắt app là tắt hết
 
 - Người dùng thấy hai dòng “FrameForge Dataset Workstation” còn chạy sau khi tắt app: đó là MCP server do Claude mở (`frameforge-cli.exe mcp` và `frameforge.exe --cli mcp`), sống theo phiên Claude. Để không nhầm và không có tiến trình sót: mọi tiến trình con vào Job Object kill-on-close, `frameforge-cli.exe` có tên “FrameForge CLI”.

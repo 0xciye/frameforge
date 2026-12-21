@@ -114,6 +114,13 @@ fn default_ready() -> String {
     "ready".to_owned()
 }
 
+impl Annotation {
+    /// An AI suggestion nobody has approved or rejected yet.
+    pub fn is_pending_ai(&self) -> bool {
+        self.source == "ai" && self.review_status == "needs_review"
+    }
+}
+
 impl ProjectImage {
     /// The video this image was cut from; `None` for pictures put into the folder by hand.
     pub fn video_source(&self) -> Option<&str> {
@@ -130,9 +137,7 @@ impl ProjectImage {
     }
 
     pub fn has_pending_ai(&self) -> bool {
-        self.annotations
-            .iter()
-            .any(|a| a.source == "ai" && a.review_status == "needs_review")
+        self.annotations.iter().any(Annotation::is_pending_ai)
     }
 
     pub fn has_pending_negative(&self) -> bool {

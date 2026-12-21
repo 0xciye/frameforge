@@ -9,8 +9,8 @@ use crate::box_rules::{ObjectBox, redundant_boxes};
 use crate::error::{EngineError, EngineResult};
 use crate::models::verified_checkpoint_record;
 use crate::project_schema::{
-    clear_image_labels, connect, inference_attempted, is_frameforge_project, migrate,
-    record_inference_attempt,
+    INSERT_ANNOTATION, clear_image_labels, connect, inference_attempted, is_frameforge_project,
+    migrate, record_inference_attempt, resolve_project, unreadable_project,
 };
 use crate::util::{
     expand_user, has_ext, is_valid_sha256, resolve_existing, sha256_bytes, utc_now_iso,
@@ -137,9 +137,7 @@ pub fn save_annotations(
 ) -> EngineResult<Value> {
     let path = resolve_existing(path_value)?;
     if !has_ext(&path, ".ffproj") || !path.is_file() {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
+        return Err(unreadable_project());
     }
     if image_status != "ready" && image_status != "reviewed" {
         return Err(EngineError::msg("Trạng thái ảnh không đúng."));
@@ -163,9 +161,7 @@ pub fn save_annotations(
         ));
     }
     if !is_frameforge_project(&path).unwrap_or(false) {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
+        return Err(unreadable_project());
     }
 
     let mut conn = connect(&path)?;
@@ -404,12 +400,7 @@ pub fn save_annotations(
         params![image_path],
     )?;
     {
-        let mut ins = tx.prepare(
-            "INSERT INTO annotations(
-                annotation_id, image_path, class_id, x_min, y_min, x_max, y_max,
-                confidence, source, review_status, source_model_id, checkpoint_sha256
-            ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        )?;
+        let mut ins = tx.prepare(INSERT_ANNOTATION)?;
         for a in &cleaned {
             ins.execute(params![
                 a["id"].as_str().unwrap(),
@@ -565,9 +556,7 @@ pub fn save_ai_suggestions(
 
     let path = resolve_existing(path_value)?;
     if !has_ext(&path, ".ffproj") || !path.is_file() {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
+        return Err(unreadable_project());
     }
     let image_file = expand_user(image_path);
     if !image_file.is_file() {
@@ -579,9 +568,7 @@ pub fn save_ai_suggestions(
         ));
     }
     if !is_frameforge_project(&path).unwrap_or(false) {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
+        return Err(unreadable_project());
     }
 
     let mut conn = connect(&path)?;
@@ -719,12 +706,7 @@ pub fn save_ai_suggestions(
             clear_image_labels(&tx, image_path)?;
         }
         if !cleaned.is_empty() {
-            let mut ins = tx.prepare(
-                "INSERT INTO annotations(
-                    annotation_id, image_path, class_id, x_min, y_min, x_max, y_max,
-                    confidence, source, review_status, source_model_id, checkpoint_sha256
-                ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            )?;
+            let mut ins = tx.prepare(INSERT_ANNOTATION)?;
             for a in &cleaned {
                 ins.execute(params![
                     a["id"].as_str().unwrap(),
@@ -841,12 +823,7 @@ pub fn save_ai_suggestions_batch(
             "Dữ liệu gợi ý AI không đúng. Hãy chạy lại gợi ý.",
         ));
     }
-    let path = resolve_existing(path_value)?;
-    if !has_ext(&path, ".ffproj") || !path.is_file() || !is_frameforge_project(&path)? {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
-    }
+    let path = resolve_project(path_value)?;
     let mut conn = connect(&path)?;
     migrate(&conn)?;
     let project_classes: Vec<String> = {
@@ -1087,12 +1064,7 @@ pub fn review_ai_negative_candidate(
     if action != "confirmed_negative" && action != "rejected" {
         return Err(EngineError::msg("Cách duyệt ảnh trống không đúng."));
     }
-    let path = resolve_existing(path_value)?;
-    if !has_ext(&path, ".ffproj") || !path.is_file() || !is_frameforge_project(&path)? {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
-    }
+    let path = resolve_project(path_value)?;
     let mut conn = connect(&path)?;
     migrate(&conn)?;
 

@@ -110,7 +110,7 @@ pub fn show_keymap_modal(
         .frame(
             Frame::new()
                 .fill(PANEL_BG)
-                .stroke(Stroke::new(1.0, Color32::from_rgb(0x41, 0x41, 0x4d)))
+                .stroke(Stroke::new(1.0, theme::MODAL_BORDER))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::same(20)),
         )

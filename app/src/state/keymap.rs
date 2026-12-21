@@ -138,22 +138,15 @@ impl KeyBinding {
     }
 
     pub fn display(self) -> String {
-        let mut parts: Vec<&str> = Vec::with_capacity(4);
-        if self.ctrl {
-            parts.push("Ctrl");
-        }
-        if self.alt {
-            parts.push("Alt");
-        }
-        if self.shift {
-            parts.push("Shift");
-        }
-        parts.push(key_display_name(self.key));
-        parts.join(" + ")
+        self.parts().join(" + ")
     }
 
     pub fn short_display(self) -> String {
-        let mut parts: Vec<&str> = Vec::with_capacity(4);
+        self.parts().join("+")
+    }
+
+    fn parts(self) -> Vec<&'static str> {
+        let mut parts = Vec::with_capacity(4);
         if self.ctrl {
             parts.push("Ctrl");
         }
@@ -164,7 +157,7 @@ impl KeyBinding {
             parts.push("Shift");
         }
         parts.push(key_display_name(self.key));
-        parts.join("+")
+        parts
     }
 
     fn modifiers_match(self, modifiers: egui::Modifiers) -> bool {
@@ -480,16 +473,6 @@ fn key_to_char(key: Key) -> Option<char> {
 
 fn key_display_name(key: Key) -> &'static str {
     match key {
-        Key::Num0 => "0",
-        Key::Num1 => "1",
-        Key::Num2 => "2",
-        Key::Num3 => "3",
-        Key::Num4 => "4",
-        Key::Num5 => "5",
-        Key::Num6 => "6",
-        Key::Num7 => "7",
-        Key::Num8 => "8",
-        Key::Num9 => "9",
         Key::Plus | Key::Equals => "+",
         Key::Minus => "-",
         Key::Comma => ",",

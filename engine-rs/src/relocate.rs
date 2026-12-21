@@ -7,9 +7,8 @@ use serde_json::{Value, json};
 
 use crate::error::{EngineError, EngineResult};
 use crate::media::is_image_ext;
-use crate::project_schema::{connect, is_frameforge_project, migrate};
+use crate::project_schema::{connect, migrate, resolve_project};
 use crate::sidecar::ensure_state;
-use crate::util::{has_ext, resolve_existing};
 use crate::workspace::{is_skipped_dir, workspace_root};
 
 const MAX_INDEXED_FILES: usize = 2_000_000;
@@ -134,12 +133,7 @@ fn pick_best(old: &str, candidates: &[String]) -> Option<String> {
 }
 
 pub fn relocate_images(project_value: &str) -> EngineResult<Value> {
-    let project = resolve_existing(project_value)?;
-    if !has_ext(&project, ".ffproj") || !project.is_file() || !is_frameforge_project(&project)? {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
-    }
+    let project = resolve_project(project_value)?;
     let search_root =
         workspace_root(&project).ok_or_else(|| EngineError::msg("Không mở được thư mục ảnh."))?;
     if !search_root.is_dir() {

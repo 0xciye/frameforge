@@ -5,9 +5,8 @@ use rusqlite::{Transaction, params};
 use serde_json::{Value, json};
 
 use crate::error::{EngineError, EngineResult};
-use crate::project_schema::{connect, is_frameforge_project, migrate};
+use crate::project_schema::{connect, migrate, resolve_project};
 use crate::sidecar::{ensure_state, json_path_for};
-use crate::util::{has_ext, resolve_existing};
 
 pub const MAX_DELETE: usize = 10_000;
 
@@ -88,12 +87,7 @@ pub fn delete_images(project_value: &str, image_paths_val: &Value) -> EngineResu
         image_paths.push(s.to_string());
     }
 
-    let project = resolve_existing(project_value)?;
-    if !has_ext(&project, ".ffproj") || !project.is_file() || !is_frameforge_project(&project)? {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
-    }
+    let project = resolve_project(project_value)?;
 
     let mut conn = connect(&project)?;
     migrate(&conn)?;

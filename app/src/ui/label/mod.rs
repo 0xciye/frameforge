@@ -537,10 +537,7 @@ impl LabelWorkspaceState {
             self.selected_annotation_id = None;
         }
 
-        let pending_ai = next
-            .iter()
-            .any(|a| a.source == "ai" && a.review_status == "needs_review")
-            || image.has_pending_negative();
+        let pending_ai = next.iter().any(Annotation::is_pending_ai) || image.has_pending_negative();
         let has_boxes = next.iter().any(|a| a.review_status != "rejected");
         let status = if pending_ai {
             "ready".to_owned()
@@ -835,7 +832,7 @@ pub fn show_label_tab(
             CanvasAction::MarkReviewed => {
                 if let (Some(img), Some(fp)) = (active_img, cached_fp.as_deref()) {
                     if img.status == "reviewed" {
-                        toggle_reviewed(state, img, &project.class_names, fp, &mut commands);
+                        unmark_reviewed(state, img, fp, &mut commands);
                     } else {
                         review_and_next(state, project, img, fp, &mut commands);
                     }
@@ -1043,14 +1040,9 @@ fn show_tools_panel(
                                 for ann in active_boxes {
                                     let selected = state.selected_annotation_id.as_deref()
                                         == Some(ann.id.as_str());
-                                    let is_pending_ai =
-                                        ann.source == "ai" && ann.review_status == "needs_review";
+                                    let is_pending_ai = ann.is_pending_ai();
                                     let col = class_color(ann.class_id);
-                                    let bg = if selected {
-                                        BLUE_SOFT
-                                    } else {
-                                        Color32::from_rgb(0x20, 0x20, 0x2c)
-                                    };
+                                    let bg = if selected { BLUE_SOFT } else { theme::ROW_BG };
                                     let row_builder = egui::UiBuilder::new()
                                         .id_salt(&ann.id)
                                         .sense(Sense::click());
@@ -1546,11 +1538,7 @@ fn show_tools_panel(
 
 /// One line on top of the inspector saying what is left to do on this image.
 fn image_status_chip(ui: &mut Ui, img: &ProjectImage) {
-    let pending = img
-        .annotations
-        .iter()
-        .filter(|a| a.source == "ai" && a.review_status == "needs_review")
-        .count();
+    let pending = img.annotations.iter().filter(|a| a.is_pending_ai()).count();
     let (icon, text, color) = if img.has_pending_negative() {
         (
             icons::SPARKLES,
@@ -1614,6 +1602,7 @@ fn step_history(
             .pop_undo(&img.path, &img.annotations, &img.status)
     };
     if let Some(snap) = snap {
+        state.gesture = None;
         state
             .save_states
             .insert(img.path.clone(), SaveStatus::Saving);
@@ -1663,48 +1652,36 @@ fn delete_annotation(
     state.commit_annotations(img, class_names, next, None, fp, commands);
 }
 
-fn toggle_reviewed(
+/// Puts a reviewed image back on the to-do list, its manual boxes with it (AGENTS.md rule).
+fn unmark_reviewed(
     state: &mut LabelWorkspaceState,
     img: &ProjectImage,
-    class_names: &[String],
     fp: &str,
     commands: &mut Vec<LabelCommand>,
 ) {
-    if img.status == "reviewed" {
-        // Unmarking reviewed puts manual boxes back to unreviewed (AGENTS.md rule).
-        let next: Vec<Annotation> = img
-            .annotations
-            .iter()
-            .map(|a| {
-                if a.source == "manual" {
-                    let mut c = a.clone();
-                    c.review_status = "unreviewed".to_owned();
-                    c
-                } else {
-                    a.clone()
-                }
-            })
-            .collect();
-        state.history.push(&img.path, &img.annotations, &img.status);
-        state
-            .save_states
-            .insert(img.path.clone(), SaveStatus::Saving);
-        commands.push(LabelCommand::SaveAnnotations {
-            image_path: img.path.clone(),
-            annotations: next,
-            status: "ready".to_owned(),
-            fingerprint: fp.to_owned(),
-        });
-    } else if !img.has_pending_ai() && !img.has_pending_negative() {
-        state.commit_annotations(
-            img,
-            class_names,
-            img.annotations.clone(),
-            Some("reviewed"),
-            fp,
-            commands,
-        );
+    let mut next = img.annotations.clone();
+    for a in next.iter_mut().filter(|a| a.source == "manual") {
+        a.review_status = "unreviewed".to_owned();
     }
+    state.history.push(&img.path, &img.annotations, &img.status);
+    state
+        .save_states
+        .insert(img.path.clone(), SaveStatus::Saving);
+    commands.push(LabelCommand::SaveAnnotations {
+        image_path: img.path.clone(),
+        annotations: next,
+        status: "ready".to_owned(),
+        fingerprint: fp.to_owned(),
+    });
+}
+
+/// The boxes of the image with every pending AI suggestion moved to `status`.
+fn settle_suggestions(img: &ProjectImage, status: &str) -> Vec<Annotation> {
+    let mut next = img.annotations.clone();
+    for a in next.iter_mut().filter(|a| a.is_pending_ai()) {
+        a.review_status = status.to_owned();
+    }
+    next
 }
 
 /// Enter and the "Duyệt ảnh" button: approve every pending AI suggestion, or confirm the pending
@@ -1730,19 +1707,7 @@ fn review_and_next(
         }
         return;
     }
-    let next: Vec<Annotation> = img
-        .annotations
-        .iter()
-        .map(|a| {
-            if a.source == "ai" && a.review_status == "needs_review" {
-                let mut c = a.clone();
-                c.review_status = "reviewed".to_owned();
-                c
-            } else {
-                a.clone()
-            }
-        })
-        .collect();
+    let next = settle_suggestions(img, "reviewed");
     state.commit_annotations(
         img,
         &project.class_names,
@@ -1763,19 +1728,7 @@ fn review_all_ai_suggestions(
     commands: &mut Vec<LabelCommand>,
 ) {
     let target_status = if approve { "reviewed" } else { "rejected" };
-    let next: Vec<Annotation> = img
-        .annotations
-        .iter()
-        .map(|a| {
-            if a.source == "ai" && a.review_status == "needs_review" {
-                let mut c = a.clone();
-                c.review_status = target_status.to_owned();
-                c
-            } else {
-                a.clone()
-            }
-        })
-        .collect();
+    let next = settle_suggestions(img, target_status);
     state.commit_annotations(img, class_names, next, None, fp, commands);
 }
 
@@ -1993,44 +1946,11 @@ fn handle_label_shortcuts(
     }
     let active_img = edited.as_ref().or(active_img);
 
-    // Undo / Redo
-    if pressed_undo {
+    if pressed_undo || pressed_redo {
         if let (Some(img), Some(fp)) = (active_img, cached_fp)
             && can_edit
-            && let Some(snap) = state
-                .history
-                .pop_undo(&img.path, &img.annotations, &img.status)
         {
-            state.gesture = None;
-            state
-                .save_states
-                .insert(img.path.clone(), SaveStatus::Saving);
-            commands.push(LabelCommand::SaveAnnotations {
-                image_path: img.path.clone(),
-                annotations: snap.annotations,
-                status: snap.status,
-                fingerprint: fp.to_owned(),
-            });
-        }
-        return;
-    }
-    if pressed_redo {
-        if let (Some(img), Some(fp)) = (active_img, cached_fp)
-            && can_edit
-            && let Some(snap) = state
-                .history
-                .pop_redo(&img.path, &img.annotations, &img.status)
-        {
-            state.gesture = None;
-            state
-                .save_states
-                .insert(img.path.clone(), SaveStatus::Saving);
-            commands.push(LabelCommand::SaveAnnotations {
-                image_path: img.path.clone(),
-                annotations: snap.annotations,
-                status: snap.status,
-                fingerprint: fp.to_owned(),
-            });
+            step_history(state, img, fp, !pressed_undo, commands);
         }
         return;
     }

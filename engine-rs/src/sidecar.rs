@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use rayon::prelude::*;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, params, params_from_iter};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::error::{EngineError, EngineResult};
-use crate::project_schema::{connect, is_frameforge_project, migrate};
-use crate::util::{has_ext, norm_case, resolve_existing, sha256_bytes};
+use crate::project_schema::{INSERT_ANNOTATION, connect, migrate, resolve_project};
+use crate::util::{norm_case, sha256_bytes};
 
 pub const LABELME_VERSION: &str = "4.2.0";
 pub const FORMAT_VERSION: i64 = 1;
@@ -233,213 +233,101 @@ fn load_images(
         return Ok(Vec::new());
     }
 
+    // A short list is looked up by path; a long one reads the whole table and keeps what it needs.
+    let lookup: &[String] = wanted.as_deref().filter(|w| w.len() <= 500).unwrap_or(&[]);
+    let filter = |column: &str| {
+        if lookup.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {column} IN ({})", vec!["?"; lookup.len()].join(","))
+        }
+    };
+
     let mut images_map: HashMap<String, SidecarImage> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
 
-    if let Some(w) = &wanted
-        && w.len() <= 500
-    {
-        let marks = vec!["?"; w.len()].join(",");
-        let params_ref: Vec<&dyn rusqlite::ToSql> =
-            w.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-
-        {
-            let mut stmt = conn.prepare(&format!(
-                    "SELECT path, width, height, status FROM images WHERE path IN ({marks}) ORDER BY rowid"
-                ))?;
-            for r in stmt.query_map(params_ref.as_slice(), |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            })? {
-                let (p, width, height, status) = r?;
-                order.push(p.clone());
-                images_map.insert(
-                    p.clone(),
-                    SidecarImage {
-                        path: p,
-                        width,
-                        height,
-                        status,
-                        annotations: Vec::new(),
-                        negative_candidates: Vec::new(),
-                    },
-                );
-            }
-        }
-        {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT annotation_id, image_path, class_id, x_min, y_min, x_max, y_max,
-                            confidence, source, review_status, source_model_id, checkpoint_sha256
-                     FROM annotations WHERE image_path IN ({marks}) ORDER BY rowid"
-            ))?;
-            for r in stmt.query_map(params_ref.as_slice(), |row| {
-                let ip: String = row.get(1)?;
-                Ok((
-                    ip,
-                    json!({
-                        "id": row.get::<_, String>(0)?,
-                        "class_id": row.get::<_, i64>(2)?,
-                        "x_min": row.get::<_, f64>(3)?,
-                        "y_min": row.get::<_, f64>(4)?,
-                        "x_max": row.get::<_, f64>(5)?,
-                        "y_max": row.get::<_, f64>(6)?,
-                        "confidence": row.get::<_, Option<f64>>(7)?,
-                        "source": row.get::<_, String>(8)?,
-                        "review_status": row.get::<_, String>(9)?,
-                        "source_model_id": row.get::<_, Option<String>>(10)?,
-                        "checkpoint_sha256": row.get::<_, Option<String>>(11)?,
-                    }),
-                ))
-            })? {
-                let (ip, ann) = r?;
-                if let Some(img) = images_map.get_mut(&ip) {
-                    img.annotations.push(ann);
-                }
-            }
-        }
-        {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT candidate_id, image_path, source_model_id, checkpoint_sha256,
-                            image_fingerprint, review_status, created_at, reviewed_at
-                     FROM ai_negative_candidates WHERE image_path IN ({marks}) ORDER BY rowid"
-            ))?;
-            for r in stmt.query_map(params_ref.as_slice(), |row| {
-                let ip: String = row.get(1)?;
-                Ok((
-                    ip,
-                    json!({
-                        "id": row.get::<_, String>(0)?,
-                        "source_model_id": row.get::<_, String>(2)?,
-                        "checkpoint_sha256": row.get::<_, String>(3)?,
-                        "image_fingerprint": row.get::<_, String>(4)?,
-                        "review_status": row.get::<_, String>(5)?,
-                        "created_at": row.get::<_, String>(6)?,
-                        "reviewed_at": row.get::<_, Option<String>>(7)?,
-                    }),
-                ))
-            })? {
-                let (ip, cand) = r?;
-                if let Some(img) = images_map.get_mut(&ip) {
-                    img.negative_candidates.push(cand);
-                }
-            }
-        }
-
-        let mut out = Vec::new();
-        for p in w {
-            if let Some(img) = images_map.remove(p) {
-                out.push(img);
-            }
-        }
-        return Ok(out);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT path, width, height, status FROM images {} ORDER BY rowid",
+        filter("path")
+    ))?;
+    for image in stmt.query_map(params_from_iter(lookup), |row| {
+        Ok(SidecarImage {
+            path: row.get(0)?,
+            width: row.get(1)?,
+            height: row.get(2)?,
+            status: row.get(3)?,
+            annotations: Vec::new(),
+            negative_candidates: Vec::new(),
+        })
+    })? {
+        let image = image?;
+        order.push(image.path.clone());
+        images_map.insert(image.path.clone(), image);
     }
 
-    {
-        let mut stmt =
-            conn.prepare("SELECT path, width, height, status FROM images ORDER BY rowid")?;
-        for r in stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })? {
-            let (p, width, height, status) = r?;
-            order.push(p.clone());
-            images_map.insert(
-                p.clone(),
-                SidecarImage {
-                    path: p,
-                    width,
-                    height,
-                    status,
-                    annotations: Vec::new(),
-                    negative_candidates: Vec::new(),
-                },
-            );
-        }
-    }
-    {
-        let mut stmt = conn.prepare(
-            "SELECT annotation_id, image_path, class_id, x_min, y_min, x_max, y_max,
-                    confidence, source, review_status, source_model_id, checkpoint_sha256
-             FROM annotations ORDER BY rowid",
-        )?;
-        for r in stmt.query_map([], |row| {
-            let ip: String = row.get(1)?;
-            Ok((
-                ip,
-                json!({
-                    "id": row.get::<_, String>(0)?,
-                    "class_id": row.get::<_, i64>(2)?,
-                    "x_min": row.get::<_, f64>(3)?,
-                    "y_min": row.get::<_, f64>(4)?,
-                    "x_max": row.get::<_, f64>(5)?,
-                    "y_max": row.get::<_, f64>(6)?,
-                    "confidence": row.get::<_, Option<f64>>(7)?,
-                    "source": row.get::<_, String>(8)?,
-                    "review_status": row.get::<_, String>(9)?,
-                    "source_model_id": row.get::<_, Option<String>>(10)?,
-                    "checkpoint_sha256": row.get::<_, Option<String>>(11)?,
-                }),
-            ))
-        })? {
-            let (ip, ann) = r?;
-            if let Some(img) = images_map.get_mut(&ip) {
-                img.annotations.push(ann);
-            }
-        }
-    }
-    {
-        let mut stmt = conn.prepare(
-            "SELECT candidate_id, image_path, source_model_id, checkpoint_sha256,
-                    image_fingerprint, review_status, created_at, reviewed_at
-             FROM ai_negative_candidates ORDER BY rowid",
-        )?;
-        for r in stmt.query_map([], |row| {
-            let ip: String = row.get(1)?;
-            Ok((
-                ip,
-                json!({
-                    "id": row.get::<_, String>(0)?,
-                    "source_model_id": row.get::<_, String>(2)?,
-                    "checkpoint_sha256": row.get::<_, String>(3)?,
-                    "image_fingerprint": row.get::<_, String>(4)?,
-                    "review_status": row.get::<_, String>(5)?,
-                    "created_at": row.get::<_, String>(6)?,
-                    "reviewed_at": row.get::<_, Option<String>>(7)?,
-                }),
-            ))
-        })? {
-            let (ip, cand) = r?;
-            if let Some(img) = images_map.get_mut(&ip) {
-                img.negative_candidates.push(cand);
-            }
+    let mut stmt = conn.prepare(&format!(
+        "SELECT annotation_id, image_path, class_id, x_min, y_min, x_max, y_max,
+                confidence, source, review_status, source_model_id, checkpoint_sha256
+         FROM annotations {} ORDER BY rowid",
+        filter("image_path")
+    ))?;
+    for row in stmt.query_map(params_from_iter(lookup), |row| {
+        let image_path: String = row.get(1)?;
+        Ok((
+            image_path,
+            json!({
+                "id": row.get::<_, String>(0)?,
+                "class_id": row.get::<_, i64>(2)?,
+                "x_min": row.get::<_, f64>(3)?,
+                "y_min": row.get::<_, f64>(4)?,
+                "x_max": row.get::<_, f64>(5)?,
+                "y_max": row.get::<_, f64>(6)?,
+                "confidence": row.get::<_, Option<f64>>(7)?,
+                "source": row.get::<_, String>(8)?,
+                "review_status": row.get::<_, String>(9)?,
+                "source_model_id": row.get::<_, Option<String>>(10)?,
+                "checkpoint_sha256": row.get::<_, Option<String>>(11)?,
+            }),
+        ))
+    })? {
+        let (image_path, annotation) = row?;
+        if let Some(image) = images_map.get_mut(&image_path) {
+            image.annotations.push(annotation);
         }
     }
 
-    if let Some(w) = wanted {
-        let mut out = Vec::new();
-        for p in w {
-            if let Some(img) = images_map.remove(&p) {
-                out.push(img);
-            }
+    let mut stmt = conn.prepare(&format!(
+        "SELECT candidate_id, image_path, source_model_id, checkpoint_sha256,
+                image_fingerprint, review_status, created_at, reviewed_at
+         FROM ai_negative_candidates {} ORDER BY rowid",
+        filter("image_path")
+    ))?;
+    for row in stmt.query_map(params_from_iter(lookup), |row| {
+        let image_path: String = row.get(1)?;
+        Ok((
+            image_path,
+            json!({
+                "id": row.get::<_, String>(0)?,
+                "source_model_id": row.get::<_, String>(2)?,
+                "checkpoint_sha256": row.get::<_, String>(3)?,
+                "image_fingerprint": row.get::<_, String>(4)?,
+                "review_status": row.get::<_, String>(5)?,
+                "created_at": row.get::<_, String>(6)?,
+                "reviewed_at": row.get::<_, Option<String>>(7)?,
+            }),
+        ))
+    })? {
+        let (image_path, candidate) = row?;
+        if let Some(image) = images_map.get_mut(&image_path) {
+            image.negative_candidates.push(candidate);
         }
-        Ok(out)
-    } else {
-        let mut out = Vec::with_capacity(order.len());
-        for p in order {
-            if let Some(img) = images_map.remove(&p) {
-                out.push(img);
-            }
-        }
-        Ok(out)
     }
+
+    Ok(wanted
+        .unwrap_or(order)
+        .iter()
+        .filter_map(|path| images_map.remove(path))
+        .collect())
 }
 
 fn db_digest(image: &SidecarImage, class_names: &[String]) -> String {
@@ -1026,13 +914,7 @@ fn replace_in_db(
     conn.prepare_cached("DELETE FROM ai_negative_candidates WHERE image_path = ?1")?
         .execute(params![image_path])?;
     for item in annotations {
-        conn.prepare_cached(
-            "INSERT INTO annotations(
-                annotation_id, image_path, class_id, x_min, y_min, x_max, y_max,
-                confidence, source, review_status, source_model_id, checkpoint_sha256
-            ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        )?
-        .execute(params![
+        conn.prepare_cached(INSERT_ANNOTATION)?.execute(params![
             item.get("id").and_then(Value::as_str).unwrap_or(""),
             image_path,
             item.get("class_id").and_then(Value::as_i64).unwrap_or(0),
@@ -1405,12 +1287,7 @@ pub fn sync_conn(
 }
 
 fn open_conn(project_value: &str) -> EngineResult<Connection> {
-    let project = resolve_existing(project_value)?;
-    if !has_ext(&project, ".ffproj") || !project.is_file() || !is_frameforge_project(&project)? {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
-    }
+    let project = resolve_project(project_value)?;
     let conn = connect(&project)?;
     migrate(&conn)?;
     Ok(conn)

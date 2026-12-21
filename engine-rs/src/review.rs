@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use crate::error::{EngineError, EngineResult};
 use crate::project_annotations::enforce_one_box_per_object;
-use crate::project_schema::{connect, is_frameforge_project, migrate};
-use crate::util::{has_ext, resolve_existing, sha256_file, utc_now_iso};
+use crate::project_schema::{connect, migrate, resolve_project};
+use crate::util::{sha256_file, utc_now_iso};
 
 pub const MAX_REVIEW: usize = 1_000_000;
 
@@ -85,12 +85,7 @@ pub fn review_images(project_value: &str, image_paths_val: &Value) -> EngineResu
         image_paths.push(s.to_string());
     }
 
-    let project = resolve_existing(project_value)?;
-    if !has_ext(&project, ".ffproj") || !project.is_file() || !is_frameforge_project(&project)? {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
-    }
+    let project = resolve_project(project_value)?;
 
     let mut conn = connect(&project)?;
     migrate(&conn)?;

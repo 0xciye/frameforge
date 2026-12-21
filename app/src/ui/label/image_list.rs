@@ -270,8 +270,7 @@ pub fn show_strip(
                 TEXT_DISABLED
             };
             let at = pos2(cell.right() - 7.0, cell.bottom() - 7.0);
-            ui.painter()
-                .circle_filled(at, 4.5, Color32::from_rgb(0x11, 0x11, 0x16));
+            ui.painter().circle_filled(at, 4.5, theme::PANEL_BG);
             ui.painter().circle_filled(at, 3.0, dot);
             if response.clicked() && !inference_busy {
                 action = Some(ImageListAction::SelectImage(image.path.clone()));

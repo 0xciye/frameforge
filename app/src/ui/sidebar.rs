@@ -1,8 +1,8 @@
 //! The Studio sidebar: folder, the three steps, quick filters of the open step and the model.
 
 use egui::{
-    Align, Align2, Color32, CornerRadius, Frame, Id, Layout, Margin, Popup, PopupCloseBehavior,
-    ScrollArea, Sense, Stroke, StrokeKind, Ui, vec2,
+    Align, Align2, CornerRadius, Frame, Id, Layout, Margin, Popup, PopupCloseBehavior, ScrollArea,
+    Sense, Stroke, StrokeKind, Ui, vec2,
 };
 
 use crate::backend::types::EngineStatus;
@@ -165,7 +165,7 @@ fn brand(
     ui.painter().rect_stroke(
         logo.shrink(9.0),
         CornerRadius::same(2),
-        Stroke::new(2.0, Color32::from_rgb(0x09, 0x09, 0x0c)),
+        Stroke::new(2.0, theme::APP_BG),
         StrokeKind::Middle,
     );
     let (title, sub) = match info.folder {

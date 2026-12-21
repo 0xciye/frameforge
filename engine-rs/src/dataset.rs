@@ -20,6 +20,7 @@ use crate::project_store::load_project;
 use crate::util::{
     is_valid_sha256, norm_case, resolve_existing, sha256_bytes, sha256_file, utc_now_iso,
 };
+use crate::{opt_f64, opt_i64, str_list};
 
 pub const SPLITS: [&str; 3] = ["train", "val", "test"];
 
@@ -58,15 +59,47 @@ impl SplitConfig {
     }
 }
 
-fn parse_config(
-    split_mode: &str,
+/// Settings of a check or an export, as the caller sent them.
+pub struct DatasetOptions<'a> {
+    split_mode: &'a str,
     train_ratio: f64,
     val_ratio: f64,
     test_ratio: f64,
     seed: i64,
     segment_seconds: f64,
     negative_ratio: f64,
-) -> EngineResult<SplitConfig> {
+    required_class_ids: Option<&'a Value>,
+}
+
+impl<'a> DatasetOptions<'a> {
+    pub fn from_args(args: &'a Map<String, Value>) -> EngineResult<Self> {
+        Ok(Self {
+            split_mode: args
+                .get("split_mode")
+                .and_then(Value::as_str)
+                .unwrap_or("source"),
+            train_ratio: opt_f64(args, "train_ratio", 0.8)?,
+            val_ratio: opt_f64(args, "val_ratio", 0.1)?,
+            test_ratio: opt_f64(args, "test_ratio", 0.1)?,
+            seed: opt_i64(args, "seed", 42)?,
+            segment_seconds: opt_f64(args, "segment_seconds", 30.0)?,
+            negative_ratio: opt_f64(args, "negative_ratio", 0.1)?,
+            required_class_ids: args.get("required_class_ids"),
+        })
+    }
+}
+
+fn parse_config(options: &DatasetOptions<'_>) -> EngineResult<SplitConfig> {
+    let &DatasetOptions {
+        split_mode,
+        train_ratio,
+        val_ratio,
+        test_ratio,
+        seed,
+        segment_seconds,
+        negative_ratio,
+        ..
+    } = options;
     if !matches!(split_mode, "auto" | "source" | "segment") {
         return Err(EngineError::msg(
             "Hãy chọn chia theo từng video hoặc từng đoạn video.",
@@ -452,40 +485,13 @@ struct Analysis {
     config: SplitConfig,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn analyze(
-    path_value: &str,
-    split_mode: &str,
-    train_ratio: f64,
-    val_ratio: f64,
-    test_ratio: f64,
-    seed: i64,
-    segment_seconds: f64,
-    negative_ratio: f64,
-    required_class_ids_val: Option<&Value>,
-) -> EngineResult<Analysis> {
-    let mut config = parse_config(
-        split_mode,
-        train_ratio,
-        val_ratio,
-        test_ratio,
-        seed,
-        segment_seconds,
-        negative_ratio,
-    )?;
+fn analyze(path_value: &str, options: &DatasetOptions<'_>) -> EngineResult<Analysis> {
+    let mut config = parse_config(options)?;
     let project = load_project(path_value)?;
     let mut errors: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
-    let mut class_names: Vec<String> = project
-        .get("class_names")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut class_names = str_list(project.get("class_names"));
 
     let raw_class_len = project
         .get("class_names")
@@ -519,7 +525,7 @@ fn analyze(
 
     let valid_class_ids: HashSet<i64> = (0..class_names.len() as i64).collect();
     let mut required: BTreeSet<i64> = BTreeSet::new();
-    if let Some(req_val) = required_class_ids_val.filter(|v| !v.is_null()) {
+    if let Some(req_val) = options.required_class_ids.filter(|v| !v.is_null()) {
         if let Some(arr) = req_val.as_array() {
             let mut ok = true;
             for item in arr {
@@ -1435,30 +1441,8 @@ fn analyze(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn validate_dataset(
-    path_value: &str,
-    split_mode: &str,
-    train_ratio: f64,
-    val_ratio: f64,
-    test_ratio: f64,
-    seed: i64,
-    segment_seconds: f64,
-    negative_ratio: f64,
-    required_class_ids: Option<&Value>,
-) -> EngineResult<Value> {
-    Ok(analyze(
-        path_value,
-        split_mode,
-        train_ratio,
-        val_ratio,
-        test_ratio,
-        seed,
-        segment_seconds,
-        negative_ratio,
-        required_class_ids,
-    )?
-    .summary)
+pub fn validate_dataset(path_value: &str, options: &DatasetOptions<'_>) -> EngineResult<Value> {
+    Ok(analyze(path_value, options)?.summary)
 }
 
 fn safe_filename(path: &Path, digest: &str, reserved: &mut HashSet<String>) -> String {
@@ -1531,30 +1515,12 @@ fn project_annotation_revision(project: &Value) -> String {
     hex::encode(hasher.finalize())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn export_yolo_dataset(
     path_value: &str,
     output_dir: &str,
-    split_mode: &str,
-    train_ratio: f64,
-    val_ratio: f64,
-    test_ratio: f64,
-    seed: i64,
-    segment_seconds: f64,
-    negative_ratio: f64,
-    required_class_ids: Option<&Value>,
+    options: &DatasetOptions<'_>,
 ) -> EngineResult<Value> {
-    let analysis = analyze(
-        path_value,
-        split_mode,
-        train_ratio,
-        val_ratio,
-        test_ratio,
-        seed,
-        segment_seconds,
-        negative_ratio,
-        required_class_ids,
-    )?;
+    let analysis = analyze(path_value, options)?;
     if analysis.summary["valid"].as_bool() != Some(true) {
         let errs: Vec<&str> = analysis.summary["errors"]
             .as_array()

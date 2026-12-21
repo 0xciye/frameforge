@@ -326,7 +326,7 @@ pub fn show_canvas_panel(
         let pending_ai_count = image
             .annotations
             .iter()
-            .filter(|a| a.source == "ai" && a.review_status == "needs_review")
+            .filter(|a| a.is_pending_ai())
             .count();
 
         // Above the image: where it is in the list, which file, zoom and whether it is saved.
@@ -789,7 +789,7 @@ pub fn show_canvas_panel(
                             let galley = painter.layout_no_wrap(
                                 tag,
                                 egui::FontId::new(11.0, theme::font_semibold()),
-                                Color32::from_rgb(0x0f, 0x0f, 0x17),
+                                theme::BOX_TAG_TEXT,
                             );
                             let tag_h = galley.size().y + 4.0;
                             let tag_w = galley.size().x + 10.0;
@@ -802,7 +802,7 @@ pub fn show_canvas_panel(
                             painter.galley(
                                 tag_rect.min + vec2(5.0, 2.0),
                                 galley,
-                                Color32::from_rgb(0x0f, 0x0f, 0x17),
+                                theme::BOX_TAG_TEXT,
                             );
                         }
 
@@ -882,7 +882,6 @@ pub fn show_canvas_panel(
         let (foot_rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), footer_h), Sense::hover());
         let is_reviewed = image.status == "reviewed";
-        let can_mark_reviewed = can_edit;
         let review_label = if is_reviewed {
             "Đã duyệt"
         } else {
@@ -1007,7 +1006,7 @@ pub fn show_canvas_panel(
             }),
             review_label,
             ButtonTone::Primary,
-            can_mark_reviewed,
+            can_edit,
             false,
         )
         .on_hover_text(keymap.tooltip(KeyAction::MarkReviewed, "Duyệt ảnh"))

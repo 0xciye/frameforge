@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::error::{EngineError, EngineResult};
 use crate::media::is_image_ext;
-use crate::project_schema::{connect, is_frameforge_project, migrate};
+use crate::project_schema::{connect, is_frameforge_project, migrate, unreadable_project};
 use crate::sidecar::{self, JsonStats, json_path_for};
 use crate::util::{has_ext, norm_case, resolve_existing, utc_now_iso};
 
@@ -183,14 +183,10 @@ pub fn import_images(
 ) -> EngineResult<Value> {
     let project = resolve_existing(project_value)?;
     if !has_ext(&project, ".ffproj") || !project.is_file() {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
+        return Err(unreadable_project());
     }
     if !is_frameforge_project(&project).unwrap_or(false) {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
+        return Err(unreadable_project());
     }
 
     let images = scan_inputs(path_values)?;

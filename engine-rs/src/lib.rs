@@ -1,23 +1,23 @@
 #![allow(clippy::type_complexity)]
 
 pub mod box_rules;
-pub mod dataset;
-pub mod deletion;
-pub mod error;
-pub mod inference;
-pub mod labelme;
+mod dataset;
+mod deletion;
+mod error;
+mod inference;
+mod labelme;
 pub mod media;
-pub mod models;
-pub mod onnx_detector;
-pub mod project_annotations;
-pub mod project_schema;
+mod models;
+mod onnx_detector;
+mod project_annotations;
+mod project_schema;
 pub mod project_store;
-pub mod relocate;
-pub mod review;
+mod relocate;
+mod review;
 pub mod sidecar;
-pub mod similarity;
+mod similarity;
 pub mod util;
-pub mod video;
+mod video;
 pub mod workspace;
 
 use std::io::{self, BufRead, Write};
@@ -81,6 +81,19 @@ pub fn handle_health() -> Value {
     })
 }
 
+/// The strings of a JSON array; anything else in it is skipped.
+pub(crate) fn str_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn req_str<'a>(args: &'a Map<String, Value>, key: &str) -> EngineResult<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
@@ -133,27 +146,11 @@ fn dispatch(
     let mut result = match cmd {
         "health" => Ok(handle_health()),
         "inspect_sources" => {
-            let paths: Vec<String> = args
-                .get("paths")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let paths = str_list(args.get("paths"));
             Ok(media::inspect_sources(&paths))
         }
         "extract_frames" => {
-            let paths: Vec<String> = args
-                .get("paths")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let paths = str_list(args.get("paths"));
             let output_dir = req_str(args, "output_dir")?;
             let options = args
                 .get("options")
@@ -219,16 +216,10 @@ fn dispatch(
             let path = req_str(args, "path")?;
             let class_names = req_val(args, "class_names")?;
             let mut res = project_store::set_project_classes(path, class_names)?;
-            let added: Vec<String> = res
+            let added = res
                 .as_object_mut()
-                .and_then(|o| o.remove("added_class_names"))
-                .and_then(|v| v.as_array().cloned())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
+                .and_then(|o| o.remove("added_class_names"));
+            let added = str_list(added.as_ref());
             if !added.is_empty() {
                 let synced = sidecar::sync_project(path, None, &added)?;
                 if synced
@@ -311,53 +302,13 @@ fn dispatch(
         }
         "validate_dataset" => {
             let path = req_str(args, "path")?;
-            let split_mode = args
-                .get("split_mode")
-                .and_then(Value::as_str)
-                .unwrap_or("source");
-            let train_ratio = opt_f64(args, "train_ratio", 0.8)?;
-            let val_ratio = opt_f64(args, "val_ratio", 0.1)?;
-            let test_ratio = opt_f64(args, "test_ratio", 0.1)?;
-            let seed = opt_i64(args, "seed", 42)?;
-            let segment_seconds = opt_f64(args, "segment_seconds", 30.0)?;
-            let negative_ratio = opt_f64(args, "negative_ratio", 0.1)?;
-            dataset::validate_dataset(
-                path,
-                split_mode,
-                train_ratio,
-                val_ratio,
-                test_ratio,
-                seed,
-                segment_seconds,
-                negative_ratio,
-                args.get("required_class_ids"),
-            )
+            dataset::validate_dataset(path, &dataset::DatasetOptions::from_args(args)?)
         }
         "export_yolo_dataset" => {
             let path = req_str(args, "path")?;
             let output_dir = req_str(args, "output_dir")?;
-            let split_mode = args
-                .get("split_mode")
-                .and_then(Value::as_str)
-                .unwrap_or("source");
-            let train_ratio = opt_f64(args, "train_ratio", 0.8)?;
-            let val_ratio = opt_f64(args, "val_ratio", 0.1)?;
-            let test_ratio = opt_f64(args, "test_ratio", 0.1)?;
-            let seed = opt_i64(args, "seed", 42)?;
-            let segment_seconds = opt_f64(args, "segment_seconds", 30.0)?;
-            let negative_ratio = opt_f64(args, "negative_ratio", 0.1)?;
-            dataset::export_yolo_dataset(
-                path,
-                output_dir,
-                split_mode,
-                train_ratio,
-                val_ratio,
-                test_ratio,
-                seed,
-                segment_seconds,
-                negative_ratio,
-                args.get("required_class_ids"),
-            )
+            let options = dataset::DatasetOptions::from_args(args)?;
+            dataset::export_yolo_dataset(path, output_dir, &options)
         }
         _ => unreachable!(),
     }?;

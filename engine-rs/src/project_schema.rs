@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::Value;
 
 use crate::error::{EngineError, EngineResult};
+use crate::util::{has_ext, resolve_existing};
 
 pub const SCHEMA_VERSION: i64 = 4;
 pub const SETTINGS_VERSION: i64 = 1;
@@ -277,6 +278,25 @@ pub fn migrate(conn: &Connection) -> EngineResult<()> {
         params![SCHEMA_VERSION.to_string()],
     )?;
     Ok(())
+}
+
+/// Adds one box; the values follow the column order.
+pub const INSERT_ANNOTATION: &str = "INSERT INTO annotations(
+        annotation_id, image_path, class_id, x_min, y_min, x_max, y_max,
+        confidence, source, review_status, source_model_id, checkpoint_sha256
+    ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
+
+pub fn unreadable_project() -> EngineError {
+    EngineError::msg("Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.")
+}
+
+/// The full path of an existing FrameForge database.
+pub fn resolve_project(path_value: &str) -> EngineResult<PathBuf> {
+    let path = resolve_existing(path_value)?;
+    if !has_ext(&path, ".ffproj") || !path.is_file() || !is_frameforge_project(&path)? {
+        return Err(unreadable_project());
+    }
+    Ok(path)
 }
 
 pub fn is_frameforge_project(path: &Path) -> EngineResult<bool> {

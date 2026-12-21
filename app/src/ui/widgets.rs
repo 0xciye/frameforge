@@ -563,11 +563,7 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
         (BLUE_SOFT, BLUE_BORDER, BLUE_TEXT_SOFT)
     } else {
         (
-            lerp_color(
-                Color32::from_rgb(0x20, 0x20, 0x2c),
-                BUTTON_SUBTLE_HOVER,
-                hover_t,
-            ),
+            lerp_color(theme::ROW_BG, BUTTON_SUBTLE_HOVER, hover_t),
             lerp_color(
                 Color32::from_rgb(0x38, 0x38, 0x44),
                 BUTTON_SUBTLE_HOVER_BORDER,
@@ -614,12 +610,12 @@ pub fn toggle_switch(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
             .animate_bool_responsive(response.id.with("sw"), *value);
         let track_bg = lerp_color(
             Color32::from_rgb(0x33, 0x33, 0x3f),
-            Color32::from_rgb(0x63, 0x52, 0xe8),
+            theme::BLUE_STRONG,
             on_t,
         );
         let track_border = lerp_color(
             Color32::from_rgb(0x4b, 0x4b, 0x57),
-            Color32::from_rgb(0x63, 0x52, 0xe8),
+            theme::BLUE_STRONG,
             on_t,
         );
         let radius = CornerRadius::same(8);
@@ -776,7 +772,7 @@ pub fn confirm_modal(
         .frame(
             Frame::new()
                 .fill(PANEL_BG)
-                .stroke(Stroke::new(1.0, Color32::from_rgb(0x41, 0x41, 0x4d)))
+                .stroke(Stroke::new(1.0, theme::MODAL_BORDER))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::same(18))
                 .shadow(egui::Shadow {
@@ -887,11 +883,7 @@ pub fn styled_slider(
             response.hovered() || response.dragged(),
         );
         let radius = egui::lerp(5.5..=6.5, hover_t);
-        let knob_fill = lerp_color(
-            Color32::from_rgb(0xa8, 0x9d, 0xff),
-            BLUE_TEXT_SOFT,
-            hover_t * 0.45,
-        );
+        let knob_fill = lerp_color(theme::BLUE_ICON, BLUE_TEXT_SOFT, hover_t * 0.45);
         ui.painter()
             .circle_filled(egui::pos2(knob_x, cy), radius, knob_fill);
         if response.has_focus() {
@@ -923,11 +915,9 @@ pub fn crop_preview_box(ui: &Ui, rect: Rect, label: &str) {
         StrokeKind::Inside,
     );
     let tag_font = egui::FontId::new(11.0, theme::font_medium());
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        tag_font,
-        Color32::from_rgb(0xff, 0xe0, 0xb8),
-    );
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), tag_font, theme::WARN_TEXT);
     let tag_rect = Rect::from_min_size(
         egui::pos2(rect.left() + 6.0, rect.top() + 6.0),
         galley.size() + vec2(10.0, 6.0),
@@ -939,11 +929,8 @@ pub fn crop_preview_box(ui: &Ui, rect: Rect, label: &str) {
         Stroke::new(1.0, Color32::from_rgb(0xa9, 0x6c, 0x32)),
         StrokeKind::Inside,
     );
-    ui.painter().galley(
-        tag_rect.min + vec2(5.0, 3.0),
-        galley,
-        Color32::from_rgb(0xff, 0xe0, 0xb8),
-    );
+    ui.painter()
+        .galley(tag_rect.min + vec2(5.0, 3.0), galley, theme::WARN_TEXT);
 }
 
 pub fn progress_bar(ui: &mut Ui, fraction: f32) {

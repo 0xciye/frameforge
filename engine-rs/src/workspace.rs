@@ -14,7 +14,10 @@ use crate::deletion::forget_images;
 use crate::error::{EngineError, EngineResult};
 use crate::labelme::import_new_images;
 use crate::media::{is_image_ext, is_video_ext, probe_media};
-use crate::project_schema::{connect, ensure_image_digest_cache, is_frameforge_project, migrate};
+use crate::project_schema::{
+    connect, ensure_image_digest_cache, is_frameforge_project, migrate, resolve_project,
+    unreadable_project,
+};
 use crate::project_store::create_project;
 use crate::relocate::relocate_images;
 use crate::sidecar::{self, ensure_state};
@@ -173,9 +176,7 @@ pub fn open_workspace(path_value: &str) -> EngineResult<Value> {
         match explicit.or_else(|| legacy_project(&folder)) {
             Some(legacy) => {
                 if !is_frameforge_project(&legacy)? {
-                    return Err(EngineError::msg(
-                        "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-                    ));
+                    return Err(unreadable_project());
                 }
                 // Opening once rolls back an interrupted write before the single file is moved.
                 migrate(&connect(&legacy)?)?;
@@ -203,12 +204,7 @@ pub fn open_workspace(path_value: &str) -> EngineResult<Value> {
 }
 
 fn open_project(project_value: &str) -> EngineResult<(PathBuf, PathBuf, Connection)> {
-    let project = resolve_existing(project_value)?;
-    if !has_ext(&project, ".ffproj") || !project.is_file() || !is_frameforge_project(&project)? {
-        return Err(EngineError::msg(
-            "Dữ liệu FrameForge của thư mục không đọc được. Hãy mở lại thư mục.",
-        ));
-    }
+    let project = resolve_project(project_value)?;
     let root =
         workspace_root(&project).ok_or_else(|| EngineError::msg("Không mở được thư mục ảnh."))?;
     let conn = connect(&project)?;

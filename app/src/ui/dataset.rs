@@ -787,7 +787,7 @@ pub fn show_dataset_tab(
                                         let bg = if resp.hovered() {
                                             BLUE_SOFT
                                         } else {
-                                            Color32::from_rgb(0x20, 0x20, 0x2c)
+                                            theme::ROW_BG
                                         };
                                         ui.painter().rect(
                                             r,
