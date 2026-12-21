@@ -990,3 +990,205 @@ fn automatic_split_gives_every_split_images_even_from_one_short_video() {
     let many = check(images(&["a", "b", "c"]));
     assert_eq!(many["split_mode"], "source");
 }
+
+#[test]
+fn images_without_a_video_split_by_neighbours_looks_and_size() {
+    let dir = TempDir::new().unwrap();
+    let proj_str = dir
+        .path()
+        .join("loose.ffproj")
+        .to_string_lossy()
+        .into_owned();
+    req(
+        "create_project",
+        json!({ "path": proj_str, "name": "Loose" }),
+    );
+    req(
+        "set_project_classes",
+        json!({ "path": proj_str, "class_names": ["body", "head"] }),
+    );
+    // Unpadded names: `shot9` and `shot10` are neighbours. Shots 3 and 150 show the same picture.
+    let images: Vec<Value> = (0..200u32)
+        .map(|k| {
+            let look = if k == 150 { 3 } else { k };
+            let side = if k < 150 { 36 } else { 72 };
+            let picture = RgbImage::from_fn(side, side, |x, y| {
+                let cell = (y * 8 / side) * 9 + x * 9 / side;
+                let digest = fingerprint_of(&[look as u8, cell as u8]);
+                Rgb([digest, digest, digest])
+            });
+            let path = dir.path().join(format!("shot{k}.png"));
+            picture.save(&path).unwrap();
+            let mut image = make_box_image(&canon_str(&path), "", 0, 4.0, 30.0);
+            image["source_id"] = Value::Null;
+            image["source_path"] = Value::Null;
+            image["width"] = json!(side);
+            image["height"] = json!(side);
+            image["annotations"][0]["class_id"] = json!(u32::from(k % 40 >= 30));
+            image["annotations"][0]["y_max"] = json!(30.0);
+            image
+        })
+        .collect();
+    let mut project = req("load_project", json!({ "path": proj_str }))["data"].clone();
+    project["images"] = Value::Array(images);
+    let saved = req(
+        "save_project",
+        json!({ "path": proj_str, "project": project }),
+    );
+    assert_eq!(saved["ok"], true, "{saved}");
+    let exported = req(
+        "export_yolo_dataset",
+        json!({ "path": proj_str, "output_dir": dir.path().to_string_lossy(), "split_mode": "auto" }),
+    );
+    assert_eq!(exported["ok"], true, "{exported}");
+
+    let folder = Path::new(exported["data"]["path"].as_str().unwrap());
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(folder.join("manifest.json")).unwrap()).unwrap();
+    let mut splits = vec![String::new(); 200];
+    for entry in manifest["images"].as_array().unwrap() {
+        let name = Path::new(entry["source_image"].as_str().unwrap()).file_stem();
+        let shot = name.unwrap().to_string_lossy().to_lowercase();
+        let k: usize = shot.trim_start_matches("shot").parse().unwrap();
+        splits[k] = entry["split"].as_str().unwrap().to_owned();
+    }
+    // Blocks of 4: only the last image of a block may have its neighbour elsewhere.
+    for k in (0..200).filter(|k| k % 4 != 3 && ![2, 3, 149, 150].contains(k)) {
+        assert_eq!(splits[k], splits[k + 1], "shot {k} left its neighbour");
+    }
+    assert_eq!(splits[3], splits[150], "the same picture is in two splits");
+    for split in ["train", "val", "test"] {
+        for sizes in [0..150, 150..200] {
+            assert!(
+                splits[sizes.clone()].iter().any(|s| s == split),
+                "{split} has no image from {sizes:?}"
+            );
+        }
+        let share = splits.iter().filter(|s| *s == split).count();
+        let wanted = if split == "train" { 160 } else { 20 };
+        assert!(share.abs_diff(wanted) <= 8, "{split} got {share} images");
+    }
+}
+
+#[test]
+fn images_exported_before_keep_their_split() {
+    let dir = TempDir::new().unwrap();
+    let proj_str = dir
+        .path()
+        .join("keep.ffproj")
+        .to_string_lossy()
+        .into_owned();
+    req(
+        "create_project",
+        json!({ "path": proj_str, "name": "Keep" }),
+    );
+    req(
+        "set_project_classes",
+        json!({ "path": proj_str, "class_names": ["body"] }),
+    );
+    let draw = |name: &str, look: u16| {
+        let [low, high] = look.to_le_bytes();
+        let picture = RgbImage::from_fn(36, 32, |x, y| {
+            let digest = fingerprint_of(&[low, high, (y / 4 * 9 + x / 4) as u8]);
+            Rgb([digest, digest, digest])
+        });
+        let path = dir.path().join(format!("{name}.png"));
+        picture.save(&path).unwrap();
+        let mut image = make_box_image(&canon_str(&path), "", 0, 4.0, 30.0);
+        image["width"] = json!(36);
+        image["height"] = json!(32);
+        image["annotations"][0]["y_max"] = json!(30.0);
+        image["source_path"] = Value::Null;
+        image
+    };
+    let photo = |name: &str, look: u16| {
+        let mut image = draw(name, look);
+        image["source_id"] = Value::Null;
+        image
+    };
+    let frame = |video: &str, second: u16, look: u16| {
+        let mut image = draw(&format!("{video}_{second}"), look);
+        image["source_id"] = json!(video);
+        image["timestamp_seconds"] = json!(second);
+        image
+    };
+    let export = |images: &[Value], keep: bool| -> HashMap<String, String> {
+        let mut project = req("load_project", json!({ "path": proj_str }))["data"].clone();
+        project["images"] = json!(images);
+        let saved = req(
+            "save_project",
+            json!({ "path": proj_str, "project": project }),
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+        let exported = req(
+            "export_yolo_dataset",
+            json!({ "path": proj_str, "output_dir": dir.path().to_string_lossy(), "split_mode": "auto", "keep_splits": keep }),
+        );
+        assert_eq!(exported["ok"], true, "{exported}");
+        let folder = Path::new(exported["data"]["path"].as_str().unwrap());
+        let manifest = fs::read_to_string(folder.join("manifest.json")).unwrap();
+        let manifest: Value = serde_json::from_str(&manifest).unwrap();
+        let entries = manifest["images"].as_array().unwrap().iter();
+        entries
+            .map(|entry| {
+                let name = Path::new(entry["source_image"].as_str().unwrap()).file_stem();
+                let name = name.unwrap().to_string_lossy().to_lowercase();
+                (name, entry["split"].as_str().unwrap().to_owned())
+            })
+            .collect()
+    };
+
+    let mut images: Vec<Value> = (0..200)
+        .filter(|k| !(61..63).contains(k))
+        .map(|k| photo(&format!("shot{k}"), k))
+        .collect();
+    images.extend((0..40).map(|k| frame("match", k * 10, 300 + k)));
+    let first = export(&images, true);
+    let held_out = (0..200).find(|k| first.get(&format!("shot{k}")).is_some_and(|s| s == "test"));
+    let held_out = held_out.unwrap();
+
+    // The second round adds a gap in the series, a batch, a look-alike and frames in between, and
+    // edits an image that is in Test.
+    images.extend((61..63).map(|k| photo(&format!("shot{k}"), k)));
+    images.extend((0..200).map(|k| photo(&format!("later{k}"), 1000 + k)));
+    images.push(photo("copy", held_out));
+    images.extend((0..40).map(|k| frame("match", k * 10 + 1, 400 + k)));
+    let edited = photo(&format!("shot{held_out}"), 2000);
+    images.retain(|image| image["path"] != edited["path"]);
+    images.push(edited);
+    let second = export(&images, true);
+    for (name, split) in &first {
+        assert_eq!(&second[name], split, "{name} moved");
+    }
+    assert_eq!(second["shot61"], second["shot60"]);
+    assert_eq!(second["shot62"], second["shot60"]);
+    assert_eq!(second["copy"], "test");
+    for k in 0..40 {
+        let (old, new) = (k * 10, k * 10 + 1);
+        assert_eq!(
+            second[&format!("match_{new}")],
+            second[&format!("match_{old}")]
+        );
+    }
+    for (split, wanted) in [("train", 160usize), ("val", 20), ("test", 20)] {
+        let later = second.iter().filter(|(name, _)| name.starts_with("later"));
+        let share = later.filter(|(_, s)| *s == split).count();
+        assert!(
+            share.abs_diff(wanted) <= 10,
+            "{split} got {share} new images"
+        );
+    }
+    // A third round without new images changes nothing.
+    assert_eq!(export(&images, true), second);
+
+    // Sharing everything out again is remembered in turn.
+    let again = export(&images, false);
+    assert_ne!(again, second);
+    assert_eq!(export(&images, true), again);
+}
+
+/// One stable pseudo-random byte.
+fn fingerprint_of(bytes: &[u8]) -> u8 {
+    let hex = frameforge_engine::util::sha256_bytes(bytes);
+    u8::from_str_radix(&hex[..2], 16).unwrap()
+}

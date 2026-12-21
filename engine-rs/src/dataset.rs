@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::box_rules::{ObjectBox, redundant_boxes};
 use crate::error::{EngineError, EngineResult};
 use crate::media::{RecentHashes, dhash, is_image_ext, read_rgb_image};
-use crate::project_schema::{connect, ensure_image_digest_cache, migrate};
+use crate::project_schema::{connect, ensure_export_splits, ensure_image_digest_cache, migrate};
 use crate::project_store::load_project;
 use crate::util::{
     is_valid_sha256, norm_case, resolve_existing, sha256_bytes, sha256_file, utc_now_iso,
@@ -69,6 +69,8 @@ pub struct DatasetOptions<'a> {
     segment_seconds: f64,
     negative_ratio: f64,
     required_class_ids: Option<&'a Value>,
+    /// Images exported before stay in the split they had.
+    keep_splits: bool,
 }
 
 impl<'a> DatasetOptions<'a> {
@@ -85,6 +87,10 @@ impl<'a> DatasetOptions<'a> {
             segment_seconds: opt_f64(args, "segment_seconds", 30.0)?,
             negative_ratio: opt_f64(args, "negative_ratio", 0.1)?,
             required_class_ids: args.get("required_class_ids"),
+            keep_splits: args
+                .get("keep_splits")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
         })
     }
 }
@@ -174,10 +180,15 @@ struct Sample {
     sha256: String,
     dhash: Option<u64>,
     group_key: String,
+    loose: bool,
     crop_rect: Option<Value>,
     extraction_settings: Option<Value>,
     negative_candidate_provenance: Vec<Value>,
     split: String,
+    /// `split` comes from an earlier export and must not change.
+    kept: bool,
+    /// `split` is known before the new images are shared out.
+    placed: bool,
 }
 
 fn source_key(image: &Map<String, Value>) -> Option<String> {
@@ -260,27 +271,288 @@ fn segment_key(sample: &Sample, frame_times: &HashMap<String, f64>, seconds: f64
     }
 }
 
+/// Images that did not come from a video were usually captured in a row, so neighbours by name are
+/// the same scene: they share a split in blocks of up to this many.
+const LOOSE_BLOCK: usize = 100;
+/// Few images get smaller blocks, so that there are enough of them to follow the ratios.
+const LOOSE_BLOCKS_WANTED: usize = 50;
+/// The same for one image size, once it has `SIZE_WORTH_SPLITTING` images. Rarer sizes keep the
+/// folder's block: cutting around them would only separate neighbours.
+const SIZE_BLOCKS_WANTED: usize = 20;
+const SIZE_WORTH_SPLITTING: usize = 100;
+/// Shorter blocks would only cut a small later batch between neighbours.
+const SHORTEST_BATCH_BLOCK: usize = 5;
+/// Images whose dHash differs by at most this much look the same.
+const SAME_LOOK: u32 = 2;
+
+/// An image that was put in the folder, not taken from a video.
+fn is_loose(source_key: Option<&str>) -> bool {
+    source_key.is_none_or(|key| key.starts_with("source-id:labelme:") && key.contains(":file:"))
+}
+
+/// Orders `shot9` before `shot10`.
+fn natural_key(path: &str) -> Vec<(String, u128)> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(\D*)(\d{0,30})").unwrap())
+        .captures_iter(path)
+        .map(|part| (part[1].to_lowercase(), part[2].parse().unwrap_or(0)))
+        .collect()
+}
+
+/// The loose images in name order.
+fn loose_images(samples: &[Sample]) -> Vec<usize> {
+    let mut loose: Vec<usize> = (0..samples.len()).filter(|&i| samples[i].loose).collect();
+    loose.sort_by_cached_key(|&i| natural_key(&samples[i].path));
+    loose
+}
+
+/// The usual number of neighbours in a block, for this many loose images.
+fn usual_block(loose_count: usize) -> usize {
+    (loose_count / LOOSE_BLOCKS_WANTED).clamp(1, LOOSE_BLOCK)
+}
+
+/// Gives neighbouring loose images that still need a split one group.
+fn group_loose_images(samples: &mut [Sample], loose: &[usize]) {
+    let open: Vec<usize> = loose
+        .iter()
+        .copied()
+        .filter(|&i| !samples[i].placed)
+        .collect();
+    let sizes: Vec<(i64, i64)> = open
+        .iter()
+        .map(|&i| (i64::from(samples[i].width), i64::from(samples[i].height)))
+        .collect();
+    let mut usual = usual_block(loose.len());
+    if open.len() < loose.len() {
+        // A batch added later is shared out on its own, so it needs enough blocks of its own.
+        usual = usual.min((open.len() / SIZE_BLOCKS_WANTED).max(SHORTEST_BATCH_BLOCK));
+    }
+    for i in loose.iter().copied() {
+        samples[i].group_key = "placed".to_owned();
+    }
+    for (&i, block) in open.iter().zip(loose_blocks(&sizes, usual)) {
+        samples[i].group_key = format!("block:{block}");
+    }
+}
+
+/// The split of every image exported before, by content and by path: a renamed image is found by
+/// its content, an edited one by its path.
+fn exported_splits(project_path: &Path) -> EngineResult<Vec<(String, String, String)>> {
+    let conn = connect(project_path)?;
+    ensure_export_splits(&conn)?;
+    let mut stmt = conn.prepare("SELECT path, sha256, split FROM export_splits")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Puts images exported before back in their split. Returns how many there are.
+fn keep_exported_splits(samples: &mut [Sample], exported: &[(String, String, String)]) -> usize {
+    let by_content: HashMap<&str, &str> = exported.iter().map(|(_, h, s)| (&**h, &**s)).collect();
+    let by_path: HashMap<&str, &str> = exported.iter().map(|(p, _, s)| (&**p, &**s)).collect();
+    let mut kept = 0;
+    for sample in samples {
+        let split = by_content
+            .get(sample.sha256.as_str())
+            .or_else(|| by_path.get(sample.path.as_str()));
+        if let Some(split) = split {
+            sample.split = (*split).to_owned();
+            (sample.kept, sample.placed) = (true, true);
+            kept += 1;
+        }
+    }
+    kept
+}
+
+/// Puts new images that belong to a scene exported before in the split of that scene.
+fn follow_kept_images(samples: &mut [Sample], loose: &[usize], frame_times: &HashMap<String, f64>) {
+    let time = |s: &Sample| frame_times.get(&s.path).copied().unwrap_or(0.0);
+    let mut videos: HashMap<&str, Vec<(f64, &str)>> = HashMap::new();
+    for s in samples.iter().filter(|s| s.kept && !s.loose) {
+        videos
+            .entry(&s.group_key)
+            .or_default()
+            .push((time(s), &s.split));
+    }
+    for frames in videos.values_mut() {
+        frames.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    let mut follow: Vec<(usize, String)> = Vec::new();
+    // A new frame goes where the nearest kept frame of its video is.
+    for (i, s) in samples.iter().enumerate().filter(|(_, s)| !s.placed) {
+        if let Some(frames) = videos.get(s.group_key.as_str()) {
+            let at = time(s);
+            let after = frames.partition_point(|f| f.0 < at);
+            let nearest = frames[after.saturating_sub(1)..(after + 1).min(frames.len())]
+                .iter()
+                .min_by(|a, b| (a.0 - at).abs().total_cmp(&(b.0 - at).abs()));
+            follow.extend(nearest.map(|f| (i, f.1.to_owned())));
+        }
+    }
+    // So does a short run of new images inside a numbered series.
+    let series = |i: usize| -> Vec<String> {
+        let key = natural_key(&samples[i].path);
+        key.into_iter().map(|(text, _)| text).collect()
+    };
+    let usual = usual_block(loose.len());
+    let kept: Vec<usize> = (0..loose.len())
+        .filter(|&at| samples[loose[at]].kept)
+        .collect();
+    for ends in kept.windows(2) {
+        let run = &loose[ends[0] + 1..ends[1]];
+        let (before, after) = (loose[ends[0]], loose[ends[1]]);
+        if run.is_empty() || run.len() > usual || series(before) != series(after) {
+            continue;
+        }
+        let name = series(before);
+        let same = run.iter().filter(|&&i| series(i) == name);
+        follow.extend(same.map(|&i| (i, samples[before].split.clone())));
+    }
+    for (i, split) in follow {
+        samples[i].split = split;
+        samples[i].placed = true;
+    }
+}
+
+/// The block of each loose image, given their sizes in name order. A size with few images gets
+/// shorter blocks than `usual`, so that every split receives its share of that size too.
+fn loose_blocks(sizes: &[(i64, i64)], usual: usize) -> Vec<usize> {
+    let mut counts: HashMap<(i64, i64), usize> = HashMap::new();
+    for &size in sizes {
+        *counts.entry(size).or_insert(0) += 1;
+    }
+    let (mut block, mut length) = (0, 0);
+    sizes
+        .iter()
+        .map(|size| {
+            let limit = match counts[size] {
+                count if count >= SIZE_WORTH_SPLITTING => usual.min(count / SIZE_BLOCKS_WANTED),
+                _ => usual,
+            };
+            if length >= limit {
+                block += 1;
+                length = 0;
+            }
+            length += 1;
+            block
+        })
+        .collect()
+}
+
+/// Moves loose images that look the same but fell into different splits into one of them: the one
+/// of images exported before, else Train when it is among them. Joining their blocks instead would
+/// chain most blocks into one.
+fn keep_lookalikes_together(
+    samples: &mut [Sample],
+    loose: &[usize],
+    dhash_updates: &mut Vec<(String, u64)>,
+) {
+    // A byte-identical video frame already ties its copy to that video.
+    let frames: HashSet<&str> = samples
+        .iter()
+        .filter(|s| !s.loose)
+        .map(|s| s.sha256.as_str())
+        .collect();
+    let hashes: Vec<(usize, u64, bool)> = loose
+        .par_iter()
+        .filter(|&&i| !frames.contains(samples[i].sha256.as_str()))
+        .filter_map(|&i| match samples[i].dhash {
+            Some(hash) => Some((i, hash, false)),
+            None => read_rgb_image(Path::new(&samples[i].path)).map(|img| (i, dhash(&img), true)),
+        })
+        .collect();
+    for &(i, hash, computed) in &hashes {
+        samples[i].dhash = Some(hash);
+        if computed {
+            dhash_updates.push((samples[i].path.clone(), hash));
+        }
+    }
+    let pairs: Vec<(usize, usize)> = hashes
+        .par_iter()
+        .enumerate()
+        .flat_map_iter(|(at, &(_, hash, _))| {
+            hashes[at + 1..]
+                .iter()
+                .enumerate()
+                .filter(move |(_, other)| (hash ^ other.1).count_ones() <= SAME_LOOK)
+                .map(move |(offset, _)| (at, at + 1 + offset))
+        })
+        .collect();
+    let mut parents: Vec<usize> = (0..hashes.len()).collect();
+    for (a, b) in pairs {
+        union(&mut parents, a, b);
+    }
+    let mut looks: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (at, &(i, ..)) in hashes.iter().enumerate() {
+        looks.entry(find(&mut parents, at)).or_default().push(i);
+    }
+    for same in looks.into_values() {
+        let any_kept = same.iter().any(|&i| samples[i].kept);
+        let split = SPLITS
+            .into_iter()
+            .find(|split| {
+                same.iter()
+                    .map(|&i| &samples[i])
+                    .any(|s| s.kept == any_kept && s.split == *split)
+            })
+            .unwrap_or("train");
+        for i in same {
+            if !samples[i].kept {
+                samples[i].split = split.to_owned();
+            }
+        }
+    }
+}
+
+fn find(parents: &mut [usize], mut i: usize) -> usize {
+    while parents[i] != i {
+        parents[i] = parents[parents[i]];
+        i = parents[i];
+    }
+    i
+}
+
+fn union(parents: &mut [usize], a: usize, b: usize) {
+    let ra = find(parents, a);
+    let rb = find(parents, b);
+    if ra != rb {
+        parents[rb] = ra;
+    }
+}
+
+/// What a split should get its share of: images, images of each size, images with each class.
+fn split_traits(samples: &[&Sample]) -> (Vec<Vec<usize>>, Vec<f64>) {
+    let mut ids: HashMap<(u8, i64, i64), usize> = HashMap::new();
+    let mut totals: Vec<f64> = Vec::new();
+    let traits = samples
+        .iter()
+        .map(|s| {
+            let classes: BTreeSet<i64> = s.annotations.iter().map(|a| a.class_id).collect();
+            let size = (1, i64::from(s.width), i64::from(s.height));
+            [(0, 0, 0), size]
+                .into_iter()
+                .chain(classes.into_iter().map(|class| (2, class, 0)))
+                .map(|key| {
+                    let id = *ids.entry(key).or_insert(totals.len());
+                    if id == totals.len() {
+                        totals.push(0.0);
+                    }
+                    totals[id] += 1.0;
+                    id
+                })
+                .collect()
+        })
+        .collect();
+    (traits, totals)
+}
+
+/// Shares out `samples` by the ratios. A `later_batch` joins images that already fill the splits.
 fn split_groups(
-    samples: &[Sample],
+    samples: &[&Sample],
     config: &SplitConfig,
+    later_batch: bool,
 ) -> (HashMap<String, String>, Vec<String>) {
     let n = samples.len();
     let mut parents: Vec<usize> = (0..n).collect();
-
-    fn find(parents: &mut [usize], mut i: usize) -> usize {
-        while parents[i] != i {
-            parents[i] = parents[parents[i]];
-            i = parents[i];
-        }
-        i
-    }
-    fn union(parents: &mut [usize], a: usize, b: usize) {
-        let ra = find(parents, a);
-        let rb = find(parents, b);
-        if ra != rb {
-            parents[rb] = ra;
-        }
-    }
 
     let mut group_owner: HashMap<&str, usize> = HashMap::new();
     let mut digest_owner: HashMap<&str, usize> = HashMap::new();
@@ -325,7 +597,7 @@ fn split_groups(
     let mut assigned = HashMap::new();
     let mut split_counts: HashMap<&str, usize> = SPLITS.iter().map(|&s| (s, 0)).collect();
 
-    if groups.len() < active_splits.len() {
+    if groups.len() < active_splits.len() && !later_batch {
         warnings.push(
             if config.split_mode == "segment" {
                 "Có quá ít cảnh để chia đủ Train, Val và Test. Hãy thêm video, hoặc giảm số giây mỗi đoạn."
@@ -342,30 +614,34 @@ fn split_groups(
             }
         }
     } else {
-        let total = n as f64;
-        let targets: HashMap<&str, f64> = SPLITS
+        let (traits, totals) = split_traits(samples);
+        let mut filled: HashMap<&str, Vec<f64>> = active_splits
             .iter()
-            .map(|&s| (s, total * config.ratio_for(s)))
+            .map(|&s| (s, vec![0.0; totals.len()]))
             .collect();
         let group_count = groups.len();
         for (pos, (_, idxs)) in groups.into_iter().enumerate() {
             let size = idxs.len();
+            let mut added: BTreeMap<usize, f64> = BTreeMap::new();
+            for &id in idxs.iter().flat_map(|&idx| &traits[idx]) {
+                *added.entry(id).or_insert(0.0) += 1.0;
+            }
             // The last groups go to splits that would otherwise stay empty.
             let empty = active_splits.iter().filter(|s| split_counts[*s] == 0);
-            let must_fill = group_count - pos <= empty.count();
+            let must_fill = !later_batch && group_count - pos <= empty.count();
             let dest = {
                 *active_splits
                     .iter()
                     .filter(|s| !must_fill || split_counts[*s] == 0)
                     .min_by(|&&cand_a, &&cand_b| {
+                        // How much further from its shares the group would push the split.
                         let score = |cand: &str| -> f64 {
-                            active_splits
+                            added
                                 .iter()
-                                .map(|&name| {
-                                    let cnt =
-                                        split_counts[name] + if name == cand { size } else { 0 };
-                                    let diff = (cnt as f64) - targets[name];
-                                    (diff * diff) / targets[name].max(1.0)
+                                .map(|(&id, &more)| {
+                                    let target = totals[id] * config.ratio_for(cand);
+                                    let over = filled[cand][id] - target;
+                                    more * (2.0 * over + more) / target.max(1.0)
                                 })
                                 .sum()
                         };
@@ -377,6 +653,9 @@ fn split_groups(
                 assigned.insert(samples[idx].path.clone(), dest.to_string());
             }
             *split_counts.get_mut(dest).unwrap() += size;
+            for (id, more) in added {
+                filled.get_mut(dest).unwrap()[id] += more;
+            }
         }
     }
 
@@ -409,23 +688,20 @@ fn sample_negative_images(
     let kept = if neg_total <= target {
         samples
     } else {
-        let mut candidates: Vec<(String, String, String, usize)> = negatives_indices
+        let mut candidates: Vec<(bool, String, String, String, usize)> = negatives_indices
             .iter()
             .map(|&i| {
                 let s = &samples[i];
                 let key = sha256_bytes(format!("{}:negative:{}", config.seed, s.sha256).as_bytes());
-                (key, s.sha256.clone(), s.path.clone(), i)
+                // Empty images exported before stay in the dataset.
+                (!s.kept, key, s.sha256.clone(), s.path.clone(), i)
             })
             .collect();
-        candidates.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(&b.2))
-        });
+        candidates.sort();
 
         let mut selected = HashSet::new();
         let mut recent = RecentHashes::new(1, 4096);
-        for (_, _, _, idx) in candidates {
+        for (.., idx) in candidates {
             if selected.len() >= target {
                 break;
             }
@@ -561,7 +837,6 @@ fn analyze(path_value: &str, options: &DatasetOptions<'_>) -> EngineResult<Analy
     let mut redundant_box_count = 0usize;
     let mut pending_suggestion_count = 0usize;
     let mut pending_negative_candidate_count = 0usize;
-    let mut missing_source_metadata = 0usize;
 
     // Load persistent image digest/dimension/dHash cache from .ffproj and stat each unique folder once.
     #[derive(Clone)]
@@ -1060,15 +1335,9 @@ fn analyze(path_value: &str, options: &DatasetOptions<'_>) -> EngineResult<Analy
         }
 
         let sk = source_key(img_obj);
-        let group_key = match &sk {
-            Some(k) => k.clone(),
-            None => {
-                missing_source_metadata += 1;
-                format!("image:{ip_str}")
-            }
-        };
-        if config.split_mode != "source"
-            && sk.is_some()
+        let loose = is_loose(sk.as_deref());
+        let group_key = sk.clone().unwrap_or_default();
+        if sk.is_some()
             && let Some(ts) = frame_time(img_obj, &fps_by_path)
         {
             frame_times.insert(ip_str.clone(), ts);
@@ -1123,10 +1392,13 @@ fn analyze(path_value: &str, options: &DatasetOptions<'_>) -> EngineResult<Analy
             sha256: digest,
             dhash: cached_dhash,
             group_key,
+            loose,
             crop_rect: img_obj.get("crop_rect").cloned(),
             extraction_settings: img_obj.get("extraction_settings").cloned(),
             negative_candidate_provenance: neg_prov,
             split: "train".to_string(),
+            kept: false,
+            placed: false,
         });
     }
 
@@ -1155,9 +1427,25 @@ fn analyze(path_value: &str, options: &DatasetOptions<'_>) -> EngineResult<Analy
             "{pending_suggestion_count} box AI chưa duyệt không được xuất."
         ));
     }
-    if missing_source_metadata > 0 {
+    let exported = match &proj_file {
+        Some(project_path) if options.keep_splits => exported_splits(project_path)?,
+        _ => Vec::new(),
+    };
+    let kept_count = keep_exported_splits(&mut samples, &exported);
+    let later_batch = kept_count > 0;
+    if later_batch {
         warnings.push(format!(
-            "{missing_source_metadata} ảnh không rõ lấy từ video nào, nên Train và Val có thể có ảnh cùng một trận."
+            "{kept_count} ảnh đã xuất trước đây giữ nguyên tập cũ; tỷ lệ chỉ áp dụng cho {} ảnh mới.",
+            samples.len() - kept_count
+        ));
+    }
+    let loose = loose_images(&samples);
+    follow_kept_images(&mut samples, &loose, &frame_times);
+    group_loose_images(&mut samples, &loose);
+    if !loose.is_empty() {
+        warnings.push(format!(
+            "{} ảnh không lấy từ video: ảnh liền tên và ảnh gần giống nhau được để chung một tập.",
+            loose.len()
         ));
     }
     let dup_basename_groups = basename_groups.values().filter(|v| v.len() > 1).count();
@@ -1179,17 +1467,23 @@ fn analyze(path_value: &str, options: &DatasetOptions<'_>) -> EngineResult<Analy
 
     if config.split_mode == "auto" {
         // Whole videos keep a match out of both Train and Val, but need a video for each of them.
-        let videos: HashSet<&str> = samples.iter().map(|s| s.group_key.as_str()).collect();
-        let wanted = SPLITS.iter().filter(|s| config.ratio_for(s) > 0.0).count();
-        if videos.len() >= wanted {
+        let open: Vec<&Sample> = samples.iter().filter(|s| !s.placed).collect();
+        let videos: HashSet<&str> = open.iter().map(|s| s.group_key.as_str()).collect();
+        let ratios = SPLITS.iter().map(|s| config.ratio_for(s));
+        let active = ratios.filter(|&ratio| ratio > 0.0);
+        let wanted = if later_batch {
+            // Nothing forces a later batch into Val, so it needs enough pieces to follow the ratios.
+            (1.0 / active.fold(1.0, f64::min)).round() as usize
+        } else {
+            active.count()
+        };
+        if open.is_empty() || videos.len() >= wanted {
             config.split_mode = "source".to_owned();
         } else {
             config.split_mode = "segment".to_owned();
             // Short clips need shorter pieces, down to where neighbours start to look alike.
             let pieces = |seconds: f64| {
-                let keys = samples
-                    .iter()
-                    .map(|s| segment_key(s, &frame_times, seconds));
+                let keys = open.iter().map(|s| segment_key(s, &frame_times, seconds));
                 keys.collect::<HashSet<_>>().len()
             };
             while pieces(config.segment_seconds) < wanted
@@ -1200,13 +1494,14 @@ fn analyze(path_value: &str, options: &DatasetOptions<'_>) -> EngineResult<Analy
         }
     }
     if config.split_mode == "segment" {
-        for sample in &mut samples {
+        for sample in samples.iter_mut().filter(|s| !s.placed) {
             sample.group_key = segment_key(sample, &frame_times, config.segment_seconds);
         }
     }
-    let (assignments, split_warnings) = split_groups(&samples, &config);
+    let open: Vec<&Sample> = samples.iter().filter(|s| !s.placed).collect();
+    let (assignments, split_warnings) = split_groups(&open, &config, later_batch);
     warnings.extend(split_warnings);
-    for s in &mut samples {
+    for s in samples.iter_mut().filter(|s| !s.placed) {
         s.split = assignments
             .get(&s.path)
             .cloned()
@@ -1214,6 +1509,7 @@ fn analyze(path_value: &str, options: &DatasetOptions<'_>) -> EngineResult<Analy
     }
 
     let mut dhash_updates: Vec<(String, u64)> = Vec::new();
+    keep_lookalikes_together(&mut samples, &loose, &mut dhash_updates);
     let (samples, neg_warnings, neg_summary) =
         sample_negative_images(samples, &config, &mut dhash_updates)?;
     warnings.extend(neg_warnings);
@@ -1423,6 +1719,7 @@ fn analyze(path_value: &str, options: &DatasetOptions<'_>) -> EngineResult<Analy
             "test": split_group_keys["test"].len(),
         }),
     );
+    summary.insert("kept_split_count".into(), json!(kept_count));
     summary.insert("split_mode".into(), json!(config.split_mode));
     summary.insert("ratios".into(), config.ratios_json());
     summary.insert("seed".into(), json!(config.seed));
@@ -1722,6 +2019,7 @@ pub fn export_yolo_dataset(
                 "required_class_ids": analysis.config.required_class_ids,
                 "counts": analysis.summary["split_counts"],
                 "groups": analysis.summary["split_group_counts"],
+                "kept_from_earlier_exports": analysis.summary["kept_split_count"],
             },
             "summary": Value::Object(manifest_summary),
             "warnings": analysis.summary["warnings"],
@@ -1731,7 +2029,22 @@ pub fn export_yolo_dataset(
         manifest_text.push('\n');
         fs::write(temp_root.join("manifest.json"), manifest_text.as_bytes())?;
 
+        let mut conn = connect(&resolve_existing(path_value)?)?;
+        ensure_export_splits(&conn)?;
+        let tx = conn.transaction()?;
+        if !options.keep_splits {
+            tx.execute("DELETE FROM export_splits", [])?;
+        }
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO export_splits(path, sha256, split) VALUES(?1, ?2, ?3)",
+            )?;
+            for sample in &analysis.samples {
+                stmt.execute(params![sample.path, sample.sha256, sample.split])?;
+            }
+        }
         fs::rename(&temp_root, &final_root)?;
+        tx.commit()?;
         Ok(())
     })();
 
@@ -1748,4 +2061,25 @@ pub fn export_yolo_dataset(
         "split_counts": analysis.summary["split_counts"],
         "warnings": analysis.summary["warnings"],
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_with_few_images_gets_enough_blocks_to_be_split() {
+        let mut sizes = vec![(640, 640); 6000];
+        sizes.extend(vec![(1920, 1080); 204]);
+        sizes.extend(vec![(300, 200); 40]);
+        let blocks = loose_blocks(&sizes, usual_block(sizes.len()));
+        let count = |range: std::ops::Range<usize>| {
+            blocks[range].iter().copied().collect::<HashSet<_>>().len()
+        };
+        assert_eq!(count(0..6000), 60);
+        assert_eq!(count(6000..6204), 21);
+        // Too rare to share out: it stays with its neighbours.
+        assert_eq!(count(6204..6244), 1);
+        assert!(blocks.is_sorted());
+    }
 }

@@ -953,6 +953,9 @@ fn dataset_args(folder: &Folder, args: &Args) -> CliResult<Value> {
     if let Some(percent) = args.number("empty")? {
         config.negative_ratio = percent;
     }
+    if let Some(on) = args.on_off("keep") {
+        config.keep_splits = on;
+    }
     for name in args.list("classes") {
         config.required_class_ids.push(folder.class_id(&name)?);
     }

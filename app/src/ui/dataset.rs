@@ -35,6 +35,8 @@ pub struct DatasetConfig {
     pub segment_seconds: u32,
     pub negative_ratio: u32,
     pub required_class_ids: Vec<usize>,
+    /// Images exported before stay in the split they had.
+    pub keep_splits: bool,
 }
 
 impl Default for DatasetConfig {
@@ -48,6 +50,7 @@ impl Default for DatasetConfig {
             segment_seconds: 30,
             negative_ratio: 10,
             required_class_ids: Vec::new(),
+            keep_splits: true,
         }
     }
 }
@@ -78,6 +81,7 @@ impl DatasetConfig {
             "segment_seconds": self.segment_seconds as f64,
             "negative_ratio": (self.negative_ratio as f64) / 100.0,
             "required_class_ids": req_ids,
+            "keep_splits": self.keep_splits,
         })
     }
 }
@@ -195,7 +199,7 @@ impl DatasetWorkspaceState {
             .filter(|&id| id < class_count)
             .collect();
         format!(
-            "{project_path}|{project_revision}|{}|{}:{}:{}|{}|{}|{}|{:?}|{}",
+            "{project_path}|{project_revision}|{}|{}:{}:{}|{}|{}|{}|{:?}|{}|{}",
             self.config.split_mode,
             self.config.train,
             self.config.val,
@@ -204,6 +208,7 @@ impl DatasetWorkspaceState {
             self.config.segment_seconds,
             self.config.negative_ratio,
             req_ids,
+            self.config.keep_splits,
             self.refresh_nonce
         )
     }
@@ -589,6 +594,18 @@ pub fn show_dataset_tab(
                                         state.exported = None;
                                     }
                                 });
+                                if ui
+                                    .checkbox(
+                                        &mut state.config.keep_splits,
+                                        "Giữ tập của ảnh đã xuất",
+                                    )
+                                    .on_hover_text(
+                                        "Ảnh đã xuất ở lại Train, Val hoặc Test như lần trước, chỉ ảnh mới được chia. Tắt để chia lại tất cả.",
+                                    )
+                                    .changed()
+                                {
+                                    state.exported = None;
+                                }
                             });
                     });
             });

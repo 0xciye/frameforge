@@ -63,6 +63,18 @@ pub fn ensure_image_digest_cache(conn: &Connection) -> EngineResult<()> {
     Ok(())
 }
 
+/// Which split each exported image went to, so that later exports leave it there.
+pub fn ensure_export_splits(conn: &Connection) -> EngineResult<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS export_splits (
+            path TEXT PRIMARY KEY,
+            sha256 TEXT NOT NULL,
+            split TEXT NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
 pub fn record_inference_attempt(
     conn: &Connection,
     image_path: &str,

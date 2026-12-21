@@ -94,6 +94,25 @@ i3-12100F, RAM 15,9 GB, RX 6600, Windows 11, dự án `valorant` 4.215 ảnh:
 
 ## Nhật ký
 
+### 2026-12-21 — Ảnh đã xuất giữ nguyên tập
+
+- **Lý do:** thêm ảnh rồi xuất lại thì cả bộ bị chia lại, nên model train tiếp được chấm trên ảnh nó đã học.
+- **Sửa:** nhớ tập của từng ảnh đã xuất, chỉ chia ảnh mới (`keep_exported_splits`, `follow_kept_images`, `split_groups` với `later_batch`). Thêm `--keep on|off` và ô “Giữ tập của ảnh đã xuất”.
+- **Kiểm chứng:** `cargo xtask check` (app 55 test, engine 39), `build`, `smoke` pass. Thử ba vòng trên bản sao 20.000 ảnh VALORANT: 16.700 ảnh cũ không ảnh nào đổi tập, 3.000 ảnh mới liền nhau chia 2.400/296/304. Chia lại từ đầu như trước thì 68% ảnh Val/Test của vòng hai là ảnh Train của vòng một. Đã thay bản portable; chưa bấm thử ô mới trong cửa sổ app.
+
+### 2026-12-21 — Cỡ ít ảnh cũng chia đúng tỷ lệ
+
+- **Lỗi:** cụm luôn dài 100 ảnh, nên 204 ảnh 1920×1080 chỉ thành ba cụm và nằm trọn trong Train.
+- **Sửa:** `loose_blocks` rút ngắn cụm theo số ảnh của từng cỡ (khoảng 20 cụm mỗi cỡ, từ 100 ảnh trở lên).
+- **Kiểm chứng:** `cargo xtask check` (app 55 test, engine 38), `build`, `smoke` pass. Bộ VALORANT sau khi cắt 204 ảnh FHD thành 640×640 không còn cỡ nào ít ảnh, nên trường hợp này chỉ được kiểm bằng unit test; bốn cỡ và bốn lớp của bộ đó được 80–82% / 9–10% / 9–11%. Đã thay bản portable; chưa mở tab Dataset trong cửa sổ app.
+
+### 2026-12-21 — Chia tập cho ảnh không lấy từ video
+
+- **Lỗi:** mỗi ảnh chép vào thư mục được tính là một nguồn riêng, nên khung hình liền kề rơi vào cả Train lẫn Val. Trên bộ VALORANT 71.264 ảnh có box, 79,7% ảnh Val/Test có một ảnh Train chụp cách không quá 1 giây.
+- **Sửa:** ảnh không lấy từ video chia theo cụm tối đa 100 ảnh liền tên; ảnh giống nhau (dHash ≤2) dồn về một tập; chọn tập cho nhóm cân cả kích thước ảnh và lớp. Cùng bộ đó còn 1,9% (trong 5 giây: 90,5% còn 6,2%); mỗi lớp và mỗi cỡ từ 256 tới 640 được 80–83% / 9–10% / 9–11%. Cùng seed, bản này chia tập khác bản cũ.
+- **Giới hạn:** dựa vào tên ảnh theo thứ tự chụp; tên ngẫu nhiên chỉ còn dHash giữ. Cỡ có dưới 100 ảnh không được chia riêng.
+- **Kiểm chứng:** `cargo xtask check` (app 55 test, engine 37), `build`, `smoke` pass. `check` trên 94.191 ảnh mất 35 giây lần đầu (tính dHash), 8,6 giây các lần sau; xuất thử 71.264 ảnh qua CLI. Đã thay bản portable; chưa mở tab Dataset trong cửa sổ app.
+
 ### 2026-12-21 — Dọn mã lần hai
 
 - Không đổi cách app chạy. Engine chỉ còn mở những module app cần (`box_rules`, `media`, `project_store`, `sidecar`, `util`, `workspace`), nên trình biên dịch tự báo hàm không ai dùng. Gộp phần lặp: đọc cài đặt xuất dataset (`DatasetOptions`), đọc ảnh và nhãn từ cơ sở dữ liệu (`load_images`), kiểm tra tệp dữ liệu (`resolve_project`), câu lệnh thêm box (`INSERT_ANNOTATION`), hoàn tác/làm lại, duyệt gợi ý (`settle_suggestions`), tên phím tắt. Bỏ một nhánh không bao giờ chạy của nút Duyệt ảnh; màu lặp chuyển vào `theme.rs`.

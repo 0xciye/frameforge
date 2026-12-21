@@ -180,7 +180,7 @@ fn dataset_params() -> Vec<Param> {
             "by",
             Kind::Choice(&["auto", "source", "segment"]),
             "",
-            "Chia theo video, hoặc theo đoạn thời gian; auto chọn theo đoạn khi có ít video",
+            "Chia theo video, hoặc theo đoạn thời gian; auto chọn theo đoạn khi có ít video; ảnh không lấy từ video luôn chia theo cụm ảnh liền tên",
         ),
         param("segment", Kind::Integer, "30", "Số giây mỗi đoạn"),
         param(
@@ -194,6 +194,12 @@ fn dataset_params() -> Vec<Param> {
             Kind::Names,
             "body,head",
             "Chỉ lấy ảnh có đủ các lớp này",
+        ),
+        param(
+            "keep",
+            Kind::OnOff,
+            "",
+            "Ảnh đã xuất lần trước giữ nguyên tập train/val/test, chỉ chia ảnh mới (mặc định on); off chia lại tất cả",
         ),
     ]
 }
