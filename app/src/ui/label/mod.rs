@@ -17,7 +17,7 @@ use frameforge_engine::box_rules::{ObjectBox, redundant_boxes};
 
 use crate::icons;
 use crate::state::keymap::{KeyAction, KeyBinding, Keymap};
-use crate::state::project::{Annotation, ProjectImage, ProjectState};
+use crate::state::project::{Annotation, ProjectImage, ProjectState, format_vi_count};
 use crate::textures::ImageTextureCache;
 use crate::textures::ThumbnailTextureCache;
 use crate::theme::{self, BLUE_BORDER, BLUE_SOFT, DANGER_TEXT, LINE_SOFT, TEXT, TEXT_MUTED, WARN};
@@ -99,6 +99,44 @@ pub struct ViewCounts {
     pub classes: Vec<usize>,
 }
 
+/// A command that rewrites the labels of many images, and how many it has done.
+pub struct LabelTask {
+    verb: &'static str,
+    pub done: usize,
+    /// 0 until the first images are written.
+    pub total: usize,
+}
+
+impl LabelTask {
+    pub fn new(verb: &'static str) -> Self {
+        Self {
+            verb,
+            done: 0,
+            total: 0,
+        }
+    }
+
+    pub fn fraction(&self) -> f32 {
+        self.done as f32 / self.total.max(1) as f32
+    }
+
+    pub fn percent(&self) -> usize {
+        self.done * 100 / self.total.max(1)
+    }
+
+    pub fn text(&self) -> String {
+        if self.total == 0 {
+            return format!("{}...", self.verb);
+        }
+        format!(
+            "{} {}/{}",
+            self.verb,
+            format_vi_count(self.done),
+            format_vi_count(self.total)
+        )
+    }
+}
+
 pub struct LabelWorkspaceState {
     pub list_width: f32,
     pub active_path: String,
@@ -142,6 +180,8 @@ pub struct LabelWorkspaceState {
     pub reviewing_candidate_id: Option<String>,
 
     pub bulk_reviewing: bool,
+    /// Reviewing many images or deleting a class, while it runs.
+    pub label_task: Option<LabelTask>,
     pub bulk_review_message: Option<String>,
 
     // O(1) derived caches rebuilt only on revision / filter / search change
@@ -203,6 +243,7 @@ impl Default for LabelWorkspaceState {
             inference_error: None,
             reviewing_candidate_id: None,
             bulk_reviewing: false,
+            label_task: None,
             bulk_review_message: None,
             cached_revision: u64::MAX,
             cached_image_set: u64::MAX,
@@ -733,11 +774,19 @@ pub fn show_label_tab(
             &state.cached_visible_indices,
             &mut state.query,
             state.inference_busy,
-            state.bulk_reviewing,
+            state.label_task.as_ref().filter(|_| state.bulk_reviewing),
             state.bulk_review_message.as_deref(),
             has_saved_project && !project.images.is_empty(),
         ) {
             list_action = Some(action);
+        }
+        if let Some(task) = &state.label_task {
+            let bar = egui::Rect::from_min_max(
+                egui::pos2(header_rect.left(), header_rect.bottom() - 4.0),
+                header_rect.right_bottom(),
+            );
+            let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar));
+            crate::ui::widgets::progress_bar(&mut bar_ui, task.fraction());
         }
         let painter = ui.painter();
         for y in [header_rect.bottom(), strip_rect.top()] {

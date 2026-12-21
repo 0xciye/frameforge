@@ -192,6 +192,15 @@ fn absolute(path: &str) -> CliResult<String> {
     }
 }
 
+/// Passes engine progress on to whoever ran the command.
+fn reporter(args: &Args) -> impl FnMut(Value) {
+    |event| {
+        if let Some(progress) = &args.hooks.progress {
+            progress(event);
+        }
+    }
+}
+
 fn engine(command: &str, mut arguments: Value, args: &Args) -> CliResult<Value> {
     let stoppable = matches!(
         command,
@@ -201,11 +210,7 @@ fn engine(command: &str, mut arguments: Value, args: &Args) -> CliResult<Value> 
         arguments["cancel_file"] = json!(stop);
     }
     let request = json!({ "id": "cli", "command": command, "arguments": arguments });
-    let mut report = |event: Value| {
-        if let Some(progress) = &args.hooks.progress {
-            progress(event);
-        }
-    };
+    let mut report = reporter(args);
     let response = frameforge_engine::handle_request(request, Some(&mut report));
     Ok(parse_engine_response(response)?)
 }
@@ -748,7 +753,8 @@ fn classes(folder: &Folder, args: &Args) -> CliResult<Value> {
 fn delete_class(folder: &Folder, args: &Args) -> CliResult<Value> {
     let class_id = folder.class_id(&args.words[1])?;
     let request = json!({ "path": folder.database, "class_id": class_id });
-    let result = parse_engine_response(handle_delete_project_class(&request));
+    let mut report = reporter(args);
+    let result = parse_engine_response(handle_delete_project_class(&request, Some(&mut report)));
     announce_database_change(Path::new(&folder.database));
     Ok(result?)
 }

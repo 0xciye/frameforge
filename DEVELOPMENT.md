@@ -94,6 +94,25 @@ i3-12100F, RAM 15,9 GB, RX 6600, Windows 11, dự án `valorant` 4.215 ảnh:
 
 ## Nhật ký
 
+### 2026-12-21 — Mỗi ảnh một tệp nhãn
+
+- **Lỗi:** `a.png` và `a.bmp` dùng chung `a.json`, nên ảnh lưu sau ghi đè box của ảnh lưu trước trong JSON, và thư mục không mở lại được (`UNIQUE constraint failed: annotations.annotation_id`). Chép ảnh kèm JSON sang tên khác cũng gây lỗi này. Xóa một ảnh thì JSON dùng chung vào Thùng rác theo.
+- **Sửa:** `LabelFiles::find` chọn tệp nhãn: `a.json` thuộc ảnh nó ghi tên, ảnh còn lại dùng `a.bmp.frameforge.json`. Box có ID đã thuộc ảnh khác được cấp ID mới. Thư mục đã bị lỗi mở lại được, box lấy từ cơ sở dữ liệu.
+- **Kiểm chứng:** fmt, clippy, test (app 55, engine 44), `build`, `smoke` pass; ba test mới trượt trên mã cũ. Mở bản sao 94.191 ảnh mất 4–5 giây như trước. Chưa thử xóa ảnh trùng tên thật vào Thùng rác, đã thay bản portable đang dùng.
+
+### 2026-12-21 — Ghi nhãn hàng loạt nhanh hơn, có tiến độ
+
+- **Lý do:** duyệt 94.191 ảnh mất khoảng 4 phút và app không cho biết đã tới đâu.
+- **Nguyên nhân:** 96% thời gian là flush từng tệp JSON; tệp nhãn của ảnh trống (khoảng 300 byte) còn chậm gấp 6 lần vì NTFS cất trong MFT.
+- **Sửa:** ghi theo lô 512 tệp, mỗi lô một lần flush ổ trước khi thay tệp cũ; tệp nhỏ có cụm đĩa riêng. Duyệt hàng loạt và xóa lớp hiện số ảnh đã ghi trên tổng số.
+- **Kiểm chứng:** fmt, clippy, test (app 55, engine 41), `build`, `smoke` pass. Bản sao tệp nhãn VALORANT, 94.191 ảnh: duyệt từ 210 giây còn 50 giây. Chụp cửa sổ app lúc đang duyệt và xóa lớp trên 12.000 ảnh (lệnh do mã thử tự gọi, chưa bấm tay). Đã thay bản portable đang dùng.
+
+### 2026-12-21 — Xóa lớp nhanh và sạch
+
+- **Lỗi:** xóa một lớp không có box vẫn ghi lại cả 71.264 tệp JSON (khoảng 2,5 phút), vì digest của mỗi ảnh gồm cả danh sách lớp. Xóa lớp có box thì box còn trong JSON như nhãn lạ, thêm lại lớp cùng tên là box cũ hiện lại.
+- **Sửa:** `db_digest` tính theo tên lớp của từng box. `delete_project_class` tự ghi JSON của những ảnh mất box và bỏ shape của lớp đó (`write_without_class`); tệp không ghi được thì app báo lỗi (`json_errors`).
+- **Kiểm chứng:** fmt, clippy, test (app 55, engine 40), `build`, `smoke` pass. Bản sao tệp nhãn VALORANT: 15.000 JSON của công cụ khác, xóa lớp trống từ 15.000 tệp bị ghi lại còn 0 tệp; trên 94.191 ảnh, xóa hai lớp có 2.429 và 10.723 box mất 10,1 và 12,6 giây, không còn nhãn cũ trong JSON. Duyệt cả 94.191 ảnh trên bản sao mất 215 giây. Chưa bấm thử trong cửa sổ app, đã thay bản portable đang dùng.
+
 ### 2026-12-21 — Ảnh đã xuất giữ nguyên tập
 
 - **Lý do:** thêm ảnh rồi xuất lại thì cả bộ bị chia lại, nên model train tiếp được chấm trên ảnh nó đã học.

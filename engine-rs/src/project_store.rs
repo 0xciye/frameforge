@@ -5,11 +5,13 @@ use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use crate::ProgressFn;
 use crate::error::{EngineError, EngineResult};
 use crate::project_schema::{
     INSERT_ANNOTATION, SCHEMA_VERSION, SETTINGS_VERSION, connect, connect_readonly, initialize,
     is_frameforge_project, migrate, resolve_project, unreadable_project, validate_class_names,
 };
+use crate::sidecar;
 use crate::util::{has_ext, resolve_existing, resolve_path, utc_now_iso};
 
 fn save_inner(conn: &mut Connection, project: &Map<String, Value>) -> EngineResult<Value> {
@@ -821,7 +823,11 @@ pub fn set_project_classes(path_value: &str, class_names: &Value) -> EngineResul
     }))
 }
 
-pub fn delete_project_class(path_value: &str, class_id: usize) -> EngineResult<Value> {
+pub fn delete_project_class(
+    path_value: &str,
+    class_id: usize,
+    progress: Option<ProgressFn<'_>>,
+) -> EngineResult<Value> {
     let path = resolve_project(path_value)?;
     let mut conn = connect(&path)?;
     migrate(&conn)?;
@@ -840,7 +846,7 @@ pub fn delete_project_class(path_value: &str, class_id: usize) -> EngineResult<V
     let removed_name = previous[class_id].clone();
     let cid = class_id as i64;
 
-    let deleted_images: Vec<String> = {
+    let affected_images: Vec<String> = {
         let mut stmt =
             tx.prepare("SELECT DISTINCT image_path FROM annotations WHERE class_id = ?1")?;
         stmt.query_map(params![cid], |r| r.get(0))?
@@ -853,7 +859,7 @@ pub fn delete_project_class(path_value: &str, class_id: usize) -> EngineResult<V
     )?;
 
     // Images that lost their last box must return to ready instead of becoming silent negatives.
-    for img_path in &deleted_images {
+    for img_path in &affected_images {
         tx.execute(
             "UPDATE images SET status = 'ready'
              WHERE path = ?1
@@ -883,9 +889,17 @@ pub fn delete_project_class(path_value: &str, class_id: usize) -> EngineResult<V
     )?;
     tx.commit()?;
 
+    // The boxes are gone from the database by now, so a JSON that fails is reported, not an error.
+    let json_errors =
+        match sidecar::write_without_class(&mut conn, &affected_images, &removed_name, progress) {
+            Ok(written) => written["errors"].clone(),
+            Err(err) => json!([{ "message": format!("Không lưu được tệp nhãn: {err}") }]),
+        };
+
     Ok(json!({
         "class_names": remaining,
         "deleted_class": removed_name,
         "deleted_boxes": deleted_boxes,
+        "json_errors": json_errors,
     }))
 }

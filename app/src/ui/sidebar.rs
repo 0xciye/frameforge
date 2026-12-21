@@ -15,7 +15,9 @@ use crate::ui::extract::{ExtractCommand, ExtractWorkspaceState, show_media_list}
 use crate::ui::label::LabelWorkspaceState;
 use crate::ui::label::filters::{BoxCount, ImageFilter, ImageQuery};
 use crate::ui::label::geometry::{class_color, class_name_for};
-use crate::ui::widgets::{apply_cursor, icon_button, nav_item, panel_frame, side_caption};
+use crate::ui::widgets::{
+    apply_cursor, icon_button, nav_item, panel_frame, progress_bar, side_caption,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
@@ -372,6 +374,18 @@ fn footer(
                 ui.painter().circle_filled(r.center(), 3.5, dot);
                 ui.label(egui::RichText::new(gpu_text).size(12.0).color(TEXT_MUTED));
             });
+            if let Some(task) = &label.label_task {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(task.text())
+                            .size(12.0)
+                            .color(TEXT_SECONDARY),
+                    )
+                    .truncate(),
+                );
+                progress_bar(ui, task.fraction());
+                return;
+            }
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(info.status_text)

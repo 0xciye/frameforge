@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::error::{EngineError, EngineResult};
 use crate::project_schema::{connect, migrate, resolve_project};
-use crate::sidecar::{ensure_state, json_path_for};
+use crate::sidecar::{LabelFiles, ensure_state};
 
 pub const MAX_DELETE: usize = 10_000;
 
@@ -120,9 +120,10 @@ pub fn delete_images(project_value: &str, image_paths_val: &Value) -> EngineResu
     }
 
     let mut files = Vec::with_capacity(image_paths.len() * 2);
+    let mut label_files = LabelFiles::new(image_paths.len());
     for p in &image_paths {
         files.push(Path::new(p).to_path_buf());
-        files.push(json_path_for(p));
+        files.push(label_files.find(p).0);
     }
     move_to_trash(&files)?;
 

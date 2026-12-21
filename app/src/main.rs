@@ -47,7 +47,7 @@ use crate::ui::keymap_modal::{KeymapModalState, show_keymap_modal};
 use crate::ui::label::canvas::SaveStatus;
 use crate::ui::label::filters::ImageQuery;
 use crate::ui::label::model_panel::{InferenceProgressState, RegisteredModel};
-use crate::ui::label::{LabelCommand, LabelWorkspaceState, show_label_tab};
+use crate::ui::label::{LabelCommand, LabelTask, LabelWorkspaceState, show_label_tab};
 use crate::ui::sidebar::{ActiveTab, SidebarAction, SidebarInfo, show_sidebar};
 use crate::ui::widgets::{confirm_modal, error_banner};
 use crate::watcher::{FolderChange, FolderWatcher};
@@ -1397,7 +1397,16 @@ impl FrameForgeApp {
         for event in self.backend.poll_events() {
             match event {
                 BackendEvent::Progress { job_id, payload } => {
-                    if self.active_extract_job == Some(job_id) {
+                    let count = |key: &str| payload[key].as_u64().unwrap_or(0) as usize;
+                    if matches!(
+                        self.pending_jobs.get(&job_id),
+                        Some(PendingJob::BulkReviewImages | PendingJob::DeleteClass)
+                    ) {
+                        if let Some(task) = &mut self.label.label_task {
+                            task.done = count("completed_images");
+                            task.total = count("total_images");
+                        }
+                    } else if self.active_extract_job == Some(job_id) {
                         if let Ok(prog) = serde_json::from_value::<ExtractionProgress>(payload) {
                             self.extract.progress = Some(prog);
                         }
@@ -1829,6 +1838,7 @@ impl FrameForgeApp {
             }
             PendingJob::DeleteClass => {
                 self.label.applying_classes = false;
+                self.label.label_task = None;
                 match result {
                     Ok(data) => {
                         let deleted_name = data
@@ -1851,6 +1861,16 @@ impl FrameForgeApp {
                         } else {
                             format!("Đã xóa lớp {deleted_name}")
                         };
+                        let failed = data
+                            .get("json_errors")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        if failed > 0 {
+                            self.error_message = Some(format!(
+                                "Box của lớp {deleted_name} còn trong {} tệp nhãn vì không ghi được. Hãy đóng ứng dụng đang mở các tệp đó rồi xóa box trong tệp.",
+                                format_vi_count(failed)
+                            ));
+                        }
                         self.reload_workspace();
                     }
                     Err(err) => {
@@ -1872,6 +1892,7 @@ impl FrameForgeApp {
             },
             PendingJob::BulkReviewImages => {
                 self.label.bulk_reviewing = false;
+                self.label.label_task = None;
                 match result {
                     Ok(data) => {
                         self.label.bulk_review_message = Some(bulk_review_summary(&data));
@@ -2356,6 +2377,7 @@ impl FrameForgeApp {
                     Some(true) => {
                         if let Some(proj_path) = self.project_path().map(str::to_owned) {
                             self.label.bulk_reviewing = true;
+                            self.label.label_task = Some(LabelTask::new("Đang duyệt"));
                             self.label.bulk_review_message = None;
                             let id = self.backend.run_write(
                                 "review_images",
@@ -2540,6 +2562,7 @@ impl FrameForgeApp {
                     Some(true) => {
                         if let Some(proj_path) = self.project_path().map(str::to_owned) {
                             self.label.applying_classes = true;
+                            self.label.label_task = Some(LabelTask::new("Đang xóa lớp"));
                             let id = self.backend.run_write(
                                 "delete_project_class",
                                 json!({

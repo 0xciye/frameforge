@@ -9,6 +9,7 @@ use crate::icons;
 use crate::state::project::{ProjectImage, format_vi_count};
 use crate::textures::ThumbnailTextureCache;
 use crate::theme::{self, BLUE, LINE, OK, PANEL_INSET, TEXT, TEXT_DISABLED, TEXT_MUTED, WARN};
+use crate::ui::label::LabelTask;
 use crate::ui::label::filters::{BoxCount, ImageQuery, SortOrder, parse_image_jump_index};
 use crate::ui::label::geometry::class_color;
 use crate::ui::widgets::{ButtonTone, dropdown, icon_button, styled_button};
@@ -41,7 +42,7 @@ pub fn show_list_header(
     visible: &[usize],
     query: &mut ImageQuery,
     inference_busy: bool,
-    bulk_reviewing: bool,
+    review_task: Option<&LabelTask>,
     bulk_review_message: Option<&str>,
     can_bulk_review: bool,
 ) -> Option<ImageListAction> {
@@ -65,8 +66,8 @@ pub fn show_list_header(
             return;
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let label = if bulk_reviewing {
-                "Đang duyệt...".to_owned()
+            let label = if let Some(task) = review_task {
+                format!("Đang duyệt {}%", task.percent())
             } else {
                 format!("Duyệt {} ảnh", format_vi_count(visible.len()))
             };
@@ -75,7 +76,7 @@ pub fn show_list_header(
                 Some(icons::CHECK_CHECK),
                 &label,
                 ButtonTone::Secondary,
-                !bulk_reviewing && !inference_busy && !visible.is_empty(),
+                review_task.is_none() && !inference_busy && !visible.is_empty(),
                 false,
             )
             .clicked()

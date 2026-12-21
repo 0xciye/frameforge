@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::error::{EngineError, EngineResult};
 use crate::media::is_image_ext;
 use crate::project_schema::{connect, is_frameforge_project, migrate, unreadable_project};
-use crate::sidecar::{self, JsonStats, json_path_for};
+use crate::sidecar::{self, LabelFiles};
 use crate::util::{has_ext, norm_case, resolve_existing, utc_now_iso};
 
 pub const MAX_IMAGES: usize = 100_000;
@@ -205,14 +205,10 @@ pub fn import_images(
         .cloned()
         .collect();
 
-    let mut json_stats = JsonStats::default();
+    let mut label_files = LabelFiles::new(new_images.len());
     let foreign_json = new_images
         .iter()
-        .filter(|p| {
-            json_stats
-                .get(&json_path_for(&p.to_string_lossy()))
-                .is_some()
-        })
+        .filter(|p| label_files.find(&p.to_string_lossy()).1.is_some())
         .count();
 
     if dry_run {

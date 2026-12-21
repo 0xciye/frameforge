@@ -133,10 +133,17 @@ fn opt_bool(args: &Map<String, Value>, key: &str, default: bool) -> EngineResult
     }
 }
 
+fn reborrow<'a>(progress: &'a mut Option<ProgressFn<'_>>) -> Option<ProgressFn<'a>> {
+    match progress {
+        Some(report) => Some(&mut **report),
+        None => None,
+    }
+}
+
 fn dispatch(
     cmd: &str,
     args: &Map<String, Value>,
-    progress: Option<ProgressFn<'_>>,
+    mut progress: Option<ProgressFn<'_>>,
 ) -> EngineResult<Value> {
     if READS_SIDECARS.contains(&cmd) {
         let path = req_str(args, "path")?;
@@ -162,7 +169,14 @@ fn dispatch(
                 .get("other_sources")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
-            media::extract_frames(&paths, &others, output_dir, &options, cancel_file, progress)
+            media::extract_frames(
+                &paths,
+                &others,
+                output_dir,
+                &options,
+                cancel_file,
+                reborrow(&mut progress),
+            )
         }
         "open_workspace" => workspace::open_workspace(req_str(args, "path")?),
         "sync_workspace" => {
@@ -281,7 +295,7 @@ fn dispatch(
                 args.get("iou_threshold"),
                 args.get("class_ids"),
                 args.get("cancel_file"),
-                progress,
+                reborrow(&mut progress),
             )
         }
         "auto_label_project" => {
@@ -294,10 +308,10 @@ fn dispatch(
                 args.get("confidence_threshold"),
                 args.get("iou_threshold"),
                 args.get("cancel_file"),
-                progress,
+                reborrow(&mut progress),
                 replace,
             );
-            let _ = sidecar::write_project(path, None);
+            let _ = sidecar::write_project(path, None, None);
             res
         }
         "validate_dataset" => {
@@ -320,13 +334,13 @@ fn dispatch(
             .and_then(Value::as_str)
             .or_else(|| args.get("image_path").and_then(Value::as_str))
             .map(|s| vec![s.to_string()]);
-        Some(sidecar::write_project(path, target_img.as_deref())?)
+        Some(sidecar::write_project(path, target_img.as_deref(), None)?)
     } else if WRITES_ALL_SIDECARS.contains(&cmd)
         || (cmd == "set_project_classes"
             && result.get("preserved_class_ids").and_then(Value::as_bool) == Some(false))
     {
         let path = req_str(args, "path")?;
-        Some(sidecar::write_project(path, None)?)
+        Some(sidecar::write_project(path, None, progress)?)
     } else {
         None
     };

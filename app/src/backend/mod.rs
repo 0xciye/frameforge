@@ -207,7 +207,7 @@ fn run_in_process_loop(
         };
 
         let raw = if command == "delete_project_class" {
-            handle_delete_project_class(&arguments)
+            handle_delete_project_class(&arguments, Some(&mut on_progress))
         } else {
             let request = json!({
                 "id": format!("job-{}", job_id.0),
@@ -246,7 +246,10 @@ fn finish(
     repaint();
 }
 
-pub fn handle_delete_project_class(args: &Value) -> Value {
+pub fn handle_delete_project_class(
+    args: &Value,
+    progress: Option<frameforge_engine::ProgressFn<'_>>,
+) -> Value {
     let Some(path) = args.get("path").and_then(Value::as_str) else {
         return json!({ "ok": false, "error": { "message": "Chưa mở thư mục." } });
     };
@@ -256,11 +259,9 @@ pub fn handle_delete_project_class(args: &Value) -> Value {
     if let Err(err) = frameforge_engine::sidecar::sync_project(path, None, &[]) {
         return json!({ "ok": false, "error": { "message": err.to_string() } });
     }
-    match frameforge_engine::project_store::delete_project_class(path, class_id as usize) {
-        Ok(data) => {
-            let _ = frameforge_engine::sidecar::write_project(path, None);
-            json!({ "ok": true, "data": data })
-        }
+    match frameforge_engine::project_store::delete_project_class(path, class_id as usize, progress)
+    {
+        Ok(data) => json!({ "ok": true, "data": data }),
         Err(err) => json!({ "ok": false, "error": { "message": err.to_string() } }),
     }
 }
@@ -381,9 +382,16 @@ mod tests {
             "delete_project_class",
             json!({ "path": proj_str, "class_id": 0 }),
         );
-        let events = wait_for_n(&backend, 2, Duration::from_secs(5));
-        assert_eq!(events.len(), 2);
+        let events = wait_for_n(&backend, 3, Duration::from_secs(5));
+        assert_eq!(events.len(), 3);
         match &events[1] {
+            BackendEvent::Progress { payload, .. } => {
+                assert_eq!(payload["completed_images"], json!(1));
+                assert_eq!(payload["total_images"], json!(1));
+            }
+            other => panic!("Expected progress of the class deletion, got {other:?}"),
+        }
+        match &events[2] {
             BackendEvent::Finished {
                 result: Ok(data), ..
             } => {

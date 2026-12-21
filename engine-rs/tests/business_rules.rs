@@ -1192,3 +1192,321 @@ fn fingerprint_of(bytes: &[u8]) -> u8 {
     let hex = frameforge_engine::util::sha256_bytes(bytes);
     u8::from_str_radix(&hex[..2], 16).unwrap()
 }
+
+#[test]
+fn deleting_a_class_clears_its_shapes_and_leaves_other_json_files_alone() {
+    let dir = TempDir::new().unwrap();
+    let proj = dir.path().join("classes.ffproj");
+    let proj = proj.to_string_lossy().into_owned();
+    assert_eq!(
+        req("create_project", json!({ "path": proj, "name": "Lớp" }))["ok"],
+        true
+    );
+    // "unused" sits before "tm", so deleting it also shifts the class IDs of existing boxes.
+    let classes = json!(["head", "unused", "tm"]);
+    assert_eq!(
+        req(
+            "set_project_classes",
+            json!({ "path": proj, "class_names": classes })
+        )["ok"],
+        true
+    );
+
+    // JSON made by another tool, in its own layout.
+    let shape = |label: &str, x: f64| {
+        json!({
+            "label": label,
+            "points": [[x, 16.0], [x + 30.0, 80.0]],
+            "shape_type": "rectangle",
+            "flags": {}
+        })
+    };
+    let write_image = |name: &str, seed: u32, shapes: Value| {
+        let image = dir.path().join(format!("{name}.png"));
+        write_distinct_png(&image, 128, 128, seed);
+        let json_path = dir.path().join(format!("{name}.json"));
+        let doc = json!({ "imageWidth": 128, "imageHeight": 128, "shapes": shapes });
+        fs::write(&json_path, doc.to_string()).unwrap();
+        (canon_str(&image), json_path)
+    };
+    let (plain, plain_json) = write_image("plain", 1, json!([shape("head", 5.0)]));
+    let (mixed, mixed_json) = write_image(
+        "mixed",
+        2,
+        json!([shape("head", 5.0), shape("tm", 60.0), shape("other", 90.0)]),
+    );
+    let imported = req(
+        "import_images",
+        json!({ "path": proj, "paths": [plain, mixed], "mark_reviewed": true, "dry_run": false }),
+    );
+    assert_eq!(imported["ok"], true, "{imported}");
+    let plain_before = fs::read(&plain_json).unwrap();
+    let mixed_before = fs::read(&mixed_json).unwrap();
+
+    let delete = |class_id: usize| {
+        frameforge_engine::project_store::delete_project_class(&proj, class_id, None).unwrap()
+    };
+    assert_eq!(delete(1)["deleted_boxes"], 0);
+    // A later write of every image must not rewrite them for the changed class list either.
+    frameforge_engine::sidecar::write_project(&proj, None, None).unwrap();
+    assert_eq!(fs::read(&plain_json).unwrap(), plain_before);
+    assert_eq!(fs::read(&mixed_json).unwrap(), mixed_before);
+
+    let deleted = delete(1);
+    assert_eq!(deleted["deleted_class"], "tm");
+    assert_eq!(deleted["deleted_boxes"], 1);
+    assert_eq!(deleted["json_errors"], json!([]));
+    assert_eq!(fs::read(&plain_json).unwrap(), plain_before);
+    let doc: Value = serde_json::from_slice(&fs::read(&mixed_json).unwrap()).unwrap();
+    let labels: Vec<&str> = doc["shapes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    assert!(labels.contains(&"head") && labels.contains(&"other"));
+
+    // Adding the class again must not bring its old boxes back.
+    let added = req(
+        "set_project_classes",
+        json!({ "path": proj, "class_names": ["head", "tm"] }),
+    );
+    assert_eq!(added["ok"], true, "{added}");
+    let loaded = req("load_project", json!({ "path": proj }));
+    for image in loaded["data"]["images"].as_array().unwrap() {
+        assert_eq!(image["annotations"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn writing_many_label_files_keeps_the_old_one_when_it_cannot_be_replaced() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+
+    let dir = TempDir::new().unwrap();
+    let proj = dir.path().join("many.ffproj");
+    let proj = proj.to_string_lossy().into_owned();
+    req("create_project", json!({ "path": proj, "name": "Nhiều" }));
+    req(
+        "set_project_classes",
+        json!({ "path": proj, "class_names": ["head"] }),
+    );
+    let images: Vec<Value> = (0..6)
+        .map(|i| {
+            let image = dir.path().join(format!("img{i}.png"));
+            write_distinct_png(&image, 128, 128, i);
+            make_box_image(&canon_str(&image), "s", i64::from(i), 10.0, 50.0)
+        })
+        .collect();
+
+    let mut project = req("load_project", json!({ "path": proj }))["data"].clone();
+    project["images"] = json!(images);
+    let save = |project: &Value| req("save_project", json!({ "path": proj, "project": project }));
+    let saved = save(&project);
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert!(saved["data"].get("json_errors").is_none(), "{saved}");
+    let json_of = |i: usize| fs::read(dir.path().join(format!("img{i}.json"))).unwrap();
+    let before: Vec<Vec<u8>> = (0..6).map(json_of).collect();
+
+    // Another program reads img3.json and does not let anyone replace it.
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(dir.path().join("img3.json"))
+        .unwrap();
+    for image in project["images"].as_array_mut().unwrap() {
+        image["annotations"][0]["x_max"] = json!(60.0);
+    }
+    let saved = save(&project);
+    assert_eq!(saved["ok"], true, "{saved}");
+    let errors = saved["data"]["json_errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0]["path"].as_str().unwrap().ends_with("img3.json"));
+    for (i, old) in before.iter().enumerate() {
+        assert_eq!(json_of(i) == *old, i == 3, "img{i}.json");
+        serde_json::from_slice::<Value>(&json_of(i)).unwrap();
+    }
+    let leftovers = fs::read_dir(dir.path())
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().ends_with(".tmp")
+        })
+        .count();
+    assert_eq!(leftovers, 0);
+
+    // Reviewing them all reports how far it is, up to the last image.
+    let mut seen: Vec<(u64, u64)> = Vec::new();
+    let paths: Vec<Value> = images.iter().map(|image| image["path"].clone()).collect();
+    let mut report = |event: Value| {
+        let count = |key: &str| event[key].as_u64().unwrap();
+        seen.push((count("completed_images"), count("total_images")));
+    };
+    let reviewed = handle_request(
+        json!({ "id": "r", "command": "review_images", "arguments": { "path": proj, "image_paths": paths } }),
+        Some(&mut report),
+    );
+    assert_eq!(reviewed["ok"], true, "{reviewed}");
+    assert_eq!(seen.last(), Some(&(6, 6)));
+
+    // The next save, once the file is free, catches up.
+    drop(lock);
+    let saved = save(&project);
+    assert!(saved["data"].get("json_errors").is_none(), "{saved}");
+    assert_ne!(json_of(3), before[3]);
+}
+
+/// Boxes of each image by file name, as (x_min, x_max), after opening the folder again.
+fn boxes_after_reopening(proj: &str) -> std::collections::BTreeMap<String, Vec<(i64, i64)>> {
+    let loaded = req("load_project", json!({ "path": proj }));
+    assert_eq!(loaded["ok"], true, "{loaded}");
+    let images = loaded["data"]["images"].as_array().unwrap();
+    images
+        .iter()
+        .map(|image| {
+            let path = Path::new(image["path"].as_str().unwrap());
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let boxes = image["annotations"].as_array().unwrap();
+            let edge = |b: &Value, key: &str| b[key].as_f64().unwrap().round() as i64;
+            let boxes = boxes.iter().map(|b| (edge(b, "x_min"), edge(b, "x_max")));
+            (name, boxes.collect())
+        })
+        .collect()
+}
+
+fn folder_with_head_class(dir: &TempDir) -> String {
+    let opened = req("open_workspace", json!({ "path": canon_str(dir.path()) }));
+    assert_eq!(opened["ok"], true, "{opened}");
+    let proj = opened["data"]["project_path"].as_str().unwrap().to_owned();
+    let classes = json!({ "path": proj, "class_names": ["head"] });
+    assert_eq!(req("set_project_classes", classes)["ok"], true);
+    proj
+}
+
+fn save_box(proj: &str, image: &str, x_max: f64) {
+    let saved = req(
+        "save_annotations",
+        json!({
+            "path": proj,
+            "image_path": image,
+            "image_fingerprint": fingerprint(image),
+            "status": "reviewed",
+            "annotations": [{
+                "class_id": 0, "x_min": 10.0, "y_min": 16.0, "x_max": x_max, "y_max": 80.0,
+                "source": "manual", "review_status": "reviewed"
+            }]
+        }),
+    );
+    assert_eq!(saved["ok"], true, "{saved}");
+}
+
+#[test]
+fn images_that_differ_only_by_extension_keep_their_own_boxes() {
+    // Above 64 images the folder is listed once instead of looking at each JSON.
+    for extra in [0, 70] {
+        let dir = TempDir::new().unwrap();
+        let png = dir.path().join("a.png");
+        write_distinct_png(&png, 128, 128, 1);
+        for i in 0..extra {
+            fs::copy(&png, dir.path().join(format!("other{i}.png"))).unwrap();
+        }
+        let proj = folder_with_head_class(&dir);
+        let sync = || {
+            let synced = req("sync_workspace", json!({ "path": proj, "labels": true }));
+            assert_eq!(synced["ok"], true, "{synced}");
+        };
+        sync();
+        let png = canon_str(&png);
+        save_box(&proj, &png, 50.0);
+        let first_json = fs::read(dir.path().join("a.json")).unwrap();
+
+        // A second image of that name arrives later; "a.bmp" even sorts before "a.png".
+        let bmp = dir.path().join("a.bmp");
+        image::open(&png).unwrap().save(&bmp).unwrap();
+        let bmp = canon_str(&bmp);
+        sync();
+        assert_eq!(boxes_after_reopening(&proj)["a.bmp"], []);
+        save_box(&proj, &bmp, 60.0);
+        assert_eq!(fs::read(dir.path().join("a.json")).unwrap(), first_json);
+        assert!(dir.path().join("a.bmp.frameforge.json").is_file());
+
+        let mut project = req("load_project", json!({ "path": proj }))["data"].clone();
+        for image in project["images"].as_array_mut().unwrap() {
+            image["status"] = json!("ready");
+        }
+        let saved = req("save_project", json!({ "path": proj, "project": project }));
+        assert_eq!(saved["ok"], true, "{saved}");
+        sync();
+        let boxes = boxes_after_reopening(&proj);
+        assert_eq!(boxes["a.png"], [(10, 50)]);
+        assert_eq!(boxes["a.bmp"], [(10, 60)]);
+
+        // Everything is still there when the database is lost and only the JSON files are left.
+        fs::remove_dir_all(dir.path().join(".frameforge")).unwrap();
+        let proj = folder_with_head_class(&dir);
+        let synced = req("sync_workspace", json!({ "path": proj, "labels": true }));
+        assert_eq!(synced["ok"], true, "{synced}");
+        let boxes = boxes_after_reopening(&proj);
+        assert_eq!(boxes["a.png"], [(10, 50)]);
+        assert_eq!(boxes["a.bmp"], [(10, 60)]);
+    }
+}
+
+#[test]
+fn a_folder_already_saved_with_a_shared_json_opens_again_without_losing_boxes() {
+    let dir = TempDir::new().unwrap();
+    let png = dir.path().join("a.png");
+    write_distinct_png(&png, 128, 128, 1);
+    let bmp = dir.path().join("a.bmp");
+    image::open(&png).unwrap().save(&bmp).unwrap();
+    let proj = folder_with_head_class(&dir);
+    let mut project = req("load_project", json!({ "path": proj }))["data"].clone();
+    project["images"] = json!([
+        make_box_image(&canon_str(&png), "s", 0, 10.0, 50.0),
+        make_box_image(&canon_str(&bmp), "s", 1, 10.0, 60.0),
+    ]);
+    req("save_project", json!({ "path": proj, "project": project }));
+    // What older versions left behind: one JSON, holding the boxes of the image written last.
+    let own = dir.path().join("a.png.frameforge.json");
+    assert!(own.is_file());
+    fs::remove_file(own).unwrap();
+
+    for _ in 0..2 {
+        let boxes = boxes_after_reopening(&proj);
+        assert_eq!(boxes["a.png"], [(10, 50)]);
+        assert_eq!(boxes["a.bmp"], [(10, 60)]);
+    }
+}
+
+#[test]
+fn an_image_copied_together_with_its_json_opens_and_keeps_its_boxes() {
+    let dir = TempDir::new().unwrap();
+    let first = dir.path().join("a.png");
+    write_distinct_png(&first, 128, 128, 1);
+    let proj = folder_with_head_class(&dir);
+    req("sync_workspace", json!({ "path": proj, "labels": true }));
+    save_box(&proj, &canon_str(&first), 50.0);
+
+    // A field only another tool uses must survive on the copy too.
+    let mut doc: Value =
+        serde_json::from_slice(&fs::read(dir.path().join("a.json")).unwrap()).unwrap();
+    doc["shapes"][0]["description"] = json!("note");
+    fs::write(dir.path().join("b.json"), doc.to_string()).unwrap();
+    let copy = dir.path().join("b.png");
+    fs::copy(&first, &copy).unwrap();
+    let synced = req("sync_workspace", json!({ "path": proj, "labels": true }));
+    assert_eq!(synced["ok"], true, "{synced}");
+    let boxes = boxes_after_reopening(&proj);
+    assert_eq!(boxes["a.png"], [(10, 50)]);
+    assert_eq!(boxes["b.png"], [(10, 50)]);
+
+    let mut project = req("load_project", json!({ "path": proj }))["data"].clone();
+    for image in project["images"].as_array_mut().unwrap() {
+        image["status"] = json!("ready");
+    }
+    req("save_project", json!({ "path": proj, "project": project }));
+    let doc: Value = serde_json::from_slice(&fs::read(dir.path().join("b.json")).unwrap()).unwrap();
+    assert_eq!(doc["shapes"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["shapes"][0]["description"], "note");
+}
