@@ -94,6 +94,11 @@ i3-12100F, RAM 15,9 GB, RX 6600, Windows 11, dự án `valorant` 4.215 ảnh:
 
 ## Nhật ký
 
+### 2026-12-21 — Tắt app là tắt hết
+
+- Người dùng thấy hai dòng “FrameForge Dataset Workstation” còn chạy sau khi tắt app: đó là MCP server do Claude mở (`frameforge-cli.exe mcp` và `frameforge.exe --cli mcp`), sống theo phiên Claude. Để không nhầm và không có tiến trình sót: mọi tiến trình con vào Job Object kill-on-close, `frameforge-cli.exe` có tên “FrameForge CLI”.
+- **Kiểm chứng:** bản release: kill `frameforge-cli.exe` thì tiến trình con chết theo; mở rồi đóng cửa sổ app không còn tiến trình nào. `cargo xtask check` qua (app 55, engine 36). Chưa thử kill app giữa lúc đang trích ảnh.
+
 ### 2026-12-21 — Bấm thử giao diện Studio
 
 - Bấm tay cả ba tab trên bản release (2 clip VALORANT, 40 ảnh), cửa sổ toàn màn hình và cửa sổ hẹp (khoảng 1030 điểm ở tỷ lệ 132%). Sửa: nút **Duyệt ảnh** bị tắt khi ảnh còn gợi ý AI dù `Enter` vẫn duyệt được, giờ nút làm đúng như `Enter`; gõ `#5` rồi `Enter` không mở ảnh 5 (ô một dòng mất focus ngay khi nhấn `Enter`); **Bỏ lọc** chỉ bỏ ô lọc mà giữ lối tắt, giờ về Tất cả ảnh; đổi bộ lọc mà ảnh đang mở không còn trong danh sách thì mở ảnh đầu danh sách (duyệt ảnh thì không nhảy); hàng lọc tab Gán nhãn xuống hai dòng khi thẻ giữa hẹp hơn 820 px; tên lớp viết hoa chữ đầu ở cả thanh bên và tab Dataset.

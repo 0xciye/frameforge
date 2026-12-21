@@ -10,12 +10,18 @@ fn main() {
     {
         let ico = std::path::Path::new("assets/icons/icon.ico");
         if ico.is_file() {
-            let mut res = winresource::WindowsResource::new();
-            res.set_icon("assets/icons/icon.ico");
-            res.set("ProductName", "FrameForge");
-            res.set("FileDescription", "FrameForge Dataset Workstation");
-            if let Err(err) = res.compile() {
-                println!("cargo:warning=Failed to embed Windows icon: {err}");
+            // Task Manager lists programs by this description, so the command line gets its own.
+            for (binary, description) in [
+                ("frameforge", "FrameForge Dataset Workstation"),
+                ("frameforge-cli", "FrameForge CLI"),
+            ] {
+                let mut res = winresource::WindowsResource::new();
+                res.set_icon("assets/icons/icon.ico");
+                res.set("ProductName", "FrameForge");
+                res.set("FileDescription", description);
+                if let Err(err) = res.compile_for(binary) {
+                    println!("cargo:warning=Failed to embed Windows icon: {err}");
+                }
             }
         }
     }

@@ -3,6 +3,8 @@
 
 use std::process::{Command, ExitCode, Stdio};
 
+mod child_process;
+
 fn main() -> ExitCode {
     let app = std::env::current_exe().map(|exe| exe.with_file_name("frameforge.exe"));
     let status = app.and_then(|app| {
@@ -17,6 +19,8 @@ fn main() -> ExitCode {
                 Stdio::piped()
             })
             .spawn()?;
+        // Closing this window or killing this process must not leave the app running.
+        child_process::end_with_this_process(&child);
         // Kept open while waiting: the app stops when this end closes, e.g. after Ctrl+C.
         let stdin = child.stdin.take();
         let status = child.wait();

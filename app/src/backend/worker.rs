@@ -217,6 +217,7 @@ fn spawn_process(app_data_dir: &Path) -> Result<WorkerProcess, String> {
     let mut child = cmd
         .spawn()
         .map_err(|err| format!("Không chạy được {}: {err}", engine_exe.display()))?;
+    crate::child_process::end_with_this_process(&child);
     let stdout = child
         .stdout
         .take()
